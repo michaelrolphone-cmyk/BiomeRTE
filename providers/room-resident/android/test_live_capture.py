@@ -9,6 +9,66 @@ import live_capture as live
 
 
 class CaptureTests(unittest.TestCase):
+    @staticmethod
+    def clocked(seq,shot,frame=b"\xff\xd8test\xff\xd9"):
+        meta=(f'com.example/.Main\n720 1280\n<hierarchy capture-seq="{seq}" guest-ms="12345000" '
+              f'shot-ns="{shot}" captured-ns="{shot+10000000}" ready-ns="{shot+20000000}">'
+              '<node text="OK" bounds="[0,0][80,80]"/></hierarchy>').encode()
+        return struct.pack(">II",len(meta),len(frame))+meta+frame
+
+    def test_fragmented_packets_clock_and_queue_delay(self):
+        class Fragment(io.BytesIO):
+            def read(self,n):return super().read(min(3,n))
+        stream=Fragment(self.clocked(1,1_000_000_000)+self.clocked(2,1_100_000_000))
+        clock=live.StreamClock()
+        first=live.packet(stream)
+        clock.observe(first,now=101.02,wall=4001.02)
+        second=live.packet(stream)
+        clock.observe(second,now=101.62,wall=4001.62)
+        self.assertAlmostEqual(second.timing['capturedAt'],4001.10)
+        self.assertEqual(second.timing['receivedAt'],4001.62)
+        self.assertEqual(second.timing['transportMs'],500)
+        self.assertEqual(second.timing['screenshotMs'],10)
+        self.assertEqual(second.timing['captureMs'],20)
+        self.assertEqual(second.timing['guestAt'],12345)
+        with self.assertRaises(ValueError):clock.observe(first,now=102,wall=4002)
+        obs=[bridge.handset.observation(Mock(),c[0],None,capture=c) for c in (first,second)]
+        self.assertEqual(obs[0]['view'],obs[1]['view'])
+        self.assertEqual(obs[1]['captureTiming'],second.timing)
+
+    def test_no_pixels_on_transition_or_lock(self):
+        for reason in ('transition focus','transition display','locked keyguard','unavailable screenshot'):
+            raw=('@state '+reason).encode()
+            result=live.packet(io.BytesIO(struct.pack(">II",len(raw),0)+raw))
+            self.assertEqual(result,("",0,0,b"",b""))
+            state=bridge.handset.observation(Mock(),result[0],None,capture=result)
+            self.assertEqual([state['captureState'],state['captureReason']],reason.split())
+            self.assertTrue(state['sensitive'])
+            self.assertEqual(state['nodes'],[])
+
+    def test_native_barrier_excludes_delayed_pre_action_frames(self):
+        import os,time
+        reader,writer=os.pipe()
+        proc=Mock()
+        proc.stdout=os.fdopen(reader,'rb',buffering=0)
+        proc.kill.side_effect=lambda:os.close(writer)
+        with patch.object(live.subprocess,'Popen',return_value=proc):
+            stream=live.Capture(Mock(physical=False,mode='play',serial='emulator-test',adb=Mock(return_value=b'')),'jar')
+        self.addCleanup(stream.close)
+        def request(line):
+            self.assertRegex(line,rb'^sync [a-f0-9]{32}\n$')
+            marker=b'@'+line.strip()
+            # The stream is in order but the first two frames spent time
+            # queued behind a slow writer and arrive AFTER the action.
+            os.write(writer,self.clocked(1,100000000)+self.clocked(2,200000000)+
+                     struct.pack('>II',len(marker),0)+marker+self.clocked(3,300000000))
+        proc.stdin.write.side_effect=request
+        after=time.monotonic()
+        self.assertEqual(stream.take(after).timing['sequence'],3)
+        os.write(writer,self.clocked(4,400000000))
+        self.assertEqual(stream.take(after).timing['sequence'],4)
+        proc.stdin.write.assert_called_once()
+
     def test_packet(self):
         meta=b"example/.Home\n720 1280\n<hierarchy/>"
         frame=b"\xff\xd8test\xff\xd9"

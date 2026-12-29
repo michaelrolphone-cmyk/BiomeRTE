@@ -65,6 +65,12 @@ class OwnerRawTouch:
                 # or age invalidates the owner's actual contact. Private preview
                 # still requires the owner-authorized display.
                 if ui.get('sensitive') and not private_preview:raise ValueError('Use the private owner display')
+                basis=data.get('display')
+                if basis is not None and not private_preview:
+                    if (not isinstance(basis,dict) or any(
+                            basis.get(k)!=ui.get(k) for k in ('width','height','rotation')
+                            if ui.get(k) is not None)):
+                        raise ValueError('Android display geometry changed')
                 if self.active:self.cancel()
                 self.gesture,self.tab=gesture,tab
             active=set(self.active)
@@ -77,7 +83,10 @@ class OwnerRawTouch:
                 elif pid not in active:raise ValueError('Pointer is not down')
                 elif phase=='up':active.remove(pid)
             self.active=active
-            self.queue.append({'events':events})
+            batch={'events':events}
+            if new and not private_preview and ui.get('width') and ui.get('height'):
+                batch['display']=[ui['width'],ui['height'],ui.get('rotation',-1)]
+            self.queue.append(batch)
             if not active:self.gesture=self.tab=None
             self.condition.notify_all()
 

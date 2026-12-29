@@ -28,9 +28,26 @@ public final class RoomCapture {
     }
     static void attr(StringBuilder b,String name,String value) {
         if(value.isEmpty())return;
-        b.append(' ').append(name).append("=\"").append(value.replace("&","&amp;").replace("<","&lt;")
-                .replace(">","&gt;").replace("\"","&quot;")
-                .replace("\t","&#9;").replace("\n","&#10;").replace("\r","&#13;")).append('"');
+        b.append(' ').append(name).append("=\"");
+        // Escape in one pass. A stray control character in a notification
+        // must not make the whole screen undecodable.
+        for(int i=0;i<value.length();){
+            int cp=value.codePointAt(i);
+            i+=Character.charCount(cp);
+            switch(cp){
+                case '&': b.append("&amp;");break;
+                case '<': b.append("&lt;");break;
+                case '>': b.append("&gt;");break;
+                case '"': b.append("&quot;");break;
+                case '\t': b.append("&#9;");break;
+                case '\n': b.append("&#10;");break;
+                case '\r': b.append("&#13;");break;
+                default:
+                    if(cp<32||(cp>=0xd800&&cp<=0xdfff)||cp==0xfffe||cp==0xffff)cp=0xfffd;
+                    b.appendCodePoint(cp);
+            }
+        }
+        b.append('"');
     }
     static final String[] KEYS={"package","class","text","resource-id","content-desc","hint","password",
         "editable","focused","clickable","selected","checkable","checked","enabled","visible-to-user"};
@@ -39,9 +56,8 @@ public final class RoomCapture {
         "isSelected","isCheckable","isChecked","isEnabled","isVisibleToUser"};
     static int count;
     static boolean password;
-    static void walk(Object n,StringBuilder b,int depth,Object rect) throws Exception {
-        if(depth>80||++count>1600||b.length()>1800000)throw new IOException("large tree");
-        if(Boolean.TRUE.equals(call(n,"isPassword"))){password=true;return;}
+    static void appendNode(Object n,StringBuilder b,Object rect) throws Exception {
+        if(b.length()>1800000)throw new IOException("large tree");
         b.append("<node");
         for(int i=0;i<KEYS.length;i++)attr(b,KEYS[i],value(n,GETTERS[i]));
         // Accessibility text may contain the displayed hint rather than a
@@ -53,11 +69,6 @@ public final class RoomCapture {
         call(n,"getBoundsInScreen",rect);
         attr(b,"bounds",value(rect,"toShortString"));
         b.append("/>");
-        int size=(Integer)call(n,"getChildCount");
-        for(int i=0;i<size&&!password;i++){
-            Object child=call(n,"getChild",i);
-            if(child!=null)walk(child,b,depth+1,rect);
-        }
     }
     // TaskInfo reports the resolved class, but WindowManager can identify
     // the very same activity by its manifest alias. Use only the alias
@@ -113,36 +124,41 @@ public final class RoomCapture {
     }
 
     static Map<String,Object> focusedWindow(Object ui,Object atm) throws Exception {
-        String resumed=foreground(atm);
-        if(resumed.isEmpty())throw new IOException("resumed activity unavailable");
-        Object activeRoot=call(ui,"getRootInActiveWindow");
+        // During a task hand-off ActivityTaskManager can have no top task.
+        // A measured, focused accessibility window is independently usable.
+        String resumed;
+        try { resumed=foreground(atm); }
+        catch(InvocationTargetException unavailable) { resumed=""; }
         List<?> reported;
         try { reported=(List<?>)call(ui,"getWindows"); }
         catch(NoSuchMethodException unavailable) { reported=Collections.emptyList(); }
         if(reported==null)reported=Collections.emptyList();
-        List<Object> windows=new ArrayList<>(), focused=new ArrayList<>();
-        List<String> signature=new ArrayList<>();
-        Object active=null;
-        int activeId=activeRoot==null?-1:windowId(activeRoot);
+        List<Object> focused=new ArrayList<>(),active=new ArrayList<>();
         for(Object w:reported){
             if(!primaryDisplay(w))continue;
-            windows.add(w);
-            int id=((Number)call(w,"getId")).intValue();
-            boolean hasFocus=Boolean.TRUE.equals(call(w,"isFocused"));
-            boolean isActive=Boolean.TRUE.equals(call(w,"isActive"));
-            signature.add(id+":"+value(w,"getType")+":"+value(w,"getLayer")+":"+hasFocus+":"+isActive);
-            if(hasFocus)focused.add(w);
-            if(id==activeId&&isActive)active=w;
+            if(Boolean.TRUE.equals(call(w,"isFocused")))focused.add(w);
+            if(Boolean.TRUE.equals(call(w,"isActive")))active.add(w);
         }
         if(focused.size()>1)throw new IOException("ambiguous focused accessibility windows");
-        Object selected=focused.size()==1?focused.get(0):active;
-        Object root=selected==null?activeRoot:call(selected,"getRoot");
+        // Querying the active root first can block on an unresponsive app
+        // behind the focused system window. Only use it as a checked fallback.
+        Object selected=focused.isEmpty()?null:focused.get(0);
+        Object root=selected==null?null:call(selected,"getRoot");
+        if(root==null) {
+            root=call(ui,"getRootInActiveWindow");
+            if(root!=null&&selected==null){
+                int activeId=windowId(root);
+                for(Object w:active)
+                    if(((Number)call(w,"getId")).intValue()==activeId)selected=w;
+            }
+        }
         if(root==null)throw new IOException("focused accessibility root unavailable");
         int id=windowId(root);
         String pkg=value(root,"getPackageName");
         if(!"android".equals(pkg)&&!pkg.matches("[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)+"))
             throw new IOException("focused package unavailable");
-        boolean overlay=!resumed.startsWith(pkg+"/");
+        String type=selected==null?"unknown":value(selected,"getType");
+        boolean overlay=!resumed.startsWith(pkg+"/")||"3".equals(type)||"2".equals(type);
         if(selected!=null&&id!=((Number)call(selected,"getId")).intValue())
             throw new IOException("focused window/root changed");
         if(overlay&&(selected==null||id<0))
@@ -150,19 +166,31 @@ public final class RoomCapture {
         // This is a native accessibility window identifier, not a fabricated
         // Activity. Legacy consumers split only at / to read the true package.
         String component=overlay?pkg+"/@window-"+id:resumed;
-        Collections.sort(signature);
         Map<String,Object> result=new HashMap<>();
         result.put("resumed",resumed);result.put("package",pkg);result.put("component",component);
-        result.put("id",id);result.put("type",selected==null?"unknown":value(selected,"getType"));
-        result.put("overlay",overlay);result.put("root",root);result.put("windows",windows);
-        result.put("signature",String.join(",",signature));
+        result.put("id",id);result.put("type",type);
+        result.put("overlay",overlay);result.put("root",root);
         return result;
     }
 
     static boolean sameFocusedWindow(Map<String,Object> a,Map<String,Object> b) {
-        for(String key:Arrays.asList("resumed","package","component","id","type","overlay","signature"))
+        // System bars, toasts, the IME and the task underneath a dialog
+        // can change independently. Only the observed input surface matters.
+        for(String key:Arrays.asList("package","component","id","type","overlay"))
             if(!Objects.equals(a.get(key),b.get(key)))return false;
         return true;
+    }
+
+    static int[] display(Object manager) throws Exception {
+        Object info=call(manager,"getDisplayInfo",0);
+        if(info==null)throw new IOException("display unavailable");
+        Class<?> c=info.getClass();
+        return new int[]{c.getField("logicalWidth").getInt(info),c.getField("logicalHeight").getInt(info),
+                         c.getField("rotation").getInt(info)};
+    }
+    static void checkDisplay(int[] before,int[] after,int width,int height) throws IOException {
+        if(!Arrays.equals(before,after)||width!=after[0]||height!=after[1]||after[2]<0||after[2]>3)
+            throw new IOException("display changed during capture");
     }
 
     // Protect evidence from the actual focused window, not a package
@@ -182,7 +210,7 @@ public final class RoomCapture {
 
     static boolean focusAuthPrompt,focusEditable,focusAccountChoice,focusAccountIdentity;
     static final Pattern ACCOUNT_IDENTITY=Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
-    static String privateNode(Object node,int depth) throws Exception {
+    static String privateNode(Object node,int depth,StringBuilder xml,Object rect) throws Exception {
         if(depth>80||++count>1600)throw new IOException("focused privacy tree unavailable");
         if(Boolean.TRUE.equals(call(node,"isPassword")))return "credential-field";
         String pkg=value(node,"getPackageName");
@@ -191,8 +219,7 @@ public final class RoomCapture {
         if(slash>=0)id=id.substring(slash+1);
         boolean visible=Boolean.TRUE.equals(call(node,"isVisibleToUser"));
         boolean editable=Boolean.TRUE.equals(call(node,"isEditable"))||value(node,"getClassName").endsWith("EditText");
-        if(visible&&!Boolean.TRUE.equals(call(node,"isPassword"))
-                &&!("com.android.systemui".equals(pkg)&&STATUS.matcher(id).find())){
+        if(visible&&!("com.android.systemui".equals(pkg)&&STATUS.matcher(id).find())){
             String detail=id.replace('_',' ')+" "+value(node,"getContentDescription")+" "+value(node,"getHintText")+" "+value(node,"getText");
             if(authenticationWindow(pkg+"/"+value(node,"getClassName")))return "authentication";
             focusAuthPrompt|=AUTH_PROMPT.matcher(detail).find();
@@ -202,21 +229,26 @@ public final class RoomCapture {
             if(editable&&SECRET_FIELD.matcher(detail).find())return "credential-field";
             if(SECRET_VALUE.matcher(detail).find())return "credential-content";
         }
+        if(xml!=null)appendNode(node,xml,rect);
         int size=((Number)call(node,"getChildCount")).intValue();
         for(int i=0;i<size;i++){
             Object child=call(node,"getChild",i);
-            if(child!=null){String result=privateNode(child,depth+1);if(!result.isEmpty())return result;}
+            if(child!=null){String result=privateNode(child,depth+1,xml,rect);if(!result.isEmpty())return result;}
         }
         return "";
     }
 
     static String focusedProtection(Map<String,Object> focus) {
+        return focusedProtection(focus,null,null);
+    }
+
+    static String focusedProtection(Map<String,Object> focus,StringBuilder xml,Object rect) {
         if(authenticationWindow((String)focus.get("component")))return "authentication";
         try {
             Object root=focus.get("root");
             if(root==null)return "unverified-focused-window";
             count=0;focusAuthPrompt=false;focusEditable=false;focusAccountChoice=false;focusAccountIdentity=false;
-            String reason=privateNode(root,0);
+            String reason=privateNode(root,0,xml,rect);
             if(!reason.isEmpty())return reason;
             if((focusAuthPrompt&&focusEditable)||(focusAccountChoice&&focusAccountIdentity))return "authentication";
             return "";
@@ -266,8 +298,8 @@ public final class RoomCapture {
         call(bundle,"putCharSequence","ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE",after);
         return Boolean.TRUE.equals(call(field,"performAction",2097152,bundle));
     }
-    static void editReceipt(DataOutputStream out,String id,boolean ok) throws IOException {
-        byte[] receipt=("@edit "+id+" "+(ok?"ok":"rejected")).getBytes("UTF-8");
+    static void notice(DataOutputStream out,String message) throws IOException {
+        byte[] receipt=message.getBytes("UTF-8");
         out.writeInt(receipt.length);out.writeInt(0);out.write(receipt);out.flush();
     }
 
@@ -281,11 +313,13 @@ public final class RoomCapture {
             enableWindowEvidence(ui);
             Object atm=call(Class.forName("android.app.ActivityTaskManager"),"getService");
             Object wm=call(Class.forName("android.view.WindowManagerGlobal"),"getWindowManagerService");
+            Object dm=call(Class.forName("android.hardware.display.DisplayManagerGlobal"),"getInstance");
             Object rect=Class.forName("android.graphics.Rect").getConstructor().newInstance();
             Object jpeg=Class.forName("android.graphics.Bitmap$CompressFormat").getField("JPEG").get(null);
             ByteArrayOutputStream bytes=new ByteArrayOutputStream(200000);
             BufferedReader input=new BufferedReader(new InputStreamReader(System.in,"UTF-8"));
             int failures=0;
+            long sequence=0;
             String lastEmpty="",lastProtection="";
             for(;;){
                 long start=System.nanoTime();
@@ -294,19 +328,29 @@ public final class RoomCapture {
                     if(line==null)break;
                     String[] cmd=line.split(" ",-1);
                     if(cmd.length>=2&&cmd[1].matches("[a-f0-9]{32}")){
-                        boolean ok=false;
-                        try{ok=setText(cmd,ui,atm,wm,rect);}catch(Exception ignored){}
-                        editReceipt(out,cmd[1],ok);
+                        if(cmd.length==2&&cmd[0].equals("sync")){
+                            // Everything before this marker may predate the
+                            // input. No pixel from that backlog proves effect.
+                            notice(out,"@sync "+cmd[1]);
+                        } else {
+                            boolean ok=false;
+                            try{ok=setText(cmd,ui,atm,wm,rect);}catch(Exception ignored){}
+                            notice(out,"@edit "+cmd[1]+" "+(ok?"ok":"rejected"));
+                        }
                     }
                 }
                 Object bitmap=null;
                 byte[] meta=new byte[0];
+                String state="unavailable worker";
                 bytes.reset();
                 try {
                     if(Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))throw new IOException("device locked");
                     Map<String,Object> before=focusedWindow(ui,atm);
                     String beforeProtection=focusedProtection(before);
+                    int[] geometry=display(dm);
+                    long guest=System.currentTimeMillis(),shot=System.nanoTime();
                     bitmap=call(ui,"takeScreenshot");
+                    long captured=System.nanoTime();
                     if(bitmap==null)throw new IOException("screenshot unavailable"); // OS secure-layer rules remain authoritative
                     Map<String,Object> focus=focusedWindow(ui,atm);
                     if(!sameFocusedWindow(before,focus))throw new IOException("focused window changed during capture");
@@ -319,23 +363,27 @@ public final class RoomCapture {
                     attr(xml,"focused-window",String.valueOf(focus.get("id")));
                     attr(xml,"window-type",(String)focus.get("type"));
                     attr(xml,"focus-kind",Boolean.TRUE.equals(focus.get("overlay"))?"accessibility-window":"resumed-activity");
-                    String protectedReason=beforeProtection.isEmpty()?focusedProtection(focus):beforeProtection;
+                    attr(xml,"rotation",Integer.toString(geometry[2]));
+                    // Walk the post-screenshot tree only once. Discard all
+                    // tentative controls if any node fails the privacy check.
+                    StringBuilder nodes=new StringBuilder();
+                    String protectedReason=beforeProtection.isEmpty()?focusedProtection(focus,nodes,rect):beforeProtection;
                     if(!protectedReason.isEmpty())attr(xml,"protected",protectedReason);
                     xml.append('>');
-                    count=0;password=false;
-                    int prefix=xml.length();
-                    if(protectedReason.isEmpty())walk(focus.get("root"),xml,0,rect);
-                    if(password||!protectedReason.isEmpty()){
-                        xml.setLength(prefix);
+                    if(protectedReason.isEmpty())xml.append(nodes);
+                    else {
                         // Existing bridge interprets this redacted sentinel
                         // as a private screen, never forwards its image/tree.
                         xml.append("<node password=\"true\"/>");
                     }
                     if(Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))throw new IOException("device locked during capture");
                     if(!sameFocusedWindow(focus,focusedWindow(ui,atm)))throw new IOException("focused window changed before publication");
+                    checkDisplay(geometry,display(dm),width,height);
                     if(!Boolean.TRUE.equals(call(bitmap,"compress",jpeg,72,bytes)))throw new IOException("screenshot compression failed");
+                    xml.insert(xml.indexOf("<hierarchy")+10," capture-seq=\""+(++sequence)+"\" guest-ms=\""+guest+
+                        "\" shot-ns=\""+shot+"\" captured-ns=\""+captured+"\" ready-ns=\""+System.nanoTime()+"\"");
                     meta=xml.append("</hierarchy>").toString().getBytes("UTF-8");
-                    String protection=password?"password-field":protectedReason;
+                    String protection=protectedReason;
                     if(!protection.equals(lastProtection)){
                         System.err.println(protection.isEmpty()?"Room capture public":"Room capture protected: "+protection);
                         lastProtection=protection;
@@ -345,6 +393,10 @@ public final class RoomCapture {
                 } catch(IOException e){
                     bytes.reset();
                     String why=Objects.toString(e.getMessage(),"native I/O failure");
+                    if(why.startsWith("device locked"))state="locked keyguard";
+                    else if(why.startsWith("display"))state="transition display";
+                    else if(why.startsWith("screenshot"))state="unavailable screenshot";
+                    else state="transition focus";
                     if(!why.equals(lastEmpty)){System.err.println("Room capture empty: "+why);lastEmpty=why;}
                 }
                 catch(Exception e){
@@ -352,13 +404,19 @@ public final class RoomCapture {
                     if(failures++==0)e.printStackTrace(System.err);
                     if(failures>10)throw e;
                 } finally{if(bitmap!=null)call(bitmap,"recycle");}
-                out.writeInt(meta.length);
-                out.writeInt(bytes.size());
-                out.write(meta);
-                bytes.writeTo(out);
-                out.flush();
+                if(meta.length==0)notice(out,"@state "+state);
+                else {
+                    out.writeInt(meta.length);
+                    out.writeInt(bytes.size());
+                    out.write(meta);
+                    bytes.writeTo(out);
+                    out.flush();
+                }
                 long ms=(System.nanoTime()-start)/1000000;
-                Thread.sleep(Math.max(1,(meta.length==0?200:50)-ms));
+                // Leave scheduling time to the app, even when capture
+                // itself exceeds the frame period. Recheck transitions fast.
+                long period=state.startsWith("locked")?500:meta.length==0?80:50;
+                Thread.sleep(Math.max(Math.min(100,ms/3),Math.max(1,period-ms)));
             }
         } finally { call(wrapper,"disconnect"); }
     }

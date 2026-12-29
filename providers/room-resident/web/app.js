@@ -38,6 +38,7 @@ async function api(path,opts={}){
   const result=await fetch(path,{signal,...opts,headers:{Authorization:'Bearer '+key,...opts.headers}});
   if(!result.ok){
     const error=new Error('HTTP '+result.status);
+    if(path==='/api/screen.png')error.blocked=result.headers.get('X-Android-Blocked');
     if(localDisplay&&['/api/presentation-demand','/api/observer'].includes(path)){
       try{const reason=(await result.json()).error;if(typeof reason==='string')error.presentationReason=reason}catch{}
     }
@@ -211,6 +212,7 @@ function controls(){
   layoutControls();
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
     tab=b.dataset.tab;
+    if(tab!=='display')cancelOwnerContact?.();
     gallery.setActive(tab==='roll');
     training.setActive(tab==='training');
     senseNovaRoom.setActive(tab==='sensenova',s);
@@ -688,9 +690,9 @@ function displayPoint(img){
     inside:e.clientX>=left&&e.clientX<=left+width&&e.clientY>=top&&e.clientY<=top+height});
 }
 // Forward the real pointer samples as they occur, rather than classifying a gesture on release.
-function livePointerStream(img,api,tab,begin,notice){
+function livePointerStream(img,api,tab,begin,notice,displayFor=()=>undefined){
   const active=new Set(),queue=[];
-  let gesture=null,view=null,position=null,sending=false;
+  let gesture=null,view=null,position=null,sending=false,display;
   const id=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
   function projection(){
     const rect=img.getBoundingClientRect(),scale=Math.min(rect.width/img.naturalWidth,rect.height/img.naturalHeight);
@@ -707,7 +709,7 @@ function livePointerStream(img,api,tab,begin,notice){
     const row={phase,id:e?.pointerId??0,x:p.x,y:p.y,t:e?.timeStamp??performance.now(),pressure:e?.pressure??0};
     const tail=queue[queue.length-1];
     if(tail&&tail.gesture===g)tail.events.push(row);
-    else queue.push({gesture:g,view:v,events:[row]});
+    else queue.push({gesture:g,view:v,display,events:[row]});
     flush();
   }
   async function flush(){
@@ -724,7 +726,7 @@ function livePointerStream(img,api,tab,begin,notice){
           events.push(first.events.shift());
         }
         if(!first.events.length)queue.shift();
-        const data={rawTouch:true,tab,gesture:first.gesture,view:first.view,events};
+        const data={rawTouch:true,tab,gesture:first.gesture,view:first.view,display:first.display,events};
         try{
           await api('/api/phone-control',{method:'POST',cache:'no-store',keepalive:true,
             headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
@@ -751,8 +753,8 @@ function livePointerStream(img,api,tab,begin,notice){
     if(!active.size){
       const v=begin(),p=projection();
       if(!v||!p||!p(e).inside)return false;
-      gesture=id();view=v;position=p;
-    }else if(!(projection()||position)?.(e)?.inside)return false;
+      gesture=id();view=v;position=p;display=displayFor();
+    }else if(!begin()||!(projection()||position)?.(e)?.inside)return false;
     if(active.has(e.pointerId))return false;
     e.preventDefault();img.setPointerCapture(e.pointerId);
     active.add(e.pointerId);push('down',e);
@@ -801,12 +803,13 @@ function ownerDisplay(api,state,point,notice){
   document.querySelector('#glass').append(img);
   const current=()=>{
     const s=state(),h=s?.handset;
-    return !document.hidden&&s?.paused&&h?.sensitive&&h.device==='play'&&!h.physical&&
+    return !document.hidden&&!screenView&&s?.paused&&h?.sensitive&&h.device==='play'&&!h.physical&&
       ['private','authentication'].includes(h.blocked)&&h.view;
   };
   let active,object,touch,generation=0,running=false,busy=false,lastFrame=0;
   function clear(){
     generation++;active=touch=null;
+    if(!current())raw.cancel();
     img.hidden=true;img.removeAttribute('src');
     if(object)URL.revokeObjectURL(object);
     object=null;
@@ -826,6 +829,9 @@ function ownerDisplay(api,state,point,notice){
           url=URL.createObjectURL(await r.blob());
           const frame=new Image();frame.src=url;await frame.decode();
           if(epoch===generation&&view===current()){
+            if(object&&(frame.naturalWidth!==img.naturalWidth||frame.naturalHeight!==img.naturalHeight)){
+              raw.cancel();touch=null;
+            }
             if(object)URL.revokeObjectURL(object);
             img.src=object=url;active=view;img.hidden=false;lastFrame=performance.now();
           }
@@ -863,7 +869,7 @@ function ownerDisplay(api,state,point,notice){
     const {view,project,start:{x,y},t,left,top}=touch;
     touch=null;
     if(!active||view!==current()||busy)return;
-    const end=project(e),swipe=Math.hypot(e.clientX-left,e.clientY-top)>7;
+    const end=(point(img)||project)(e),swipe=Math.hypot(e.clientX-left,e.clientY-top)>7;
     busy=true;
     try{
       await request(view,swipe?'swipe':e.timeStamp-t>=500?'hold':'tap',
@@ -882,14 +888,17 @@ function refreshPhone(){
   phoneProgress();
   refreshPlay();
   refreshTikTok();
-  $('#foreground').textContent=h?.package||'Android';
+  const focus=screenView&&screenView===h?.view?h.focusWindow:null;
+  const foreground=screenPackage||h?.package||'Android';
+  $('#foreground').textContent=focus?.resumedPackage&&focus.resumedPackage!==foreground?
+    foreground+' over '+focus.resumedPackage:foreground;
   const play=h?.apps?.includes('com.android.vending');
   $('#device-kind').textContent=h?[h.physical?'Device':h.device==='play'?'Emulator':'Android',play?'Play Store':'',h.internet?'Online':'Local'].filter(Boolean).join(' · '):'Offline';
   $('#manual').hidden=!manual;
   $('#screen').classList.toggle('interactive',!!(manual&&!h.sensitive&&screenView&&
     (h.rawTouch||(!locked&&!inRoom&&screenView===h.view))));
   $('#disconnected').textContent=h?.sensitive?(h.blocked==='unavailable'?'Android display unavailable.':(h.device==='play'?(manual?'Connecting to Android…':'Take control to use this screen.'):'Private Android screen.')):'Waiting for the Android display';
-  $('#phone-result').textContent=phoneNotice||(!manual?'':locked?'Waiting for Android…':
+  $('#phone-result').textContent=phoneNotice||(!manual?'':screenUrl&&!screenView?'Waiting for a current screen…':locked?'Waiting for Android…':
     h.sensitive?(h.device==='play'&&h.blocked!=='unavailable'?'Use the Android keyboard to sign in.':'Use Back or Home to leave this screen.'):h.result||(inRoom?'Use Home to leave the room app.':'Tap, hold or swipe the screen.'));
   const tools=$('#phone-tools');
   if(!manual||h.sensitive){
@@ -1123,7 +1132,8 @@ function phoneControls(){
   };
   let touch;
   const rawTab=Array.from(crypto.getRandomValues(new Uint8Array(24)),n=>n.toString(16).padStart(2,'0')).join('');
-  const raw=livePointerStream(img,api,rawTab,()=>s.paused&&s.handset?.rawTouch&&!s.handset.sensitive&&!img.hidden?screenView:null,notifyPhone);
+  const raw=livePointerStream(img,api,rawTab,()=>s.paused&&s.handset?.rawTouch&&!s.handset.sensitive&&!img.hidden?screenView:null,notifyPhone,()=>screenDisplay);
+  cancelOwnerContact=()=>{raw.cancel();touch=null};
   img.oncontextmenu=e=>e.preventDefault();
   img.onpointermove=e=>raw.move(e);
   img.onpointerdown=e=>{
@@ -1142,7 +1152,7 @@ function phoneControls(){
     const {view,point,start:{x,y},t,left,top}=touch;
     touch=null;
     if(!screenView||screenView!==view||img.hidden)return;
-    const end=point(e);
+    const end=(displayPoint(img)||point)(e);
     if(Math.hypot(e.clientX-left,e.clientY-top)>7)control('swipe',{x,y,x2:end.x,y2:end.y},view);
     else control(e.timeStamp-t>=500?'hold':'tap',{x,y},view);
   };
@@ -1852,45 +1862,106 @@ async function observeRoom(){
     await wait(Math.max(10,180-(performance.now()-start)));
   }
 }
+let screenDisplay,screenPackage,cancelOwnerContact,screenTimer;
+let pushedAt=0,lastCapture=0,screenDeadline=0;
+const canShow=()=>s.screen&&!s.handset?.sensitive;
+const phoneVisible=()=>!source&&tab==='display'&&!document.hidden;
+const protectedPhone=h=>h?.captureState==='locked'||(h?.sensitive&&h.blocked!=='unavailable');
 function clearScreen(){
+  clearTimeout(screenTimer);
+  cancelOwnerContact?.();
   if(screenUrl)URL.revokeObjectURL(screenUrl);
-  screenUrl=screenView=undefined;
+  screenUrl=screenView=screenDisplay=screenPackage=undefined;
   if(!source){
     $('#screen').hidden=true;$('#screen').removeAttribute('src');$('#disconnected').hidden=false;
+    $('#screen-stale').hidden=true;
   }
   updateTexture?.(null);
 }
-const canShow=()=>s.screen&&!s.handset?.sensitive;
-let pushedAt=0;
-const phoneVisible=()=>!source&&tab==='display'&&!document.hidden;
+// Retain public pixels in the owner's panel only. Dropping the action identity
+// keeps a stale image out of gesture admission, shortcuts and 3D observation.
+function staleScreen(reason='Waiting for Android'){
+  if(source)return clearScreen();
+  if(!screenUrl)return;
+  const wasLive=!!screenView;
+  clearTimeout(screenTimer);
+  screenPackage=screenView=undefined;
+  updateTexture?.(null);
+  const img=$('#screen'),label=$('#screen-stale');
+  img.classList.add('stale');img.classList.remove('interactive');
+  img.alt='Last Android screen';
+  label.textContent='Stale frame · '+reason;label.hidden=false;
+  if(wasLive)refreshPhone();
+}
+function displaySize(meta){
+  const {width,height,rotation}=meta;
+  if(width>0&&height>0)return {width,height,...(Number.isInteger(rotation)?{rotation}:{})};
+}
+function changedDisplay(a,b){
+  return a&&b&&(a.width!==b.width||a.height!==b.height||
+    (a.rotation!=null&&b.rotation!=null&&a.rotation!==b.rotation));
+}
+function showScreen(img,url,meta,arrival){
+  const {view,at,capturedAt}=meta;
+  if(!source){
+    // snapshotAt is the Room state poll time, not the Android capture time.
+    // A live animation may advance that poll while this JPEG is decoding.
+    if(at<pushedAt||capturedAt<lastCapture||(s.snapshotAt>=at&&!canShow()))return;
+    const size=displaySize(meta);
+    if(size&&Math.abs(size.width*img.naturalHeight-size.height*img.naturalWidth)>Math.max(size.width,size.height))
+      return staleScreen('Display resizing');
+    // A more recent poll on the same server clock puts a lower bound on
+    // stream transit delay, even if the owner's clock is completely different.
+    const transit=meta.android?Math.max(0,(s.snapshotAt??at)-at):0;
+    const deadline=arrival+1000*((meta.validFor??5)-transit);
+    if(capturedAt&&capturedAt===lastCapture){
+      if(!screenView)return;
+      screenDeadline=Math.min(screenDeadline,deadline);
+    }else screenDeadline=deadline;
+    if(performance.now()>=screenDeadline)return staleScreen();
+    clearTimeout(screenTimer);
+    screenTimer=setTimeout(()=>staleScreen(),screenDeadline-performance.now());
+    if(changedDisplay(size,screenDisplay))cancelOwnerContact?.();
+    screenDisplay=size;screenPackage=meta.package;
+    lastCapture=capturedAt||0;pushedAt=at;
+    if(s.handset&&!s.handset.sensitive&&meta.package===s.handset.package&&at>=s.snapshotAt){
+      Object.assign(s.handset,{view,videoItem:meta.videoItem,busy:meta.busy});
+      s.screen=true;
+    }
+    const panel=$('#screen');
+    panel.src=url;panel.hidden=false;panel.alt='Live Android screen';panel.classList.remove('stale');
+    $('#disconnected').hidden=$('#screen-stale').hidden=true;
+  }
+  if(screenUrl)URL.revokeObjectURL(screenUrl);
+  screenUrl=url;screenView=view;
+  if(!source)refreshPhone();
+  // A visible panel can be ahead of the 3D renderer's state.
+  updateTexture?.(canShow()&&(!s.handset||s.handset.view===view)?img:null);
+}
 async function phoneStream(websocket){
   const abort=new AbortController();
   let socket,timer,finish,closed=false,received=false,decoding=false,queued,serial=0;
+  let incomingDisplay=screenDisplay;
   const ended=new Promise(resolve=>{finish=resolve});
   function stop(){
     if(closed)return;
     closed=true;clearInterval(timer);abort.abort();socket?.close();finish();
+    if(phoneVisible()&&received)staleScreen('Reconnecting');
   }
   let expires=performance.now()+4000;
   timer=setInterval(()=>{if(!phoneVisible()||performance.now()>expires)stop()},150);
   async function paint(){
     decoding=true;
     while(!closed&&queued){
-      const {bytes,view,at,number,meta}=queued;queued=null;
+      const {bytes,number,meta,arrival}=queued;queued=null;
       const u=URL.createObjectURL(new Blob([bytes],{type:bytes[0]===255?'image/jpeg':'image/png'}));
       try{
         const img=new Image();img.src=u;await img.decode();
-        if(closed||number!==serial||!phoneVisible()||s.handset?.sensitive||
-           (s.snapshotAt>=at&&(!canShow()||view!==s.handset?.view)))continue;
-        if(screenUrl)URL.revokeObjectURL(screenUrl);
-        screenUrl=u;screenView=view;pushedAt=at;
-        if(s.handset&&meta.package===s.handset.package&&at>=s.snapshotAt){
-          Object.assign(s.handset,{view,videoItem:meta.videoItem,busy:meta.busy});
-          s.screen=true;
-        }
-        $('#screen').src=u;$('#screen').hidden=false;$('#disconnected').hidden=true;
-        refreshPhone();updateTexture?.(img);
-      }catch{stop()}
+        if(!closed&&number===serial&&phoneVisible())showScreen(img,u,meta,arrival);
+      }catch{
+        // One damaged image does not invalidate the transport or the next packet.
+        if(!closed&&number===serial)staleScreen('Waiting for a readable frame');
+      }
       finally{if(u!==screenUrl)URL.revokeObjectURL(u)}
     }
     decoding=false;
@@ -1903,11 +1974,25 @@ async function phoneStream(websocket){
       const meta=JSON.parse(new TextDecoder().decode(new Uint8Array(data,8,n)));
       if(meta.android!==true||!Number.isFinite(meta.at))throw Error();
       received=true;expires=performance.now()+4000;
-      if(!meta.view){serial++;queued=null;clearScreen();return}
-      if(meta.waiting)return;
+      if(meta.at<pushedAt)return;
+      if(!meta.view||meta.stale||meta.sensitive){
+        serial++;queued=null;pushedAt=meta.at;
+        if(protectedPhone(meta)||protectedPhone(s.handset))clearScreen();
+        else staleScreen(meta.captureState==='transition'?'Switching windows':undefined);
+        return;
+      }
       const bytes=new Uint8Array(data,8+n);
-      if(!/^[a-f0-9]{64}$/.test(meta.view)||!((bytes[0]===137&&bytes[1]===80)||(bytes[0]===255&&bytes[1]===216)))throw Error();
-      queued={bytes,view:meta.view,at:meta.at,number:serial,meta};
+      if(!bytes.length||meta.waiting)return; // Heartbeats never renew capture age.
+      if(!/^[a-f0-9]{64}$/.test(meta.view))throw Error();
+      if(!((bytes[0]===137&&bytes[1]===80)||(bytes[0]===255&&bytes[1]===216))){
+        serial++;queued=null;staleScreen('Waiting for a readable frame');return;
+      }
+      const size=displaySize(meta);
+      if(changedDisplay(size,incomingDisplay)){
+        serial++;cancelOwnerContact?.();staleScreen('Display resizing');
+      }
+      incomingDisplay=size;
+      queued={bytes,number:serial,meta,arrival:performance.now()};
       if(!decoding)paint();
     }catch{stop()}
   }
@@ -1928,6 +2013,23 @@ async function phoneStream(websocket){
   }catch{}finally{stop()}
   return received;
 }
+async function pollPhoneScreen(){
+  let u;
+  try{
+    const at=s.snapshotAt,view=s.handset?.view,arrival=performance.now();
+    const r=await api('/api/screen.png',{cache:'no-store',signal:AbortSignal.timeout?.(4000)}),id=r.headers.get('X-View')||view;
+    const value=name=>r.headers.has(name)?Number(r.headers.get(name)):undefined;
+    const meta={view:id,at,capturedAt:value('X-Captured-At'),validFor:value('X-Android-Valid-For'),
+      width:value('X-Display-Width'),height:value('X-Display-Height'),rotation:value('X-Rotation')};
+    u=URL.createObjectURL(await r.blob());
+    const img=new Image();img.src=u;await img.decode();
+    if(canShow()&&(!source||!s.handset||id===s.handset.view))showScreen(img,u,meta,arrival);
+  }catch(e){
+    if(protectedPhone(s.handset)||(e.blocked&&e.blocked!=='unavailable')||/^HTTP 40[13]$/.test(e.message))clearScreen();
+    else staleScreen('Reconnecting');
+  }
+  finally{if(u&&u!==screenUrl)URL.revokeObjectURL(u)}
+}
 async function screen(){
   let retry=0,retryWS=0;
   while(true){
@@ -1940,20 +2042,7 @@ async function screen(){
       if(await phoneStream(false))continue;
       retry=performance.now()+20000;
     }
-    let u;
-    if(canShow()&&(!observing||tab==='display'))try{
-      const view=s.handset?.view;
-      const r=await api('/api/screen.png'),id=r.headers.get('X-View')||view;
-      u=URL.createObjectURL(await r.blob());
-      const img=new Image();img.src=u;await img.decode();
-      if(canShow()&&(!s.handset||id===s.handset.view)){
-        if(screenUrl)URL.revokeObjectURL(screenUrl);
-        screenUrl=u;screenView=id;
-        if(!source){$('#screen').src=u;$('#screen').hidden=false;$('#disconnected').hidden=true;refreshPhone()}
-        updateTexture?.(img);
-      }
-    }catch{clearScreen()}
-    finally{if(u&&u!==screenUrl)URL.revokeObjectURL(u)}
+    if(canShow()&&(!observing||tab==='display'))await pollPhoneScreen();
     await wait(phoneVisible()?250:(!source&&observing?120:900));
   }
 }
@@ -2033,7 +2122,16 @@ if(!source&&$('#workshop')){
 }
 async function nextState(){
   s=await (await api(hosted?'/host/next':'/api/state')).json();
-  if(s.handset?.sensitive||(!(s.snapshotAt<pushedAt)&&(!canShow()||(s.handset&&screenView!==s.handset.view))))clearScreen();
+  if(source){
+    if(!canShow()||(s.handset&&screenView!==s.handset.view))clearScreen();
+  }else if(!(s.snapshotAt<pushedAt)){
+    if(!canShow()){
+      pushedAt=s.snapshotAt||pushedAt;
+      if(protectedPhone(s.handset))clearScreen();
+      else staleScreen();
+    }
+    else if(screenView!==s.handset?.view)updateTexture?.(null);
+  }
 }
 async function watchOwner(){
   let lastUI=-1e4;
@@ -2049,8 +2147,8 @@ async function watchOwner(){
       }
     }catch(e){
       fit.finish();
-      clearScreen();
       if(e.message==='HTTP 401'){
+        clearScreen();
         localStorage.removeItem('paired');sessionStorage.removeItem(role);location.reload();return;
       }
       $('#action').textContent='Reconnecting';$('#detail').textContent='Last known view';

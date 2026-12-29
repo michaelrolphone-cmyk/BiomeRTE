@@ -34,24 +34,85 @@ def build(sdk, directory):
     return jar
 
 
+class Frame(tuple):
+    """Keep the legacy tuple interface for the bridge and editor consumers."""
+    timing=None
+    state=None
+    reason=None
+
+
+def _read(stream,size):
+    data=stream.read(size)
+    if len(data)==size:return data
+    # An unbuffered pipe/socket may fragment the length, XML or JPEG.
+    data=bytearray(data)
+    while len(data)<size:
+        chunk=stream.read(size-len(data))
+        if not chunk:
+            if size==8 and not data:raise EOFError
+            raise ValueError("Incomplete Android packet")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def empty(state,reason):
+    data=Frame(("",0,0,b"",b""))
+    data.state=state
+    data.reason=reason
+    return data
+
+
 def packet(stream):
-    head=stream.read(8)
-    if len(head)!=8:raise EOFError
+    head=_read(stream,8)
     m,n=struct.unpack(">II",head)
     if 0<m<=128 and n==0:
-        receipt=stream.read(m).decode("ascii")
+        receipt=_read(stream,m).decode("ascii")
+        if re.fullmatch(r"@sync [a-f0-9]{32}",receipt):
+            return ("@sync",0,0,receipt.encode(),b"")
+        if re.fullmatch(r"@state (?:locked keyguard|transition (?:display|focus)|unavailable (?:worker|screenshot))",receipt):
+            _,state,reason=receipt.split()
+            return empty(state,reason)
         if not re.fullmatch(r"@edit [a-f0-9]{32} (?:ok|rejected)",receipt):
             raise ValueError("Invalid edit receipt")
         return ("@edit",0,0,receipt.encode(),b"")
     if m>4000000 or n>4500000 or bool(m)!=bool(n):raise ValueError("Invalid capture lengths")
-    if not m:return ("",0,0,b"",b"")
-    meta,frame=stream.read(m),stream.read(n)
+    if not m:return empty("unavailable","empty")
+    meta,frame=_read(stream,m),_read(stream,n)
     if len(meta)!=m or len(frame)!=n or not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
         raise ValueError("Incomplete Android frame")
     component,size,tree=meta.split(b"\n",2)
     width,height=map(int,size.split())
     if not 0<width<=16384 or not 0<height<=16384:raise ValueError("Invalid dimensions")
-    return component.decode(),width,height,tree,frame
+    return Frame((component.decode(),width,height,tree,frame))
+
+
+class StreamClock:
+    """Map the guest monotonic timeline into host time without trusting wall-clock sync.
+
+    The minimum observed offset includes irreducible pipe latency. transportMs
+    measures excess queuing above this floor; capturedAt is a host estimate.
+    A native marker, not a clock comparison, establishes post-input ordering.
+    """
+    offset=None
+    sequence=0
+    header=re.compile(rb'^<hierarchy capture-seq="(\d{1,19})" guest-ms="(\d{1,19})" shot-ns="(\d{1,19})" captured-ns="(\d{1,19})" ready-ns="(\d{1,19})"')
+
+    def observe(self,data,now,wall):
+        match=self.header.match(data[3])
+        if not match:
+            if data[3].startswith(b'<hierarchy capture-seq='):raise ValueError("Invalid Android frame clock")
+            return
+        sequence,guest,shot,captured,ready=map(int,match.groups())
+        if not shot<=captured<=ready or sequence<=self.sequence:
+            raise ValueError("Disordered Android frame")
+        self.sequence=sequence
+        delta=now-ready/1e9
+        self.offset=delta if self.offset is None else min(self.offset,delta)
+        transport=delta-self.offset
+        data.timing=dict(sequence=sequence,guestAt=guest/1000,receivedAt=wall,
+                         capturedAt=wall-(ready-shot)/1e9-transport,
+                         captureMs=(ready-shot)/1e6,screenshotMs=(captured-shot)/1e6,
+                         transportMs=round(transport*1000,3))
 
 
 class Capture:
@@ -70,6 +131,11 @@ class Capture:
         self.proc=subprocess.Popen(["adb","-s",phone.serial,"shell","-T",
             command+" exec app_process /system/bin RoomCapture"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=None)
         self.lock=threading.Condition()
+        self.writer=threading.Lock()
+        self.clock=StreamClock()
+        self.sync_after=0
+        self.sync_id=None
+        self.superseded=0
         self.latest=None
         self.editor_latest=None
         self.receipts={}
@@ -90,8 +156,22 @@ class Capture:
                         self.receipts[ident]=(status,time.monotonic())
                         self.lock.notify_all()
                         continue
+                    if data[0]=="@sync":
+                        if data[3].decode().split()[1]==self.sync_id:
+                            self.sync_id=None
+                            self.latest=None
+                        continue
                     now=time.monotonic()
+                    if self.latest and self.latest[1][4]:
+                        self.superseded+=1
                     if data[4]:
+                        self.clock.observe(data,now,time.time())
+                        if data.timing is not None:
+                            data.timing["superseded"]=self.superseded
+                        self.last_frame=now
+                    if data.state=="locked":
+                        # Android is deliberately withholding pixels. Repeated
+                        # service restarts cannot help until the user unlocks.
                         self.last_frame=now
                     self.latest=(now,data)
                     self.editor_latest=(now,data)
@@ -103,11 +183,30 @@ class Capture:
                 self.dead=True
                 self.lock.notify_all()
 
+    def synchronize(self,after):
+        # Do not hold the reader condition across a potentially blocking
+        # stdin flush. Edit writes share only this separate writer lock.
+        with self.lock:
+            if after<=self.sync_after:return
+        with self.writer:
+            with self.lock:
+                if after<=self.sync_after:return
+                if self.dead:raise EOFError("Android capture disconnected")
+                self.sync_after=after
+                self.sync_started=time.monotonic()
+                self.sync_id=ident=uuid.uuid4().hex
+            try:
+                self.proc.stdin.write(f"sync {ident}\n".encode())
+                self.proc.stdin.flush()
+            except (ValueError,OSError) as exc:
+                raise EOFError("Android capture synchronization failed") from exc
+
     def take(self,after=0):
+        if after:self.synchronize(after)
         with self.lock:
             lower=max(after,time.monotonic()-.35)
             ready=self.lock.wait_for(
-                lambda:self.dead or self.latest and self.latest[0]>lower,timeout=3)
+                lambda:self.dead or (not getattr(self,"sync_id",None) and self.latest and self.latest[0]>lower),timeout=3)
             now=time.monotonic()
             age=now-(self.started if self.last_frame is None else self.last_frame)
             # Invalidate the old view promptly. Allow a cold Android process to
@@ -118,7 +217,9 @@ class Capture:
                 print(f"Play capture reset: {reason}, {age:.1f}s without a frame",flush=True)
                 raise EOFError("Android capture unavailable")
             if not ready:
-                return ("",0,0,b"",b"")
+                if getattr(self,"sync_id",None) and now-self.sync_started>=limit:
+                    raise EOFError("Android input synchronization interrupted")
+                return empty("unavailable","timeout")
             _,data=self.latest
             self.latest=None
             return data
@@ -176,18 +277,20 @@ class Capture:
         if expected==before:return
         ident=uuid.uuid4().hex
         encode=lambda x:base64.b64encode(x.encode()).decode()
-        x=round(field["x"]*data[1]/1000);y=round(field["y"]*data[2]/1000)
-        line=" ".join(("edit",ident,"0",encode(component),str(x),str(y),encode(before),encode(expected)))+"\n"
-        with self.lock:
+        x,y=handset.position(field,"",dict(width=data[1],height=data[2]))
+        line=" ".join(("edit",ident,"0",encode(component),x,y,encode(before),encode(expected)))+"\n"
+        with getattr(self,"writer",self.lock):
             try:
                 self.proc.stdin.write(line.encode());self.proc.stdin.flush()
-            except OSError as error:
+            except (OSError,ValueError) as error:
                 raise handset.Uncertain("Editor transport disconnected during write; outcome unknown") from error
         # Ordinary bridge polling continues. A receipt clock does not decide
         # the effect: compare successive actual editor observations.
         try:
             while True:
                 stamp,fresh=self.editor_frame(stamp)
+                if getattr(fresh,"state",None)=="locked":
+                    raise handset.Uncertain("Android locked before editor outcome was observed")
                 if not fresh[4]:continue # No observation; capture liveness handles an actual transport failure.
                 try:new,value,new_identity=self.editor_details(fresh,component)
                 except handset.Declined as error:

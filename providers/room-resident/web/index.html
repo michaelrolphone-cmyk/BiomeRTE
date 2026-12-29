@@ -229,7 +229,11 @@
   <span id="phone-state"></span>
   <button id="phone-stop" type="button" hidden>Stop task</button>
 </div>
-<div id="glass"><img id="screen" draggable="false" hidden alt="Live Android screen"><p id="disconnected">Waiting for the Android display</p></div>
+<div id="glass">
+  <img id="screen" draggable="false" hidden alt="Live Android screen">
+  <p id="screen-stale" role="status" hidden>Stale frame · Waiting for Android</p>
+  <p id="disconnected">Waiting for the Android display</p>
+</div>
 <p id="phone-result" role="status"></p>
 <div id="manual" hidden>
   <div class="phone-row">

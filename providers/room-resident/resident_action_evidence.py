@@ -8,17 +8,30 @@ def _digest(value):
 def screen_facts(ui):
     if not ui:return None
     # A blocked/private/empty accessibility sample cannot settle a visible effect.
-    if ui.get('sensitive') or ui.get('blocked') or not ui.get('package') or not ui.get('nodes'):
+    if ui.get('sensitive') or ui.get('blocked') or ui.get('stale') or not ui.get('package') or not ui.get('nodes'):
         return None
     nodes=ui['nodes']
     shape=[{k:n[k] for k in ('x','y','bounds','editable','focused','clickable','checked','selected','editorState','textUnits','showingHint') if k in n} for n in nodes]
     return dict(package=ui['package'],controls=len(nodes),editors=sum(bool(n.get('editable')) for n in nodes),
                 focusedEditors=sum(bool(n.get('editable') and n.get('focused')) for n in nodes),
+                **{k:ui[k] for k in ('focusWindow','width','height','capturedAt','frameSequence') if k in ui},
                 inventory=_digest(sorted(ui.get('apps',[]))),layout=_digest(shape),
                 labels=_digest([n.get('label','') for n in nodes]),semantic=control_snapshot(ui))
 
 def visible_summary(facts):
-    return {k:facts[k] for k in ('package','controls','editors','focusedEditors') if k in facts} if facts else None
+    return {k:facts[k] for k in ('package','controls','editors','focusedEditors','focusWindow',
+                                 'width','height','capturedAt','frameSequence') if k in facts} if facts else None
+
+def _native_touch(action,data):
+    """Only report coordinates supplied by the bridge, never reconstruct a hit."""
+    size=data.get('displaySize')
+    points=data.get('touchPixels')
+    if (action.get('target') not in ('tap','hold','swipe') or data.get('inputStarted') is False
+            or not isinstance(size,list) or len(size)!=2 or any(type(n) is not int or not 0<n<=16384 for n in size)
+            or not isinstance(points,list) or len(points)!=(2 if action['target']=='swipe' else 1)
+            or any(not isinstance(p,list) or len(p)!=2 or any(type(n) is not int or not 0<=n<d for n,d in zip(p,size)) for p in points)):
+        return {}
+    return dict(touchPixels=points,displaySize=size)
 
 class Evidence:
     """Ephemeral receipt lineage. Durable outcomes use the existing World ledger."""
@@ -46,6 +59,7 @@ class Evidence:
                 'not executed' if data.get('inputStarted') is False else 'input reported failure')
         self.current=dict(operation=action['id'],target=action['target'],receiptAt=now,status=status,
                           before=before.get('before'),observation='No correlated post-receipt observation yet',
+                          **_native_touch(action,data),
                           interactionValidation={"dispatch":before.get("interactionValidation"),"native":data.get("interactionValidation")} if action.get("interactionProof") else None)
         self.dispatched=None
 
@@ -55,6 +69,7 @@ class Evidence:
                     confidence=confidence,at=now,before=record.get('before'),after=record.get('after'),
                     screenChanges=record.get('screenChanges',{}),receiptAt=record.get('receiptAt'),
                     status=record.get('status'),observedAt=record.get('observedAt'),changed=record.get('changed',[]),
+                    **{k:record[k] for k in ('displaySize','touchPixels') if k in record},
                     interactionValidation=record.get('interactionValidation'))
 
     def observe(self,raw,ui,now):
@@ -63,15 +78,18 @@ class Evidence:
         # The bridge tags observations collected after acknowledgement. A packet
         # without this lineage, or from a different operation, is not evidence.
         if raw.get('afterReceipt')!=r['operation']:return None
+        if ui.get('capturedAt',now)<r['receiptAt']:
+            r['observation']='Capture predates receipt; waiting for a newer observation'
+            return None
         facts=screen_facts(ui)
         if not facts:
             r['observation']='Correlated capture unavailable or private; effect remains unknown'
             return None
-        r.update(observedAt=now,after=visible_summary(facts))
+        r.update(observedAt=ui.get('capturedAt',now),after=visible_summary(facts))
         if self.before is None:
             r['observation']='Post-receipt view available; comparable pre-input observation unavailable'
             return None
-        changed=[k for k in ('package','inventory','layout','labels') if facts[k]!=self.before[k]]
+        changed=[k for k in ('package','inventory','layout','labels','focusWindow','width','height') if facts.get(k)!=self.before.get(k)]
         if not changed:
             r['observation']='Correlated observation still matches the pre-input controls; no visible effect established'
             return None

@@ -39,11 +39,19 @@ public class FocusFixture {
         public String getHintText(){return "";}
         public String getText(){return text;}
         public boolean isPassword(){return password;}
+        public boolean isFocused(){return false;}
+        public boolean isClickable(){return true;}
+        public boolean isSelected(){return false;}
+        public boolean isChecked(){return false;}
+        public boolean isCheckable(){return false;}
+        public boolean isEnabled(){return true;}
+        public void getBoundsInScreen(FakeRect r){}
         public boolean isVisibleToUser(){return visible;}
         public boolean isEditable(){return editable;}
         public int getChildCount(){return children.size();}
         public Node getChild(int i){return children.get(i);}
     }
+    public static class FakeRect {public String toShortString(){return "[20,40][160,100]";}}
     public static class Window {
         final int id,type,display,layer; Node root; boolean focused,active;
         Window(int i,int t,int d,int l,Node n,boolean f,boolean a){id=i;type=t;display=d;layer=l;root=n;focused=f;active=a;}
@@ -56,8 +64,8 @@ public class FocusFixture {
         public boolean isActive(){return active;}
     }
     public static class UI {
-        Node activeRoot; List<Window> windows=new ArrayList<>();
-        public Node getRootInActiveWindow(){return activeRoot;}
+        Node activeRoot; List<Window> windows=new ArrayList<>(); int activeReads=0;
+        public Node getRootInActiveWindow(){activeReads++;return activeRoot;}
         public List<Window> getWindows(){return windows;}
     }
     static void need(boolean result,String msg){if(!result)throw new AssertionError(msg);}
@@ -83,7 +91,29 @@ public class FocusFixture {
         need(first.get("root")==shade,"exact focused root");
         need("".equals(RoomCapture.focusedProtection(first)),"non-sensitive overlay allowed");
         need(RoomCapture.sameFocusedWindow(first,RoomCapture.focusedWindow(ui,atm)),"stable focus");
+        need(ui.activeReads==0,"must not wait for the app behind the focused dialog");
+        Window toast=new Window(42,3,0,12,null,false,false);
+        ui.windows.add(toast);
+        atm.component="";
+        Map<String,Object> handoff=RoomCapture.focusedWindow(ui,atm);
+        need(RoomCapture.sameFocusedWindow(first,handoff),"unrelated layer and missing resumed app do not disturb focus");
+        need("".equals(handoff.get("resumed")),"no invented resumed package");
+        atm.component="com.android.systemui/.Shade";
+        need(RoomCapture.sameFocusedWindow(first,RoomCapture.focusedWindow(ui,atm)),"same-package system focus stays distinct");
+        ui.windows.remove(toast);
+        atm.component="org.example.launcher/.Main";
+        overlay.root=null;
+        rejects(ui,atm); // Stale active root from another window.
         ui.activeRoot=shade;
+        need(RoomCapture.sameFocusedWindow(first,RoomCapture.focusedWindow(ui,atm)),"current active root can supply exact window");
+        overlay.root=shade;
+        RoomCapture.checkDisplay(new int[]{1280,720,1},new int[]{1280,720,1},1280,720);
+        try {RoomCapture.checkDisplay(new int[]{1280,720,1},new int[]{1280,720,3},1280,720);
+             throw new AssertionError("half-turn was not detected");}catch(IOException expected){}
+        try {RoomCapture.checkDisplay(new int[]{1280,720,1},new int[]{1280,720,1},720,1280);
+             throw new AssertionError("resized JPEG was not detected");}catch(IOException expected){}
+        StringBuilder safe=new StringBuilder();RoomCapture.attr(safe,"text","A\u0001B🙂");
+        need(safe.toString().contains("A\uFFFDB🙂"),"bad XML character cannot invalidate a whole frame");
         Window otherDisplay=new Window(31,3,1,8,null,true,true);ui.windows.add(otherDisplay);
         need("".equals(RoomCapture.focusedProtection(RoomCapture.focusedWindow(ui,atm))),"secondary display excluded");
         ui.windows.remove(otherDisplay);
@@ -115,6 +145,14 @@ public class FocusFixture {
         overlay.focused=false;overlay.active=false;ui.windows.add(permission);
         Map<String,Object> next=RoomCapture.focusedWindow(ui,atm);
         need("android/@window-23".equals(next.get("component")),"non-activity system dialog");
+        Node wait=new Node(23,"android"),close=new Node(23,"android");
+        wait.text="Wait";close.text="Close app";dialog.children.add(wait);dialog.children.add(close);
+        StringBuilder options=new StringBuilder();
+        need(RoomCapture.focusedProtection(next,options,new FakeRect()).isEmpty(),"dialog is observable");
+        need(options.indexOf("Wait")>=0&&options.indexOf("Close app")>=0
+             &&options.indexOf("[20,40][160,100]")>=0,"screen-local controls serialized");
+        close.password=true;
+        need("credential-field".equals(RoomCapture.focusedProtection(next,new StringBuilder(),new FakeRect())),"late private child invalidates tree");
         need(!RoomCapture.sameFocusedWindow(first,next),"focus transition rejects old pair");
         overlay.focused=true;rejects(ui,atm);overlay.focused=false;ui.windows.remove(permission);
         overlay.focused=true;overlay.active=true;overlay.root=new Node(24,"com.android.systemui");rejects(ui,atm);
@@ -133,16 +171,129 @@ public class FocusFixture {
 }
 """
 
+def compiler():
+    if shutil.which('javac'):return ['javac','--release','11']
+    modules=subprocess.run(['java','--list-modules'],capture_output=True,text=True,timeout=10)
+    if 'jdk.compiler@' not in modules.stdout:raise unittest.SkipTest('Java compiler unavailable')
+    return ['java','-m','jdk.compiler/com.sun.tools.javac.Main','-source','11','-target','11']
+
+
+def replay(source):
+    """Replay identical accessibility API responses against either Java source.
+
+    From android, use python3 test_focused_capture.py --replay /path/to/RoomCapture.java.
+    Counts native identity comparisons, not screenshots or wall-clock emulator performance.
+    """
+    harness=HARNESS.partition('    public static void main(')[0]+r'''
+    public static void main(String[] args) throws Exception {
+        int usable=0,stale=0,activeReads=0;
+        for(int n=0;n<20;n++) for(int scenario=0;scenario<6;scenario++){
+            ATM atm=new ATM();UI ui=new UI();
+            Node root=new Node(17,"com.android.systemui");
+            Window w=new Window(17,3,0,5,root,true,true);
+            ui.activeRoot=root;ui.windows.add(w);
+            Map<String,Object> before=RoomCapture.focusedWindow(ui,atm);
+            switch(scenario){
+                case 0: break; // stable control
+                case 1: ui.windows.add(new Window(100+n,3,0,8,null,false,false));break;
+                case 2: atm.component="";break;
+                case 3: atm.component="com.android.systemui/.Shade";break;
+                case 4: w.root=null;break; // active root still has matching native window ID
+                case 5: ui.windows.clear();ui.windows.add(new Window(19,3,0,5,new Node(19,"android"),true,true));break;
+            }
+            try{
+                Map<String,Object> after=RoomCapture.focusedWindow(ui,atm);
+                if(RoomCapture.sameFocusedWindow(before,after)&&RoomCapture.focusedProtection(after).isEmpty()){
+                    if(scenario==5)stale++;else usable++;
+                }
+            }catch(IOException changed){}
+            activeReads+=ui.activeReads;
+        }
+        System.out.println(usable+" "+stale+" "+activeReads);
+    }
+}'''
+    with tempfile.TemporaryDirectory() as directory:
+        root=Path(directory)
+        fixture=root/'FocusFixture.java'
+        fixture.write_text(harness)
+        subprocess.run([*compiler(),'-d',str(root),str(source),str(fixture)],check=True,timeout=30)
+        run=subprocess.run(['java','-cp',str(root),'FocusFixture'],check=True,capture_output=True,text=True,timeout=15)
+        accepted,stale,reads=map(int,run.stdout.split())
+        return dict(unchanged=100,accepted=accepted,changed=20,staleAccepted=stale,activeRootCalls=reads)
+
+
 class FocusedWindows(unittest.TestCase):
-    @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK unavailable')
+    @unittest.skipUnless(shutil.which('java'), 'Java unavailable')
+    def test_native_transition_replay(self):
+        self.assertEqual(replay(HERE/'RoomCapture.java'),
+                         dict(unchanged=100,accepted=100,changed=20,staleAccepted=0,activeRootCalls=20))
+
+    @unittest.skipUnless(shutil.which('java'), 'Java unavailable')
     def test_native_focus_fixture(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);h=root/'FocusFixture.java';h.write_text(HARNESS)
-            subprocess.run(['javac','--release','11','-d',str(root),str(HERE/'RoomCapture.java'),str(h)],check=True,timeout=30)
+            subprocess.run([*compiler(),'-d',str(root),str(HERE/'RoomCapture.java'),str(h)],check=True,timeout=30)
             result=subprocess.run(['java','-cp',str(root),'FocusFixture'],check=True,capture_output=True,text=True,timeout=15)
             self.assertIn('focused-window fixture passed',result.stdout)
             self.assertTrue((root/'RoomCapture.class').is_file())
             self.assertFalse(list(root.glob('RoomCapture$*.class')), 'existing hot D8 builder compiles one class')
+
+    def test_transition_dialog_keyboard_rotation_and_measured_dispatch(self):
+        import phone_control
+        from unittest.mock import Mock
+        def observe(pkg='android',resumed='',typ=3,rotation=0,width=720,height=1280):
+            component=pkg+'/@window-17'
+            xml=(f'<hierarchy resumed-component="{resumed}" focused-package="{pkg}" focused-window="17" '
+                 f'window-type="{typ}" rotation="{rotation}" focus-kind="accessibility-window">'
+                 '<node text="Example is not responding" bounds="[20,10][500,75]"/>'
+                 '<node text="Wait" clickable="true" bounds="[300,300][420,420]"/>'
+                 '<node text="Close app" clickable="true" bounds="[300,200][420,300]"/></hierarchy>').encode()
+            return handset.observation(Mock(),component,None,capture=(component,width,height,xml,b'jpeg'))
+        state=observe()
+        self.assertEqual(state['focusWindow']['resumedPackage'],'')
+        self.assertEqual([n['label'] for n in state['nodes']],['Close app','Wait','Example is not responding'])
+        self.assertFalse(state['sensitive'])
+        self.assertTrue(observe(rotation=4)['sensitive'])
+        self.assertTrue(observe(resumed='bad value')['sensitive'])
+        self.assertTrue(observe('org.sample','org.sample/.Main',typ=1)['sensitive'])
+        for variant in [state,observe('org.sample','org.sample/.Main'),observe('org.ime','org.sample/.Editor',typ=2)]:
+            self.assertFalse(variant['blocked'])
+            public=phone_control.observation(dict(variant,device='play',apps=[],catalog=[]))
+            self.assertEqual(public['focusWindow'],variant['focusWindow'])
+        rotated=observe(rotation=1,width=1280,height=720)
+        self.assertNotEqual(state['surface'],rotated['surface'])
+        self.assertNotEqual(rotated['surface'],observe(rotation=3,width=1280,height=720)['surface'])
+        hit=rotated['nodes'][1]
+        self.assertEqual(handset.position(hit,'',rotated),['359','360'])
+        for y,expected in [(495,b'input tap 613 633\n'),(772,b'input tap 613 987\n')]:
+            adb=Mock(return_value=b'')
+            handset.perform(adb,dict(action='phone',target='tap',view=state['view'],input=dict(x=852,y=y)),state)
+            adb.assert_called_once_with('shell','sh',stdin=expected,timeout=16)
+
+    def test_live_qualification_refuses_resident_or_account_data(self):
+        from unittest.mock import Mock,patch
+        from qualification import run as probe
+        import play_avd
+        a=Mock()
+        phone=Mock(serial='emulator-5584')
+        a.name='RoomProbe0123456789abcdef'
+        with patch.object(probe,'play_avd',play_avd,create=True),patch.object(probe,'handset',handset,create=True):
+            for identity,accounts,packages in [
+                (a.name,b'Accounts: 0\n',b'package:android\n'),
+                ('BiomeRoomPlay35',b'Accounts: 0\n',b'package:android\n'),
+                (a.name,b'Accounts: 1\n',b'package:android\n'),
+                (a.name,b'Accounts: 0\n Accounts: 1\n',b'package:android\n'),
+                (a.name,b'unknown account format\n',b'package:android\n'),
+                (a.name,b'Accounts: 0\n',b'package:org.biomerte.room\n')]:
+                phone.adb.side_effect=[identity.encode()+b'\nOK\n',accounts,packages]
+                if identity==a.name and accounts==b'Accounts: 0\n' and packages==b'package:android\n':
+                    probe.check_empty(a,phone)
+                else:
+                    with self.assertRaises(RuntimeError):probe.check_empty(a,phone)
+            a.name='BiomeRoomPlay35'
+            phone.adb.reset_mock()
+            with self.assertRaises(RuntimeError):probe.check_empty(a,phone)
+            phone.adb.assert_not_called()
     def test_legacy_bridge_decodes_actual_package_and_private_sentinel(self):
         jpeg=b'\xff\xd8test\xff\xd9'
         def cap(xml):
@@ -215,4 +366,8 @@ class FocusedWindows(unittest.TestCase):
         self.assertIn('sameFocusedWindow(before,focus)',src)
         self.assertIn('sameFocusedWindow(focus,focusedWindow(ui,atm))',src)
         self.assertNotIn('"screencap"',src)
-if __name__=='__main__':unittest.main()
+if __name__=='__main__':
+    import sys
+    if len(sys.argv)==3 and sys.argv[1]=='--replay':
+        print(json.dumps(replay(sys.argv[2])))
+    else:unittest.main()

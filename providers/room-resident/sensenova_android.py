@@ -75,22 +75,26 @@ def _meta(service,now):
     stamp=getattr(service,"screen_at",None);view=getattr(service,"screen_view",None)
     unavailable=ui.get("blocked")=="unavailable"
     protected=bool(not unavailable and (ui.get("sensitive") or ui.get("blocked") not in ("",None)))
-    # Paired Play bridge assigns the *same timestamp* to UI and JPEG. Do
-    # not accept renderer/owner spectator captures or a historical buffer.
+    # Correlate image and accessibility at capture, not at HTTP receipt.
+    # Legacy paired senders have only the shared server timestamp.
+    captured=ui.get("capturedAt",ui.get("observedAt"))
     matched=bool(world.device.live_observation() and ui.get("device")=="play" and not ui.get("physical")
-                 and not ui.get("sensitive") and not ui.get("blocked") and frame and view==ui.get("view")
-                 and stamp==ui.get("observedAt"))
+                 and not ui.get("stale") and not ui.get("sensitive") and not ui.get("blocked") and frame
+                 and view==ui.get("view") and stamp==captured and captured is not None)
     size=None
     if matched:
         try:
             with Image.open(io.BytesIO(frame)) as image:size=list(image.size)
+            if "width" in ui and size!=[ui["width"],ui["height"]]:matched=False
         except (OSError,ValueError):matched=False
     return ui,frame,dict(device=ui.get("device"),package=None if protected else ui.get("package"),
                          view=ui.get("view"),screenView=view,observedAt=ui.get("observedAt"),screenAt=stamp,
+                         capturedAt=captured,frameSequence=ui.get("frameSequence"),stale=bool(ui.get("stale")),
+                         captureState=ui.get("captureState"),captureReason=ui.get("captureReason"),
                          ageSeconds=max(0,now-stamp) if isinstance(stamp,(int,float)) and stamp else None,
                          connected=world.device.live_observation(),protected=protected,blocked=ui.get("blocked"),matched=matched,
                          screenSHA256=_hash(frame) if matched else None,screenSize=size,surface=ui.get("surface"),
-                          focusWindow=ui.get("focusWindow") if not protected else None,
+                         focusWindow=ui.get("focusWindow") if not protected else None,
                          phoneAccess=resident_phone.access(world.s))
 
 
@@ -104,6 +108,11 @@ def readiness(service,now=None):
                     ownerInputBusy=bool(world.device.manual or world.device.await_next),commandId=(active or {}).get("id"),
                     roomEyeReady=eye["eyeMatchesRoom"],canEvaluate=bool((resident_phone.held(world.s) and meta["matched"]) or (eye["eyeMatchesRoom"] and not eye["bodyBusy"])))
         return meta
+
+
+def _input_feedback(world):
+    receipt=world.device.action_evidence.current or {}
+    return {k:receipt[k] for k in ("target","status","receiptAt","observedAt","touchPixels","displaySize","changed") if k in receipt}
 
 
 def capture(service,now=None,*,resident=False):
@@ -121,8 +130,9 @@ def capture(service,now=None,*,resident=False):
         if resident:
             # A matched image from before the bridge receipt cannot inform
             # the next input. Keep independent room capabilities available.
-            receipt=world.device.action_evidence.current or {}
-            native_busy = native_busy or (ui.get("observedAt") or 0) < (receipt.get("receiptAt") or 0)
+            receipt=_input_feedback(world)
+            if receipt:result["lastInput"]=receipt
+            native_busy = native_busy or (meta.get("capturedAt") or 0) < (receipt.get("receiptAt") or 0)
         # Room and Android are independent observed resources. Holding the
         # phone supplies a new capability; it does not replace bodily choices.
         eye=motor.readiness(service,now)
@@ -135,6 +145,12 @@ def capture(service,now=None,*,resident=False):
         if not resident and "room" not in result and "ui" not in result:
             raise ValueError("No current matched physical view or physically available authenticated Android viewport")
         return result
+
+
+def _same_mapping(before,after):
+    return (all(before.get(k)==after.get(k) for k in ("device","package","surface","screenSize"))
+            and interaction.focus_identity(before.get("focusWindow") or {})==
+                interaction.focus_identity(after.get("focusWindow") or {}))
 
 
 def refresh_android(service,snapshot,now):
@@ -150,8 +166,13 @@ def refresh_android(service,snapshot,now):
         ui,frame,meta=_meta(service,now)
         if not meta["matched"]:raise ValueError("Authenticated Android screen no longer matches")
         before=snapshot["meta"]
-        if any(meta.get(k)!=before.get(k) for k in ("device","package","surface","focusWindow","screenSize")):
+        if not _same_mapping(before,meta):
             raise ValueError("Android focused surface or coordinate mapping changed; select from the new observation")
+        if snapshot.get("residentGoal"):
+            receipt=_input_feedback(world)
+            if (meta.get("capturedAt") or 0)<(receipt.get("receiptAt") or 0):
+                raise ValueError("Awaiting Android observation after native input")
+            if receipt:snapshot["lastInput"]=receipt
         snapshot.update(ui=deepcopy(ui),frame=bytes(frame),meta=meta)
 
 def _fresh_selection(snapshot,goal):
@@ -237,6 +258,18 @@ def _grounding_history(episode_context):
     return history
 
 
+def _window(snapshot):
+    """Expose measured foreground and underlying resumed app as separate facts."""
+    meta=snapshot["meta"]
+    result={k:meta[k] for k in ("screenSize","capturedAt","frameSequence","ageSeconds") if meta.get(k) is not None}
+    focus=snapshot["ui"].get("focusWindow")
+    if focus:
+        result["focusWindow"]=focus
+        result["meaning"]=("Controls belong to the focused window. A resumed app may be covered or unresponsive. "
+                           "Input acceptance and app launch alone do not establish a usable screen or goal progress.")
+    return result
+
+
 def payload(snapshot,question,kind="bbox"):
     # Only the actual Android screen, current package, compact controls and
     # causal manual effect; never 3D Room, conversations, or resident memory.
@@ -254,12 +287,13 @@ def payload(snapshot,question,kind="bbox"):
             if "bounds" in node:node["bounds"]=[v/1000 for v in node["bounds"]]
     units="0–1" if kind=="bbox" else "0–1000"
     android=dict(package=ui.get("package"),view=ui["view"],controls=controls,
-                 screenSize=snapshot["meta"].get("screenSize"),
+                 **_window(snapshot),
                  coordinates=f"Full screenshot, {units} per axis from top left. x right, y down. Bounds are left, top, right, bottom.")
     if kind=="bbox":
         history=_grounding_history(history)
-    elif snapshot.get("inventory"):
-        android["inventory"]=snapshot["inventory"]
+    else:
+        if snapshot.get("inventory"):android["inventory"]=snapshot["inventory"]
+        if snapshot.get("lastInput"):android["lastInput"]=snapshot["lastInput"]
     body["state"]={"observedViews":body["state"]["observedViews"],"android":android,
                    "goalEpisode":history,"phoneAccess":snapshot["meta"].get("phoneAccess")}
     return body
@@ -343,7 +377,8 @@ def choose_domain(provider,snapshot,goal,stages):
     body["state"]={"observedViews":body["state"]["observedViews"],
                    "body":room["facts"]["body"],"phoneAccess":snapshot["meta"]["phoneAccess"],
                    "roomCapabilities":resident_interface.capability_effects(room["available"]),
-                   "android":{"package":ui.get("package"),"view":ui["view"],"actions":pc.targets(ui),"inventory":snapshot.get("inventory")},
+                   "android":{"package":ui.get("package"),"view":ui["view"],"actions":pc.targets(ui),"inventory":snapshot.get("inventory"),
+                              "controls":body["state"]["android"]["controls"],"lastInput":snapshot.get("lastInput"),**_window(snapshot)},
                    "goalEpisode":snapshot.get("goalEpisode")}
     options=[_option({"domain":"room"},"Choose a native bodily or room operation based on the real room view."),
              _option({"domain":"android"},"Choose an actual Android touch, key or app control while the phone is held."),
@@ -361,7 +396,11 @@ def choose_domain(provider,snapshot,goal,stages):
 def select(provider,snapshot,goal):
     if snapshot.get("ui"):snapshot["inventory"]=inventory(snapshot["ui"],goal)
     stages=[];domain=choose_domain(provider,snapshot,goal,stages)
-    if domain in ("none","done"):return dict(target=domain),stages
+    if domain in ("none","done"):
+        # Do not yield a live goal on the basis of a screen that has since
+        # been replaced by a different window during inference.
+        if snapshot.get("ui"):_fresh_selection(snapshot,goal)
+        return dict(target=domain),stages
     if domain=="room":
         room=snapshot["room"]
         # The room-only resident trace is already in previousPhysicalEffects.
@@ -381,7 +420,9 @@ def select(provider,snapshot,goal):
               "Numbered controls bind a measured location. Visual coordinates require estimating a new location from the image. "+
               "Choose completion only when the visible effect supports the entire goal.")
     entry=choose(provider,snapshot,question,options(ui),stages);verb=entry["verb"]
-    if verb in ("none","done"):return dict(target=verb),stages
+    if verb in ("none","done"):
+        _fresh_selection(snapshot,goal)
+        return dict(target=verb),stages
     index=entry.get("index",-1)
     if verb in ("open","install","store","type","replace","browse"):
         values=arguments(verb,ui,goal)
@@ -421,7 +462,7 @@ def validate_input(service,operation,snapshot,now):
     if world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next or (world.s.get("activity") or {}).get("action")=="phone":
         raise ValueError("Existing native Android input is unresolved")
     if not meta["matched"]:raise ValueError("Authenticated Android screen no longer matches")
-    same_mapping=all(meta.get(k)==before.get(k) for k in ("device","package","surface","focusWindow","screenSize"))
+    same_mapping=_same_mapping(before,meta)
     same_view=meta.get("view")==before.get("view")
     named=bool(operation.get("control") and pc.matches_reviewed_control(ui,operation["target"],operation["input"],operation["control"]))
     proof=operation.get("interactionProof")
@@ -600,7 +641,7 @@ def recovery_event(world,action,now,kind):
 def native_receipt(world,action,now,error,data=None):
     row=read(world,action["manualAndroidCommand"])
     if not row:return
-    evidence={k:data[k] for k in ("ok","inputStarted","uncertain","retryableBeforeInput","transportInterrupted","interactionValidation") if isinstance(data,dict) and k in data}
+    evidence={k:data[k] for k in ("ok","inputStarted","uncertain","retryableBeforeInput","transportInterrupted","interactionValidation","touchPixels","displaySize") if isinstance(data,dict) and k in data}
     outcome=dict(id=action["id"],action="phone",target=action["target"],ok=not bool(error),inputStarted=evidence.get("inputStarted"),
                  uncertain=bool(action.get("outcomeUncertain")),notExecuted=bool(action.get("notExecuted") or not action.get("issued")),bridge=evidence,
                  manualIntervened=bool(action.get("manualIntervened")))
@@ -625,6 +666,7 @@ def observe(service,now,raw=None):
     correlated=bool(isinstance(raw,dict) and raw.get("afterReceipt")==row.get("operationId"))
     recovered=bool(row.get("correlatedUnavailableReceipt")==row.get("operationId"))
     if not correlated and not recovered and not (outcome.get("uncertain") or outcome.get("notExecuted")):return
+    if meta.get("capturedAt") is not None and meta["capturedAt"]<row.get("receiptAt",0):return
     if meta.get("blocked")=="unavailable":
         if correlated:
             update(world,row["id"],correlatedUnavailableReceipt=row.get("operationId"),unavailableObservation=meta,
@@ -638,7 +680,7 @@ def observe(service,now,raw=None):
     if not meta["matched"]:return
     if meta["observedAt"]<row.get("receiptAt",0):return
     before=row.get("admitted") or row.get("before") or {};changes={}
-    for k in ("package","view","screenSHA256"):
+    for k in ("package","focusWindow","screenSize","view","screenSHA256"):
         if before.get(k)!=meta.get(k):changes[k]=dict(before=before.get(k),after=meta.get(k))
     final="outcome-unknown" if outcome.get("uncertain") else "not-started" if outcome.get("notExecuted") else "operation-complete" if outcome.get("ok") else "operation-failed"
     return update(world,row["id"],status=final,after=meta,observedChange=changes,changes={"android":changes},completedAt=now,

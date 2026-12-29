@@ -629,7 +629,8 @@ class Resident(LiveView):
     def display(self,now):
         ui=self.world.device.current(now)
         if self.world.device.session_managed and not self.world.device.live_observation():return None
-        if self.screen and now-self.screen_at<12:
+        budget=ANDROID_FRAME_SECONDS if (ui or {}).get('device')=='play' else 12
+        if self.screen and now-self.screen_at<budget and not (ui or {}).get('stale'):
             if not self.screen_view or (ui and self.screen_view==ui['view'] and not ui['sensitive']):
                 return self.screen
         return None
@@ -831,9 +832,74 @@ class Server(ThreadingHTTPServer):
         try:self.native_contact.close()
         finally:super().server_close()
 
+# Play captures and the server share a host clock. Never substitute the time
+# of an owner read, a heartbeat, or a delayed upload for a capture timestamp.
+ANDROID_FRAME_SECONDS = 5.0
+
+
+def android_observation(state, jpeg, received, previous):
+    captured = state.get('capturedAt', received)  # pre-upgrade bridge
+    sequence = state.get('frameSequence')
+    if (type(captured) not in (float, int) or not math.isfinite(captured) or captured <= 0
+            or captured > received + .1 or (sequence is not None and
+            (type(sequence) is not int or sequence < 1))):
+        raise ValueError('Invalid Android capture clock')
+    if previous and previous[0] == state.get('bridgeInstance'):
+        _, last, stamp = previous
+        if ((sequence is not None and last is not None and sequence <= last)
+                or captured < stamp):
+            return None
+    state.update(capturedAt=captured, receivedAt=received)
+    if not jpeg or received - captured >= ANDROID_FRAME_SECONDS:
+        jpeg = b''
+        if state.get('blocked') in ('authentication','private') or state.get('captureState')=='locked':
+            state.setdefault('captureState','protected')
+        else:
+            # Neither old controls nor a receipt on an empty packet prove
+            # the outcome of a gesture. Preserve pending work for recovery.
+            state.update(nodes=[], sensitive=True, blocked='unavailable', canReplace=False,
+                         captureState='transition' if state.get('captureState')=='transition' else 'unavailable')
+            if received-captured>=ANDROID_FRAME_SECONDS:state.pop('afterReceipt',None)
+    else:
+        state['captureState']='current'
+    return jpeg
+
+
+def android_display(service, now):
+    """Called under world.lock. Stale pixels remain only on the owner's canvas."""
+    w=service.world
+    ui=w.device.current(now) or {}
+    blocked=ui.get('blocked') or ''
+    locked=ui.get('captureState')=='locked'
+    protected=locked or bool(ui.get('sensitive') and blocked!='unavailable')
+    frame=None if protected or blocked or ui.get('stale') else service.display(now)
+    view=service.screen_view if frame else None
+    if view and view != ui.get('view'):
+        frame=view=None
+    captured=service.screen_at if frame else None
+    budget=ANDROID_FRAME_SECONDS if ui.get('device')=='play' else 12
+    meta=dict(android=True, at=now, view=view, capturedAt=captured,
+              validFor=max(0,captured+budget-now) if frame else 0,
+              waiting=not bool(frame), stale=not bool(frame), sensitive=protected,
+              blocked='locked' if locked else blocked or ('' if frame else 'unavailable'),
+              captureState=ui.get('captureState','current') if frame or protected else
+                           ('transition' if ui.get('captureState')=='transition' else 'unavailable'))
+    if frame:
+        meta.update({k:ui[k] for k in ('width','height','rotation','frameSequence','receivedAt','package') if k in ui})
+        meta['busy']=bool(w.device.manual or w.device.await_next)
+        if getattr(service,'android_timings',None):meta['timing']=service.android_timings
+    return meta,frame
+
+
+def android_headers(meta):
+    keys={'capturedAt':'X-Captured-At','width':'X-Display-Width','height':'X-Display-Height',
+          'rotation':'X-Rotation','validFor':'X-Android-Valid-For','blocked':'X-Android-Blocked'}
+    return {name:str(meta[key]) for key,name in keys.items() if meta.get(key) not in (None,'')}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
-    def reply(self,status=200,payload=None,mime='application/json',view=None,observer=None,pose=None,presentation=None,capture_source=None):
+    def reply(self,status=200,payload=None,mime='application/json',view=None,observer=None,pose=None,presentation=None,capture_source=None,headers=None):
         result=payload if isinstance(payload,bytes) else json.dumps(payload if payload is not None else {'ok':True}).encode()
         self.send_response(status)
         # Only the camera shell may appear inside the same-origin dashboard.
@@ -842,6 +908,7 @@ class Handler(BaseHTTPRequestHandler):
                     ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer'),
                     ('Content-Security-Policy',f"default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors {ancestors}; worker-src 'self' blob:")]:
             self.send_header(k,v)
+        for k,v in (headers or {}).items():self.send_header(k,v)
         if view: self.send_header('X-View',view)
         if observer: self.send_header('X-Observer',observer)
         if pose: self.send_header('X-Observer-Pose',pose)
@@ -1137,25 +1204,21 @@ class Handler(BaseHTTPRequestHandler):
             with w.lock:
                 ready=service.phone_ready
                 now=time.time()
-                ui=w.device.current(now)
-                frame=service.display(now) if ui and not ui.get('sensitive') and not ui.get('blocked') else None
-                view=service.screen_view if frame else None
-                if not view or view!=ui['view']:frame=view=None
-                stamp=(view,service.screen_at if view else 0)
+                meta,frame=android_display(service,now)
+                view=meta['view']
+                stamp=(view,meta['capturedAt'],meta.get('frameSequence'),meta['blocked'],meta['captureState'])
                 changed=stamp!=last
-                meta=dict(android=True,view=view,at=now,waiting=not (changed and frame))
                 if changed and view:
                     import tiktok
-                    meta.update(package=ui['package'],busy=bool(w.device.manual or w.device.await_next))
-                    if ui['package'] in tiktok.nav.TIKTOK:
-                        meta['videoItem']=tiktok.feed.bind(dict(kind='comment'),ui).get('item')
+                    if meta.get('package') in tiktok.nav.TIKTOK:
+                        meta['videoItem']=tiktok.feed.bind(dict(kind='comment'),w.device.ui).get('item')
             if changed or now>=heartbeat:
                 data=frame if changed and frame else b''
                 head=json.dumps(meta,separators=(',',':')).encode()
                 self.wfile.write(struct.pack('!II',4+len(head)+len(data),len(head))+head+data)
                 last=stamp
                 heartbeat=now+1
-            ready.wait(.25)
+            ready.wait(max(.01,min(1,heartbeat-time.time())))
 
     def route(self):
         self.connection.settimeout(10)
@@ -1588,9 +1651,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403,{'error':'not allowed'})
         if get and p=='/api/screen.png' and role in ('renderer','owner'):
             with w.lock:
-                screen,view=service.display(now),service.screen_view
-            if screen: return self.reply(200,screen,'image/jpeg' if screen.startswith(b'\xff\xd8') else 'image/png',view)
-            return self.reply(404,{'error':'display asleep'})
+                meta,screen=android_display(service,time.time())
+            headers=android_headers(meta)
+            if screen: return self.reply(200,screen,'image/jpeg' if screen.startswith(b'\xff\xd8') else 'image/png',meta['view'],headers=headers)
+            return self.reply(404,{'error':'display asleep'},headers=headers)
         if get and p=='/api/camera.jpg':
             with w.lock:
                 frame = service.frame if w.fresh(now) else None
@@ -1747,6 +1811,8 @@ class Handler(BaseHTTPRequestHandler):
                 with w.lock:
                     if not w.device.attach(session):return self.reply(409,{'error':'another handset is connected'})
                     service.owner_raw_touch.attach(session)
+                    service.android_last=None
+                    service.android_timings={}
                 try:
                     self.close_connection=True
                     self.send_response(200)
@@ -1768,6 +1834,7 @@ class Handler(BaseHTTPRequestHandler):
                             service.screen_view=None
                             service.screen_at=0
                             service.phone_ready.set()
+                            service.phone_ready=threading.Event()
                 return
             if verb=='POST' and p=='/api/handset/raw-touch':
                 return self.reply(200,service.owner_raw_touch.take(self.data().get('sessionId')))
@@ -1803,12 +1870,24 @@ class Handler(BaseHTTPRequestHandler):
                     if w.device.session_managed and (not w.device.session or state.get('sessionId')!=w.device.session):
                         return self.reply(409,{'error':'handset session changed'})
                     at=time.time()
+                    if paired:
+                        jpeg=android_observation(state,jpeg,at,getattr(service,'android_last',None))
+                        if jpeg is None:
+                            return self.reply(200,dict(command=None,superseded=True))
                     result=w.handset(state,at,jpeg if paired else None)
                     service.owner_touch.poll(w,result)
                     if paired:
                         service.screen=jpeg or None
                         service.screen_view=state['view'] if jpeg else None
-                        service.screen_at=at
+                        service.screen_at=state['capturedAt'] if jpeg else 0
+                        timing=state.get('captureTiming')
+                        service.android_timings={}
+                        if isinstance(timing,dict) and jpeg:
+                            service.android_timings={k:timing[k] for k in
+                                ('captureMs','screenshotMs','transportMs','sequence','superseded')
+                                if type(timing.get(k)) in (int,float) and math.isfinite(timing[k]) and timing[k]>=0}
+                            service.android_timings['ageAtServerMs']=round(max(0,at-state['capturedAt'])*1000,3)
+                        service.android_last=(state.get('bridgeInstance'),state.get('frameSequence'),state['capturedAt'])
                         import sensenova_android
                         sensenova_android.observe(service,at,state)
                     service.phone_ready.set()

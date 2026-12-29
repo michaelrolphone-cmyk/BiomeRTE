@@ -79,12 +79,21 @@ public final class RoomTouch {
             getDisplayInfo=dm.getMethod("getDisplayInfo",int.class);
         }
         public long now()throws Exception{return ((Long)uptime.invoke(null));}
+        int[] initial, expected;
         int[] dimensions()throws Exception{
             Object d=getDisplayInfo.invoke(displayManager,0);
-            return new int[]{d.getClass().getField("logicalWidth").getInt(d),d.getClass().getField("logicalHeight").getInt(d)};
+            return new int[]{d.getClass().getField("logicalWidth").getInt(d),d.getClass().getField("logicalHeight").getInt(d),
+                d.getClass().getField("rotation").getInt(d)};
         }
         public void send(int action,long down,long when,List<Point> points)throws Exception{
             int[] size=dimensions();
+            if(action==DOWN){
+                if(expected!=null && (size[0]!=expected[0] || size[1]!=expected[1] ||
+                     (expected[2]>=0 && size[2]!=expected[2])))throw new IOException("display resized before press");
+                initial=size;
+            }else if(action!=CANCEL && !Arrays.equals(initial,size)){
+                throw new IOException("display changed mid-gesture");
+            }
             Object props=Array.newInstance(pp,points.size()),coords=Array.newInstance(pc,points.size());
             for(int i=0;i<points.size();i++){
                 Point p=points.get(i);Object a=pp.getConstructor().newInstance(),b=pc.getConstructor().newInstance();
@@ -113,7 +122,8 @@ public final class RoomTouch {
             while((line=in.readLine())!=null){
                 try{
                     String[] v=line.split(" ");
-                    if(v.length!=6)throw new IllegalArgumentException();
+                    if(v.length!=6 && (v.length!=9 || !v[0].equals("down")))throw new IllegalArgumentException();
+                    sink.expected=v.length==9?new int[]{Integer.parseInt(v[6]),Integer.parseInt(v[7]),Integer.parseInt(v[8])}:null;
                     gesture.event(v[0],Long.parseLong(v[1]),Float.parseFloat(v[2]),Float.parseFloat(v[3]),Double.parseDouble(v[4]),Float.parseFloat(v[5]));
                     out.println("ok");
                 }catch(Exception e){

@@ -357,10 +357,22 @@ def verified(a):
         return False
 
 
+def emulator_resources():
+    # Keep host scheduling capacity for the Room and local inference. Avoid
+    # adding wired guest memory on memory-constrained unified-memory hosts.
+    cpus=os.cpu_count() or 2
+    cores=int(os.getenv("ROOM_ANDROID_CORES",str(min(4,max(2,cpus//2)))))
+    memory=int(os.getenv("ROOM_ANDROID_MEMORY_MB","3072"))
+    if cores<1 or memory<1:
+        raise ValueError("Invalid Android guest CPU or memory allocation")
+    return str(cores),str(memory)
+
+
 def command(a):
+    cores,memory=emulator_resources()
     args = [str(a.sdk/"emulator/emulator"), "-avd", a.name, "-port", str(a.console_port),
             "-no-snapshot", "-no-audio", "-no-metrics", "-no-boot-anim", "-accel", "on",
-            "-gpu", "auto", "-cores", "2", "-memory", "3072",
+            "-gpu", "auto", "-cores", cores, "-memory", memory,
             "-camera-front", "none", "-camera-back", "none"]
     if a.action != "owner":
         args.append("-no-window")
@@ -460,6 +472,36 @@ def managed(a):
     return plistlib.loads(PLIST.read_bytes()).get("ProgramArguments") == agent(a)["ProgramArguments"]
 
 
+def serve_frames(phone, a, proc, stop, lifecycle, ensure_stream):
+    """Re-pair a failed service without exiting the process owning the AVD."""
+    check=failures=0
+    while not stop.wait(.001 if phone.capture_stream else .5):
+        if proc.poll() is not None:
+            raise RuntimeError("Play emulator exited")
+        try:
+            if time.monotonic()>=check:
+                # Verify the endpoint before reconnecting any Android service.
+                selected(phone,a)
+                if not phone.owns_tunnel():
+                    phone.connect()
+                check=time.monotonic()+5
+            lifecycle.ensure()
+            ensure_stream()
+            if phone.capture_stream or not phone.locked():
+                phone.poll()
+            if failures:print("Android service contact restored",flush=True)
+            failures=0
+        except TRANSPORT+(ValueError,):
+            # A failed observation/request socket need not invalidate the
+            # presence socket. ensure() tests EOF on the next iteration.
+            # Keep the receipt and session on retry, never replay the gesture.
+            check=0
+            failures+=1
+            if failures==1 or failures%15==0:
+                print("Recovering Android service; emulator retained",failures,flush=True)
+            stop.wait(min(4,.25*2**min(failures-1,4)))
+
+
 def serve(phone, a, proc, stop):
     if not managed(a):
         physical.idle(a.data)
@@ -479,27 +521,7 @@ def serve(phone, a, proc, stop):
                 lifecycle.ensure()
                 phone.activate()
                 print("Play handset paired. Check Android in the room.", flush=True)
-                last = time.monotonic()
-                check=0
-                while not stop.wait(.001 if phone.capture_stream else .5):
-                    if proc.poll() is not None:
-                        raise RuntimeError("Play emulator exited")
-                    try:
-                        if not phone.capture_stream or time.monotonic()>=check:
-                            selected(phone,a)
-                            if not phone.owns_tunnel():
-                                phone.connect()
-                            check=time.monotonic()+5
-                        lifecycle.ensure()
-                        ensure_stream()
-                        if phone.capture_stream or not phone.locked():
-                            phone.poll()
-                        last = time.monotonic()
-                    except TRANSPORT:
-                        lifecycle.close()
-                        if time.monotonic()-last >= 60:
-                            raise RuntimeError("No verified handset contact for 60 seconds")
-                        stop.wait(2)
+                serve_frames(phone,a,proc,stop,lifecycle,ensure_stream)
         finally:
             relay.shutdown()
 

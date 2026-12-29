@@ -14,6 +14,10 @@ FLAGS = ('label','x','y','bounds','editable','focused','clickable','selected','c
 def digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
+def focus_identity(focus):
+    # Task resumption behind a stable system overlay does not move its targets.
+    return {k:focus.get(k) for k in ('kind','package','windowId','windowType','protection','rotation')}
+
 def public_mapping(ui, size):
     if not ui or ui.get('device')!='play' or ui.get('physical') or ui.get('sensitive') or ui.get('blocked'):
         return None
@@ -25,7 +29,7 @@ def public_mapping(ui, size):
     if ui.get('width') is not None and [ui.get('width'),ui.get('height')]!=list(size):
         return None
     return dict(device='play',package=ui.get('package'),surface=ui['surface'],
-                focusWindow={k:focus.get(k) for k in ('kind','package','resumedPackage','windowId','windowType','protection')},
+                focusWindow=focus_identity(focus),
                 screenSize=list(size))
 
 def _image(frame):

@@ -503,16 +503,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             upstream.request(self.command, self.path, body, headers)
             response = upstream.getresponse()
-            if response.status != 200:
+            missing_screen=self.path=='/api/screen.png' and response.status==404
+            if response.status != 200 and not missing_screen:
                 return self.send_error(response.status if response.status in (401, 403, 404, 409, 503) else 502)
             streaming = (self.command == 'POST' and self.path == '/api/observer'
                          and response.headers.get_content_type() == 'application/x-room-stream')
             if response.length is None and not streaming:
                 return self.send_error(502)
-            self.send_response_only(200)
+            self.send_response_only(response.status)
             started = True
             for name in ('Content-Type', 'Content-Length', 'Content-Security-Policy', 'X-View',
-                         'X-Observer','X-Observer-Pose','X-Accepted-Presentation'):
+                         'X-Observer','X-Observer-Pose','X-Accepted-Presentation',
+                         'X-Captured-At','X-Display-Width','X-Display-Height','X-Rotation',
+                         'X-Android-Valid-For','X-Android-Blocked'):
                 if name in response.headers:
                     self.send_header(name, response.headers[name])
             self.send_header('X-Content-Type-Options', 'nosniff')

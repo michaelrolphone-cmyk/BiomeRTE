@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import json
 import pathlib
+import select
 import subprocess
 import tempfile
 import threading
@@ -37,15 +38,28 @@ class NativeTouch:
         self.proc=subprocess.Popen(['adb','-s',phone.serial,'shell','-T',
             'CLASSPATH='+REMOTE+' exec app_process /system/bin RoomTouch'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
             stderr=None,text=True,bufsize=1)
-        if self.proc.stdout.readline().strip()!='ready':
+        try:
+            if self.reply(10)!='ready':
+                raise OSError('Native touch process failed to start')
+        except OSError:
             self.close()
-            raise OSError('Native touch process failed to start')
+            raise
 
-    def send(self,event):
+    def reply(self,timeout):
+        # Exactly one short, flushed reply per command. Bound a wedged guest
+        # input channel independently of the display reader and AVD process.
+        if not select.select([self.proc.stdout],[],[],timeout)[0]:
+            self.proc.kill()
+            raise OSError('Native touch process stopped responding')
+        return self.proc.stdout.readline().strip()
+
+    def send(self,event,display=None):
         line=' '.join(str(event[k]) for k in ('phase','id','x','y','t','pressure'))
+        if display and event['phase']=='down':
+            line+=' '+' '.join(str(n) for n in display)
         self.proc.stdin.write(line+'\n')
         self.proc.stdin.flush()
-        value=self.proc.stdout.readline().strip()
+        value=self.reply(5)
         if value!='ok':raise OSError('Android raw touch not accepted: '+value[:80])
 
     def cancel(self):
@@ -108,7 +122,8 @@ class Worker:
                         completed=False
                         for row in batch['events']:
                             if self.stop.is_set() or self.lifecycle.ident!=ident:break
-                            self.native.send(row)
+                            if batch.get('display'):self.native.send(row,batch['display'])
+                            else:self.native.send(row)
                             completed|=row['phase'] in ('up','cancel')
                         if completed:self.report(ident,True)
                     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as exc:

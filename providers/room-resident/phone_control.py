@@ -1,6 +1,7 @@
 """A constrained Android display and input protocol shared by the resident and owner."""
 import hashlib
 import json
+import math
 import re
 import uuid
 from urllib.parse import urlsplit
@@ -14,6 +15,9 @@ TOUCH = ('tap', 'hold', 'swipe')
 KEYS = ('back', 'home', 'enter', 'recent', 'delete')
 COORDS = ('x', 'y', 'x2', 'y2')
 TIMEOUT = 18
+# Same freshness horizon as the owner stream. Only timestamped Play
+# captures participate. Legacy device heartbeats are not frame timestamps.
+FRAME_MAX_AGE = 5.0
 SCHEMA = {'type':'object', 'additionalProperties':False, 'properties':{
     **{k:{'type':'integer', 'minimum':0, 'maximum':1000} for k in COORDS},
     **{k:{'type':'string'} for k in ('package', 'url', 'text')},
@@ -508,24 +512,50 @@ def observation(data):
                 apps=packages(data.get('apps', [])),
                 catalog=packages(data.get('catalog', [])), nodes=nodes, sensitive=sensitive,
                 internet=data.get('internet') is True, physical=data.get('physical') is True)
+    if 'width' in data or 'height' in data:
+        for key in ('width','height'):
+            if type(data.get(key)) is not int or not 0<data[key]<=16384:
+                raise ValueError('Invalid Android display dimensions')
+            result[key]=data[key]
+    if device=='play' and not result['physical']:
+        if data.get('captureState') in ('transition','locked','unavailable','protected','current'):
+            result['captureState']=data['captureState']
+            if data.get('captureReason') in ('focus','display','keyguard','worker','screenshot','empty','timeout'):
+                result['captureReason']=data['captureReason']
+        for key in ('capturedAt','receivedAt'):
+            if key in data:
+                if type(data[key]) not in (int,float) or not math.isfinite(data[key]) or data[key]<0:
+                    raise ValueError('Invalid Android frame time')
+                result[key]=data[key]
+        if 'frameSequence' in data:
+            if type(data['frameSequence']) is not int or data['frameSequence']<0:
+                raise ValueError('Invalid Android frame sequence')
+            result['frameSequence']=data['frameSequence']
     focus=data.get('focusWindow')
     if focus is not None:
         if not isinstance(focus,dict):raise ValueError('Invalid Android focused-window evidence')
         kind=focus.get('kind');resumed=focus.get('resumedPackage');ident=focus.get('windowId');typ=focus.get('windowType')
         protection=focus.get('protection','')
-        if not (kind in ('accessibility-window','resumed-activity') and focus.get('package')==name
-                and isinstance(resumed,str) and len(resumed)<=180 and re.fullmatch('[A-Za-z0-9_.]+',resumed)
-                and (kind=='accessibility-window')==(name!=resumed)
+        if not (kind in ('accessibility-window','resumed-activity') and name and focus.get('package')==name
+                and isinstance(resumed,str) and len(resumed)<=180 and re.fullmatch('[A-Za-z0-9_.]*',resumed)
+                and (name==resumed if kind=='resumed-activity' else name!=resumed or typ in (2,3))
                 and type(ident) is int and (kind!='accessibility-window' or ident>=0)
                 and (typ is None or type(typ) is int)
                 and protection in ('','authentication','private-visible-window','unverified-visible-window','credential-field','credential-content','unverified-focused-window')
                 and (not protection or sensitive)):
             raise ValueError('Invalid Android focused-window evidence')
         result['focusWindow']=dict(kind=kind,package=name,resumedPackage=resumed,windowId=ident,windowType=typ,protection=protection)
+    rotation=(focus or {}).get('rotation',data.get('rotation'))
+    if rotation is not None:
+        if type(rotation) is not int or not 0<=rotation<=3 or data.get('rotation',rotation)!=rotation:
+            raise ValueError('Invalid Android display rotation')
+        result['rotation']=rotation
+        if focus is not None:result['focusWindow']['rotation']=rotation
     return result
 
 
 def targets(ui):
+    if ui.get('stale'):return []
     if ui['sensitive']: return ['back','home']
     menu = ['back','home','recent','open']
     if not ui['sensitive'] and ui['package'] != ROOM:
@@ -871,6 +901,7 @@ def resident_effect_safe(ui,target,data):
     The actual device/surface and selected control determine the risk;
     owner task words, prior goal, and receipt success never control access.
     """
+    if ui.get('stale'):return False
     if ui.get('physical') or ui.get('sensitive'):
         return target in ('back','home')
     package=ui.get('package','')
@@ -883,11 +914,16 @@ def resident_effect_safe(ui,target,data):
     # remain separate from free social, content and navigation choices.
     protected=re.compile(r"\b(?:buy|purchase|pay|checkout|order|transfer|subscribe|start trial|free trial|"
                          r"redeem|factory reset|uninstall|delete account|erase all data|clear app data|"
-                         r"grant access|grant permission|allow access|allow all the time|enable device admin|install unknown apps|"
+                         r"enable device admin|install unknown apps|"
                          r"sign[ -]?up|sign[ -]?in|log[ -]?in|create account|password|payment|call)\b|[$£€¥₹]\s*\d",re.I)
-    permission=package in ('com.android.permissioncontroller','com.google.android.permissioncontroller')
+    # A measured runtime permission prompt on the local emulator is
+    # ordinary Android UI. Its visible alternatives are the model's choice.
+    permission=package in PERMISSION_APPS
+    native_prompt=permission and ui.get('device')=='play' and (ui.get('focusWindow') or {}).get('package')==package
     def actual_protected(text):
-        return bool(protected.search(text) or permission and re.fullmatch(
+        if protected.search(text):return True
+        if native_prompt:return False
+        return bool(re.search(r"\b(?:grant access|grant permission|allow access|allow all the time)\b",text,re.I) or permission and re.fullmatch(
             r"allow|only this time|while using the app|while using this app|select photos|select photos and videos|grant",text.strip(),re.I))
     if target in ('tap','hold','enter'):
         if actual_protected(label):return False
@@ -1167,7 +1203,14 @@ class Handset:
 
     def current(self, now):
         if self.seen is not None:
-            return dict(self.ui,observedAt=self.seen,observationAgeSeconds=max(0,now-self.seen))
+            captured=self.ui.get('capturedAt',self.seen)
+            ui=dict(self.ui,observedAt=self.seen,observationAgeSeconds=max(0,now-captured))
+            if 'capturedAt' in ui and (not self.live_observation() or now-captured>=FRAME_MAX_AGE):
+                # Keep the age and identity for diagnostics. A stale frame is
+                # an owner presentation only, never a current list of controls.
+                ui.update(stale=True,blocked='unavailable',sensitive=True,nodes=[],package='',captureState='unavailable')
+                ui.pop('focusWindow',None)
+            return ui
 
     def public(self, now):
         ui = self.current(now)

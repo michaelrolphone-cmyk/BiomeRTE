@@ -2384,7 +2384,7 @@ class World:
                     if data.get('inputStarted') is False:a['notExecuted']=True
                 else:self.device.await_next=True
             if k=='phone' and a.get('manualAndroidCommand'):
-                a['manualNativeReceipt']={key:data[key] for key in ('ok','inputStarted','uncertain','retryableBeforeInput','transportInterrupted','interactionValidation') if key in data}
+                a['manualNativeReceipt']={key:data[key] for key in ('ok','inputStarted','uncertain','retryableBeforeInput','transportInterrupted','interactionValidation','touchPixels','displaySize') if key in data}
                 self.device.await_next=True
             self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
             if k=='phone' and data.get('uncertain') is True:a['outcomeUncertain']=True

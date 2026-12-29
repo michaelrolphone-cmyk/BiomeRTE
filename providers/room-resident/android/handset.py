@@ -206,31 +206,41 @@ def window_evidence(root,component):
     resumed_package=resumed.partition("/")[0]
     window=root.get("focused-window","")
     window_type=root.get("window-type","unknown")
+    rotation=root.get("rotation")
     protection=root.get("protected","")
     def valid_package(p):return p=="android" or bool(PACKAGE.fullmatch(p))
     if (kind not in ("accessibility-window","resumed-activity") or
             not valid_package(package) or root.get("focused-package")!=package or
-            not valid_package(resumed_package) or not re.fullmatch(r"[\w.]+/[\w.$]+",resumed) or
+            resumed and (not valid_package(resumed_package) or not re.fullmatch(r"[\w.]+/[\w.$]+",resumed)) or
             not re.fullmatch(r"-?\d+",window) or
             window_type!="unknown" and not re.fullmatch(r"\d+",window_type) or
+            rotation is not None and rotation not in ("0","1","2","3") or
             protection not in ("","authentication","private-visible-window","unverified-visible-window","credential-field","credential-content","unverified-focused-window")):
         raise Declined("Focused window identity unavailable")
     ident=int(window)
     if kind=="accessibility-window":
-        if ident<0 or package==resumed_package or component!=package+"/@window-"+window:
+        if (ident<0 or package==resumed_package and window_type not in ("2","3")
+                or component!=package+"/@window-"+window):
             raise Declined("Focused overlay identity changed")
-    elif component!=resumed or package!=resumed_package:
+    elif not resumed or component!=resumed or package!=resumed_package:
         raise Declined("Resumed activity identity changed")
-    return dict(kind=kind,package=package,resumedPackage=resumed_package,windowId=ident,
+    result=dict(kind=kind,package=package,resumedPackage=resumed_package,windowId=ident,
                 windowType=None if window_type=="unknown" else int(window_type),protection=protection)
+    if rotation is not None:result["rotation"]=int(rotation)
+    return result
 
 
 def observation(adb, component, png, *, capture=None):
     package = component.partition("/")[0]
+    metadata={}
+    timing=getattr(capture,"timing",None)
+    if timing is not None:metadata["captureTiming"]=timing
+    if getattr(capture,"state",None):
+        metadata.update(captureState=capture.state,captureReason=capture.reason)
     if authentication(component) or not package:
         return dict(package=package, nodes=[], sensitive=True,
                     blocked="authentication" if package else "unavailable",
-                    view=hashlib.sha256(component.encode()).hexdigest())
+                    view=hashlib.sha256(component.encode()).hexdigest(),**metadata)
     width, height = capture[1:3] if capture else struct.unpack(">II", png[16:24])
     if not (0 < width <= 16384 and 0 < height <= 16384):
         raise Declined("Invalid display size")
@@ -253,11 +263,12 @@ def observation(adb, component, png, *, capture=None):
     surface_fields=[component,width,height]
     if focus_window:
         surface_fields.extend([focus_window["windowId"],focus_window["windowType"],focus_window["kind"]])
+        if "rotation" in focus_window:surface_fields.append(focus_window["rotation"])
     surface=hashlib.sha256(json.dumps(surface_fields).encode()).hexdigest()
     stamp=json.dumps([surface,nodes,sensitive,blocked],separators=(",",":"))
     result=dict(package=package,width=width,height=height,nodes=nodes,sensitive=sensitive,
                 canReplace=not sensitive and package != APP and supports_replace(adb),
-                surface=surface,blocked=blocked,view=hashlib.sha256(stamp.encode()).hexdigest())
+                surface=surface,blocked=blocked,view=hashlib.sha256(stamp.encode()).hexdigest(),**metadata)
     if focus_window:
         result["focusWindow"]=focus_window
         result["nativeComponent"]=component

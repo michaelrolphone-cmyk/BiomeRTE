@@ -272,9 +272,12 @@ class Handset:
             if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}", self.serial):
                 raise ValueError("Physical mode requires an explicitly selected USB serial")
         self.inventory = []
+        self.inventory_job = None
+        self.frame_sequence = 0
         self.refresh_at = 0.
         self.receipt = self.installing = self.editing = None
         self.pending = False
+        self.launching = None
         self.last_observed_receipt = None
         self.bridge_instance = uuid.uuid4().hex
         self.last_operation = None
@@ -340,7 +343,7 @@ class Handset:
 
     def operation_lineage(self):
         return dict(bridgeInstance=self.bridge_instance, lastOperation=self.last_operation,
-                    activeOperation=(self.editing or self.installing or (None,))[0])
+                    activeOperation=(self.editing or self.installing or self.launching or (None,))[0])
 
     def post(self, path, obj):
         if path=='/api/handset':
@@ -368,11 +371,23 @@ class Handset:
         state=dict(state,device="play",physical=False,rawTouch=self.raw_worker is not None,
                    afterReceipt=getattr(self,"last_observed_receipt",None),**self.operation_lineage())
         if self.lifecycle:state["sessionId"]=self.lifecycle.ident
+        self.frame_sequence+=1
+        timing=state.get('captureTiming') or {}
+        state.update(frameSequence=self.frame_sequence, capturedAt=timing.get('capturedAt',
+                     state.get('capturedAt',time.time())))
+        rotation=(state.get('focusWindow') or {}).get('rotation')
+        if rotation is not None:state['rotation']=rotation
         meta=json.dumps(state,separators=(",",":"),ensure_ascii=False).encode()
         payload=len(meta).to_bytes(4,"big")+meta+(frame or b"")
-        code,_,data=call(self.token,"POST","/api/handset",payload,"application/x-room-android")
-        if code!=200:raise OSError("Room rejected Android snapshot")
-        return json.loads(data)
+        try:
+            code,_,data=call(self.token,"POST","/api/handset",payload,"application/x-room-android")
+            if code!=200:raise OSError("Room rejected Android snapshot")
+            return json.loads(data)
+        except (OSError,http.client.HTTPException,ValueError):
+            # The response could contain an issued command. Re-pair so the
+            # existing recovery ledger can distinguish lost reply from input.
+            if self.lifecycle:self.lifecycle.close()
+            raise
 
     def acknowledge(self):
         # If the reply is lost, retry the receipt, never the touch.
@@ -410,6 +425,11 @@ class Handset:
         if self.receipt and uid == self.receipt["id"]:
             self.acknowledge()
             return
+        if getattr(self,"launching",None):
+            if uid != self.launching[0]:
+                self.receipt=dict(id=uid,ok=False,inputStarted=False,error="An Android launch is in progress")
+                self.acknowledge()
+            return
         if getattr(self,"editing",None):
             if uid != self.editing[0]:
                 self.receipt=dict(id=uid,ok=False,error="An actual editor write is still awaiting its result")
@@ -444,6 +464,12 @@ class Handset:
                     and state.get("package")!=APP and getattr(self,"capture_stream",None)):
                 self.editing=(uid,self.worker.submit(handset.perform,self.adb,cmd,state))
                 return
+            # am start -W waits for ActivityManager. Keep receiving the
+            # launch/chooser/dialog frames while the intent is in flight.
+            if (self.mode=="play" and getattr(self,"capture_stream",None)
+                    and cmd.get("target") in ("open","browse","store","compose")):
+                self.launching=(uid,self.worker.submit(self.launch_intent,cmd,state))
+                return
             input_started=True
             expected = handset.perform(self.adb, cmd, state)
             if expected:
@@ -451,6 +477,11 @@ class Handset:
             if state["package"] == handset.PLAY or expected == handset.PLAY:
                 self.refresh_at = 0
             self.receipt = dict(id=uid, ok=True)
+            if self.mode=="play" and cmd.get("target") in ("tap","hold","swipe") and "input" in cmd:
+                # Same inclusive pixel translation used to build the shell argv.
+                points=[list(map(int,handset.position(cmd["input"],suffix,state)))
+                        for suffix in (("", "2") if cmd["target"]=="swipe" else ("",))]
+                self.receipt.update(touchPixels=points,displaySize=[state['width'],state['height']])
         except handset.Uncertain as exc:
             self.receipt = dict(id=uid, ok=False, uncertain=True, error=str(exc))
         except handset.Declined as exc:
@@ -483,10 +514,26 @@ class Handset:
             end=handset.position(g["input"],"2",dims) if swipe else start
             self.adb("shell","input","swipe",*start,*end,"350" if swipe else "850")
 
+    def launch_intent(self,cmd,state):
+        expected=handset.perform(self.adb,cmd,state)
+        if expected:self.confirm_launch(expected)
+        return expected
+
     def poll(self):
         # Only the bridge sees these endpoints. No new APK permissions or
         # untrusted arguments are needed to interact with another app.
         if self.pending:
+            self.acknowledge()
+        if self.launching and self.launching[1].done():
+            uid,job=self.launching
+            try:
+                if job.result()==handset.PLAY:self.refresh_at=0
+                self.receipt=dict(id=uid,ok=True)
+            except handset.Declined as exc:
+                self.receipt=dict(id=uid,ok=False,uncertain=True,error=str(exc))
+            except (OSError,RuntimeError,ValueError,subprocess.TimeoutExpired):
+                self.receipt=dict(id=uid,ok=False,uncertain=True,transportInterrupted=True,error="Launch response lost")
+            self.launching=None
             self.acknowledge()
         if getattr(self,"editing",None) and self.editing[1].done():
             uid,job=self.editing
@@ -513,8 +560,16 @@ class Handset:
             self.refresh_at = 0
             self.acknowledge()
         stream=getattr(self,"capture_stream",None)
-        if time.monotonic() >= self.refresh_at:
-            self.inventory = handset.packages(self.adb)
+        if self.inventory_job and self.inventory_job.done():
+            try:self.inventory=self.inventory_job.result()
+            except (OSError,RuntimeError,ValueError,subprocess.TimeoutExpired):
+                self.refresh_at=time.monotonic()+3
+            self.inventory_job=None
+        if time.monotonic() >= self.refresh_at and not self.inventory_job:
+            if stream:
+                self.inventory_job=self.worker.submit(handset.packages,self.adb)
+            else:
+                self.inventory = handset.packages(self.adb)
             # A store tap starts a download. Observe the installed launcher
             # independently instead of reporting the tap as an installation.
             self.refresh_at = time.monotonic() + 20
@@ -561,6 +616,7 @@ class Handset:
     def poll_snapshot(self):
         component = handset.focus(self.adb)
         if component.startswith(handset.PLAY + "/"):self.refresh_at=min(self.refresh_at,time.monotonic()+3)
+        started=time.time()
         png = self.capture() if component and not handset.authentication(component) else None
         state = handset.observation(self.adb, component, png)
         if handset.focus(self.adb) != component:
@@ -581,6 +637,7 @@ class Handset:
                 # an earlier screenshot to nodes-only observation.
                 state["view"]=hashlib.sha256(("nodes/"+state["view"]).encode()).hexdigest()
         if paired:
+            state.update(capturedAt=started,captureSource="checked-snapshot")
             cmd=self.publish_play(state,frame).get("command")
         else:
             cmd=self.post("/api/handset",state).get("command")
