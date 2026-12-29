@@ -198,9 +198,17 @@ def _separate_foreign_operations(context, goal):
     last = goal.get('lastOperation')
     if isinstance(last, dict) and last.get('operation'):
         own_id, origin_id = goal.get('id'), last.get('goalId')
-        own_revision, origin_revision = goal.get('revision'), last.get('goalRevision')
         different = own_id is not None and origin_id is not None and own_id != origin_id
-        unidentified = origin_id is None and (origin_revision is None or origin_revision != own_revision)
+        # A matching revision number is not an operation identity. The global
+        # lastMotorResult fallback may lack goalId. Only an actual matching
+        # operation in this goal's own report batch independently identifies
+        # such a legacy record; an explicit different ID cannot establish it.
+        batches = [*((goal.get('review') or {}).get('results') or []), goal.get('latest')]
+        matching = [r for r in batches if isinstance(r, dict) and r.get('operation') == last['operation']]
+        identified_in_batch = bool(matching) and all(
+            r.get('goalId') is None or (own_id is not None and r['goalId'] == own_id)
+            for r in matching)
+        unidentified = origin_id is None and not identified_in_batch
         if different or unidentified:
             history['lastOperation'] = goal.pop('lastOperation')
             history['operationRelation'] = 'different delegation identity' if different else 'operation identity not established for this delegation'

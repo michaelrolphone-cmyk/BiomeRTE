@@ -72,3 +72,44 @@ class CrossDelegationWire(unittest.TestCase):
         self.assertEqual(p['decisionEvidence']['delegation']['instructionReference'],'novaGoal.goal')
         self.assertEqual(json.dumps(p).count(c['novaGoal']['goal']),1)
         self.assertEqual(p['novaGoal']['state'],'active')
+
+    def test_equal_revision_alone_does_not_identify_global_fallback(self):
+        c=example()
+        row=dict(operation='legacy-global-op',goalRevision=4,executed=True,
+                 deviceEvidence={'after':{'package':'org.sample.library'}})
+        c['novaGoal'].update(id='current',revision=4,state='yielded',outcomes=1,
+                            latest=dict(status='no-action-selected',executed=False),
+                            lastOperation=row)
+        p=g.project(c)
+        self.assertNotIn('lastOperation',p['novaGoal'])
+        self.assertEqual(p['crossDelegationHistory']['lastOperation'],row)
+        self.assertEqual(p['crossDelegationHistory']['operationRelation'],
+                         'operation identity not established for this delegation')
+        self.assertNotIn('lastOperation',p['decisionEvidence']['delegation'])
+        self.assertFalse(p['decisionEvidence']['delegation']['latestReport']['executed'])
+
+    def test_exact_current_batch_operation_independently_identifies_legacy_receipt(self):
+        c=example()
+        row=dict(operation='legacy-current-op',goalRevision=3,executed=True,
+                 status='operation-complete',deviceEvidence={'after':{'package':'org.sample.library'}})
+        c['novaGoal'].update(id='current',revision=4,state='yielded',outcomes=2,
+            review={'results':[deepcopy(row),dict(status='no-action-selected',executed=False)]},
+            lastOperation=deepcopy(row))
+        p=g.project(c)
+        self.assertEqual(p['novaGoal']['lastOperation'],row)
+        self.assertEqual(p['decisionEvidence']['delegation']['lastOperation']['operation'],
+                         'legacy-current-op')
+        self.assertEqual(p['decisionEvidence']['delegation']['lastOperation']['goalRevision'],3)
+        self.assertTrue(p['decisionEvidence']['delegation']['lastOperation']['executed'])
+        self.assertNotIn('crossDelegationHistory',p)
+
+    def test_foreign_id_cannot_establish_legacy_fallback_ownership(self):
+        c=example()
+        row=dict(operation='foreign-op',goalRevision=4,executed=True)
+        c['novaGoal'].update(id='current',revision=4,state='yielded',outcomes=2,
+            review={'results':[dict(row,goalId='other'),dict(status='no-action-selected',executed=False)]},
+            lastOperation=deepcopy(row))
+        p=g.project(c)
+        self.assertNotIn('lastOperation',p['novaGoal'])
+        self.assertEqual(p['crossDelegationHistory']['lastOperation'],row)
+        self.assertNotIn('lastOperation',p['decisionEvidence']['delegation'])
