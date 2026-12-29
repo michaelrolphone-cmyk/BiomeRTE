@@ -18,6 +18,7 @@ import quinn_config
 import quinn_local
 import resident_field
 import resident_nova
+import sensenova_android
 import test_resident_field_author as author
 import test_resident_nova_feedback as resident
 import thought_budget
@@ -33,7 +34,7 @@ def cycle(model_data, initial, dispatch):
         stack.enter_context(patch.object(resident_field, "time", SimpleNamespace(time=lambda: case.now)))
         if model_data:
             native = quinn_local.observed_native(quinn_config.MODEL_ALIAS)
-            provider = resident_nova.ready_provider(model_data)
+            provider = resident_nova.ready_provider(model_data, now=time.time())
             if not native or provider is None:
                 raise RuntimeError("Both already-running model providers are required")
             lane = stack.enter_context(author.isolated(native["instance"], native))
@@ -82,17 +83,26 @@ def cycle(model_data, initial, dispatch):
                 or before["id"] != goal["id"] or before["revision"] != goal["revision"]
                 or receipt["operation"] != command["id"] or receipt["fieldResult"]["status"] != "inserted"):
             raise AssertionError("Field receipt or ongoing delegation mismatch")
-        if model_data:
-            # Select again only in the temporary World. Never forward another command.
-            choice = resident_nova.step(service, provider)
-            if choice == "authoring":
-                service.stop.set()
-                service._field_worker[1].join()
-        else:
-            choice = case.choose("No physical input")
-            step = case.calls[-1]["state"]["goalEpisode"]["steps"][-1]
-            if step["fieldResult"]["status"] != "inserted":
-                raise AssertionError("SenseNova did not receive the insertion outcome")
+        # Ask for the next choice with the real feedback projection. Stop
+        # before admission even if it selects a second language operation.
+        class Chosen(Exception):
+            pass
+        select = sensenova_android.select
+        def capture(advisor, snapshot, purpose):
+            step = snapshot["goalEpisode"]["steps"][-1]
+            if purpose != goal["goal"] or step["fieldResult"] != dict(mode="replace", status="inserted", submitted=False):
+                raise AssertionError("Missing field evidence on the continuing goal")
+            decision, stages = select(advisor, snapshot, purpose)
+            if not stages:
+                raise AssertionError("No follow-up model decision")
+            raise Chosen(decision["target"])
+        with patch.object(sensenova_android, "select", side_effect=capture):
+            try:
+                status = resident_nova.step(service, provider) if model_data else case.choose("No physical input")
+            except Chosen as decision:
+                choice = str(decision)
+            else:
+                raise AssertionError("Follow-up decision failed: " + status)
         return dict(models="existing providers" if model_data else "scripted decisions",
                     operation=command["id"], status=receipt["fieldResult"]["status"],
                     sameGoal=goal["id"] == case.view()["id"], nextDecision=choice,

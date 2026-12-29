@@ -1,7 +1,7 @@
 """Invoked by run.py --fields after the account-free disposable AVD checks.
 
-This is device qualification of the insertion boundary. Inputs are controlled
-Unicode fixtures. There is no network app, model call, submission or Room API.
+Inputs are controlled Unicode fixtures. The final round trip optionally uses
+already-serving providers. No network app, submission or live Room API.
 """
 import hashlib
 import json
@@ -24,15 +24,18 @@ def qualify_fields(args, phone):
     phone.capture_stream = live_capture.Capture(phone, jar)
     report = dict(writes=[], rejected=[], observedEdits=0)
 
-    def observe(hint=None):
-        deadline = time.monotonic() + 18
+    def observe(hint=None, timeout=18):
+        deadline = time.monotonic() + timeout
         previous = None
+        latest = None
         while time.monotonic() < deadline:
             frame = phone.capture_stream.take()
+            latest = (frame[0], bool(frame[4]))
             if not frame[4] or frame[0] != APP + "/.Probe":
                 continue
             state = handset.observation(phone.adb, frame[0], None, capture=frame)
             state.update(device="play", physical=False, apps=[APP], internet=False, catalog=[])
+            latest += (state.get("blocked"), state.get("sensitive"))
             if state["sensitive"] or state.get("blocked"):
                 continue
             if previous != state["view"]:
@@ -40,21 +43,34 @@ def qualify_fields(args, phone):
                 continue
             ui = pc.observation(state)
             labels = [node["label"] for node in ui["nodes"]]
+            latest += ([n.get("hint") for n in ui["nodes"] if n.get("focused")],
+                       [s for s in labels if s.startswith("Edits ")])
             if f'Edits {report["observedEdits"]}' not in labels:
                 continue
             field = pc.observed_editor(ui)
             if not hint or field and field["requirements"]["hint"] == hint:
                 return state, ui, field, frame[4]
-        raise RuntimeError(f"No stable fixture observation for {hint} at edit {report['observedEdits']}")
+        raise TimeoutError(f"No stable fixture observation for {hint} at edit {report['observedEdits']}: {latest}")
 
     def focus(hint):
-        play_avd.selected(phone, args)
-        state, ui, _, _ = observe()
-        (node,) = [n for n in ui["nodes"] if n["editable"] and n.get("hint") == hint]
-        tap = dict(action="phone", target="tap", view=ui["view"], input=dict(x=node["x"], y=node["y"]))
-        handset.verify_window(phone.adb, state, state["nativeComponent"], command=tap)
-        handset.perform(phone.adb, tap, state)
-        return observe(hint)
+        # The first tap can be swallowed by the guest launch transition.
+        # Re-measure before a second focus tap. Never retry a text edit.
+        for attempt in range(2):
+            play_avd.selected(phone, args)
+            info = observe()
+            state, ui, field, _ = info
+            if field and field["requirements"]["hint"] == hint:
+                return info
+            (node,) = [n for n in ui["nodes"] if n["editable"] and n.get("hint") == hint]
+            tap = dict(action="phone", target="tap", view=ui["view"], input=dict(x=node["x"], y=node["y"]))
+            handset.verify_window(phone.adb, state, state["nativeComponent"], command=tap)
+            handset.perform(phone.adb, tap, state)
+            try:
+                return observe(hint, 18 if attempt else 6)
+            except TimeoutError:
+                if attempt:
+                    raise
+                report["extraFocusTapFor"] = hint
 
     def prepare(info, final):
         state, ui, field, _ = info

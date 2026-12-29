@@ -72,6 +72,7 @@ def current(world, origin):
 
 
 def _end(world, pending, status, now, **detail):
+    import purpose
     import resident_nova as nova
     mind = world.s["residentMind"]
     if mind.get("fieldAuthor") != pending:
@@ -83,7 +84,7 @@ def _end(world, pending, status, now, **detail):
                  fieldResult=dict(pending["binding"], status=status,
                                   seconds=now-pending["start"], **detail))
     nova.completed(world, pending, event)
-    history.put(world.db, event)
+    purpose.resident_event(world.s, event)
     world.persist()
 
 
@@ -201,6 +202,9 @@ def _finish_author(service, pending, req, meta, result, now):
         w.begin(decision, now, resident=True, observed_android=ui,
                 nova_origin=dict(origin, fieldEdit=dict(info, started=pending["start"], operation=operation)))
     except ValueError:
+        # begin() owns an inner transaction. A rejected admission can also
+        # roll back the payload referenced by the resulting local receipt.
+        w.db.execute("INSERT OR IGNORE INTO resident_field_payloads VALUES(?,?)", (operation, text))
         _end(w, pending, "admission_changed", now)
 
 

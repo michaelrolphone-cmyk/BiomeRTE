@@ -5,11 +5,16 @@ on:
     branches: [feature/room-resident-v2]
     paths:
       - '.github/workflows/room-android-fields.yml'
-      - 'providers/room-resident/android/qualification/fields.py'
+      - 'providers/room-resident/android/qualification/**'
       - 'providers/room-resident/android/test_bound_editor.py'
       - 'providers/room-resident/android/testdata/EditorProbe.java'
       - 'providers/room-resident/android/text_input.py'
-      - 'providers/room-resident/resident_field.py'
+      - 'providers/room-resident/resident_field*.py'
+      - 'providers/room-resident/tests/test_resident_field*.py'
+      - 'providers/room-resident/tests/test_sensenova_field.py'
+      - 'providers/room-resident/sensenova_android.py'
+      - 'providers/room-resident/resident_nova.py'
+      - 'providers/room-resident/android/RoomCapture.java'
 permissions:
   contents: read
 jobs:
@@ -30,6 +35,7 @@ jobs:
         run: |
           python3 -m pip install Pillow
           python3 -m unittest discover -s android -p test_bound_editor.py
+          PYTHONPATH=.:tests python3 -m unittest test_resident_field test_resident_field_author test_sensenova_field
       - name: Prepare a disposable Android 35 emulator
         run: |
           test -c /dev/kvm

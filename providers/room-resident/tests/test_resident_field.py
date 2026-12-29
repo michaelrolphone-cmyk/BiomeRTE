@@ -157,6 +157,18 @@ class Coordination(unittest.TestCase):
         self.result.update(status="insufficient_context",text="",reason="Which result?")
         self.choose()
         self.check("insufficient_context")
+        observed = [e for e in self.f.mind["observations"] if e.get("operation") == self.operation]
+        self.assertEqual(observed[-1]["fieldResult"]["reasonRef"], "field:"+self.operation)
+
+    def test_admission_rollback_preserves_local_payload(self):
+        def changed(*args, **kwargs):
+            with self.w.db:
+                raise ValueError("Interrupted admission")
+        with patch.object(self.w, "begin", side_effect=changed):
+            self.choose()
+        self.check("admission_changed")
+        self.assertEqual(self.w.db.execute("SELECT payload FROM resident_field_payloads WHERE operation=?",
+                                          (self.operation,)).fetchone()[0], self.result["text"])
 
     def test_changed_intent(self):
         self.result.update(status="changed",text="",reason="Different audience")
