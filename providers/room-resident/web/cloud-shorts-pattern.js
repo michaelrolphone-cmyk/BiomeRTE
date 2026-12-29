@@ -82,7 +82,7 @@ function gapAt(body,y){
 }
 function splitHeight(body,lo,hi){
   const enough=y=>gapAt(body,y)>.006;
-  if(!enough(lo))throw RangeError('Insufficient two-leg clearance at shorts opening');
+  if(!enough(lo)){const gap=gapAt(body,lo);throw RangeError('Insufficient two-leg clearance at shorts opening: requested hem '+(lo*1000).toFixed(1)+' mm above rig origin, measured medial gap '+(gap*1000).toFixed(2)+' mm; construction needs more than 6 mm at the opening. The selected length cannot place separate leg openings at this waistband.');}
   for(let k=0;k<18;k++){
     const mid=(lo+hi)/2;
     if(enough(mid))lo=mid;else hi=mid;
@@ -144,7 +144,7 @@ export function cloudShorts({body,axes=[1,1,1],source,placementLayout=null}) {
   }
   const rise=split-Math.min(.07,(split-bottom)*.45);
   if(top<=split||rise-bottom<.014)
-    throw RangeError('Requested length cannot enclose the measured rise and turnback');
+    throw RangeError('Requested length cannot enclose the measured rise and turnback: available inseam '+((rise-bottom)*1000).toFixed(2)+' mm, construction requires at least 14 mm; selected waistband and hem are unchanged.');
   const n=Math.max(12,Math.ceil(columns/2)), cols=n+1;
   const pitch=Math.min(.006,(waistY-hemY)/rows);
   const count=h=>Math.max(2,Math.ceil(h/pitch));

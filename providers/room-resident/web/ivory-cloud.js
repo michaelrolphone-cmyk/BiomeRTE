@@ -108,7 +108,7 @@ export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(s
   return runPhysicalSync(cutSteps(sim,skin,axes,body,placementBody));
 }
 function* cutSteps(sim,skin,axes,body,placementBody,shouldYield){
-  const sources={},cuts={},articles=[];
+  const sources={},cuts={},articles=[],proposals=[];
   for(const [slot,k,draw,id,material] of [
     ['top','Ivory',ivoryPattern,'tops',PRESETS.wardrobe],
     ['bottom','Lime',cloudShorts,'fittedLime',PRESETS.cotton]
@@ -126,6 +126,11 @@ function* cutSteps(sim,skin,axes,body,placementBody,shouldYield){
       const loft=draw({body:placementBody,source,axes:axes[slot],placementLayout:draft.layout});
       applyDressingLayout(draft,loft);
     }
+    proposals.push({slot,item,draft,id,material,source});
+  }
+  // Draft every article before expensive assembly/relaxation. An infeasible
+  // cut must not repeatedly spend work dressing another valid article.
+  for(const {slot,item,draft,id,material,source} of proposals){
     const original=assemblePattern(draft,id,material);
     if(original.faces.length<source.parts.reduce((n,p)=>n+p.faces,0))throw RangeError('Incomplete '+slot+' resolution');
     if(shouldYield?.())yield;
