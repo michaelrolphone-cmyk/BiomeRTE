@@ -1,6 +1,7 @@
 // CloudSweaterShorts / Blush lower. Dimensions in metres, warp along u.
 // Draft with separate front/back rise and seat allowance. Section curves
 // locate the unrelaxed cut for dressing only. No body bindings survive.
+import {gradeBifurcatedInseam} from './pattern-sections.js';
 const PI = Math.PI, lerp = (a, b, t) => a + t * (b - a);
 const blend = (a, b, t) => a.map((x, i) => lerp(x, b[i], t));
 const range = n => Array.from({length:n}, (_, i) => i);
@@ -132,19 +133,26 @@ export function cloudShorts({body,axes=[1,1,1],source,placementLayout=null}) {
       axes.length!==3||!axes.every(x=>Number.isFinite(x)&&x>0))
     throw RangeError('Invalid Cloud shorts measurements or grade');
   const [width,length,depth]=axes;
-  const top=waistY-bandHeight, authoredBottom=waistY-length*(waistY-hemY);
-  let bottom=authoredBottom,split=splitHeight(body,bottom,Math.min(top,body.crotchY??top));
-  // The actual hem follows the posed crotch on initial dressing. This is
-  // not a different length grade: retain the cut's below-split span in the
-  // initial loft, including the folded turnback. A closer stance may shift
-  // the free hem down while the material keeps its exact rest dimensions.
+  const top=waistY-bandHeight, turn=.009;
+  // Establish the original waist, crotch and rise once, then grade only
+  // the leg below that rise. A short grade cannot move the bifurcation
+  // through the pelvis, and a long grade cannot change the waistband.
+  let split=splitHeight(body,hemY,Math.min(top,body.crotchY??top));
+  const authoredRise=split-Math.min(.07,(split-hemY)*.45);
+  const grade=gradeBifurcatedInseam({rise:authoredRise,hem:hemY,scale:length,turnback:turn});
+  let rise=grade.rise,bottom=grade.hem;
   if(placementLayout){
-    bottom=Math.min(bottom,split-placementLayout.belowSplit);
+    // Preserve the authored rise/inseam span while placing the same cut
+    // on a different measured pose. Only positions cross into the loft.
+    const riseOffset=placementLayout.riseOffset??(split-authoredRise);
+    const inseam=placementLayout.inseam??grade.inseam;
+    bottom=Math.min(bottom,split-riseOffset-inseam);
     split=splitHeight(body,bottom,Math.min(top,body.crotchY??top));
+    rise=split-riseOffset;
+    bottom=rise-inseam;
   }
-  const rise=split-Math.min(.07,(split-bottom)*.45);
-  if(top<=split||rise-bottom<.014)
-    throw RangeError('Requested length cannot enclose the measured rise and turnback: available inseam '+((rise-bottom)*1000).toFixed(2)+' mm, construction requires at least 14 mm; selected waistband and hem are unchanged.');
+  if(top<=split||!(rise-bottom>turn))
+    throw RangeError('Requested inseam cannot enclose the measured rise and turned hem: available '+((rise-bottom)*1000).toFixed(2)+' mm, turnback '+(turn*1000).toFixed(2)+' mm');
   const n=Math.max(12,Math.ceil(columns/2)), cols=n+1;
   const pitch=Math.min(.006,(waistY-hemY)/rows);
   const count=h=>Math.max(2,Math.ceil(h/pitch));
@@ -215,7 +223,6 @@ export function cloudShorts({body,axes=[1,1,1],source,placementLayout=null}) {
       widths.push(lerp(hipWidth,legWidth,forkFraction(t)));
       drops.push(top-y);
     }
-    const turn=.009;
     for(let k=1;k<=legRows+2;k++){
       const y=k<=legRows?lerp(rise,bottom+turn,k/legRows):bottom+turn*(legRows+2-k)/2;
       curves.push(resample(leg(y,gap(y)),n));
@@ -272,5 +279,5 @@ export function cloudShorts({body,axes=[1,1,1],source,placementLayout=null}) {
     join(middle+' centre rise',left.panel,right.panel,0,0,crotch);
     join(middle+' centre waist',left.band,right.band,0,0,bandRows);
   }
-  return {panels,seams,layout:{bandRows,upperRows,saddleRows,legRows,belowSplit:split-bottom}};
+  return {panels,seams,layout:{bandRows,upperRows,saddleRows,legRows,belowSplit:split-bottom,riseOffset:split-rise,inseam:rise-bottom}};
 }

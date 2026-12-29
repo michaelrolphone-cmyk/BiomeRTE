@@ -93,7 +93,7 @@ function validateJoins({panels,seams}){
 }
 test('Cloud shorts retain the same three-opening construction at independent grades',()=>{
   const body=block();
-  for(const axes of [[1,1,1],[1.1,.95,.9],[.92,1.1,1.06]]){
+  for(const axes of [[1,1,1],[1,.5,1],[1.1,.95,.9],[.92,1.1,1.06]]){
     const cut=cloudShorts({body,source,axes});
     assert.equal(cut.panels.length,12);
     assert.equal(cut.seams.filter(s=>s.boundaryJoin===false).length,4);
@@ -112,7 +112,11 @@ test('Cloud grade changes the flat pattern with no changes to the collision body
     assert.ok(graded.measurements.waistWidth>nominal.measurements.waistWidth);
   }
   assert.ok(make([1,1.1,1]).measurements.inseam>nominal.measurements.inseam);
-  assert.throws(()=>make([1,.5,1]),/clearance|rise/);
+  const short=make([1,.5,1]);
+  assert.ok(Math.abs(short.measurements.inseam-nominal.measurements.inseam*.5)<1e-12);
+  assert.equal(short.measurements.rise,nominal.measurements.rise);
+  assert.equal(short.measurements.waistWidth,nominal.measurements.waistWidth);
+  assert.throws(()=>make([1,.01,1]),/inseam|hem/);
   assert.throws(()=>make([NaN,1,1]),/grade/);
 });
 
