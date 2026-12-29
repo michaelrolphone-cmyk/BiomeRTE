@@ -35,6 +35,8 @@ At 60 mm, the protected set fell from 4,066 to 3,578 of 4,198 on Ivory and from 
 
 The initial 60 mm chart selection took 3.053 s control and 2.683 s candidate. Physical faces fell 20.1% relative to the same 60 mm control. Candidate positions matched dense within 2.23e-16 m. Maximum previous-sample discrepancies were 11.88 µm and 50.08 µm, larger than the corresponding 9.97 µm and 8.30 µm control errors. Lower momentum error was 1.37e-14 N·s. Lower kinetic energy fell from 690.664 to 675.456 µJ. The mapping is dissipative and is not a bitwise copy. These measurements are chart selection and transfer only. They do not qualify a dynamic step, pressure or tactile force.
 
+A second Mac run rebuilt the two 60 mm charts in 3.109 s control and 3.232 s candidate. The cold ordering reversed, so the two runs do not establish a preparation speedup. The [unchanged-support rechecks](benchmarks/results/accepted-support-20261229.json) kept the same binding for all six repetitions on both garments with both builds. The driver checked every original contact address against the retained set. Median resolution-selection time at 60 mm was 2.110 / 2.590 ms on Ivory and 14.767 / 14.130 ms on Cloud (control / candidate). There were no repeat remeshes at 60 mm. A real change in load, gaze, pose or strain can invalidate reuse.
+
 The final warm-set change `190bb19` keeps the prior immutable membership only after proving it equal to the newly measured requirement. A newly loaded area gets a fresh set and can force immediate remeshing. On the separate 28,800-face Cloud construction control the same 9,022-face chart survived 20 identical rechecks. Median selection cost on Linux x86-64 fell from 4.59 to 2.95 ms. There was one initial construction in either run. These static repeats involve no force solve. Set `ROOM_SUPPORT_REPEATS=6` when invoking `benchmarks/attention-support.mjs` to log reuse on a verified checkpoint.
 
 ## Reproduction
@@ -92,3 +94,18 @@ The following five native costs are from the three accepted warm full release in
 | Worker::finishInterval from stepPrepared | 16 | 1.075 | 1.075 |
 
 The [earlier measured Mac trace](benchmarks/results/native-skin-enrolled-m2.json) helps distinguish causes. At digest `f16b01fa…`, 15,832 of 15,921 trials involved upper charts. In one six-pass failed leaf the membrane term alone rose 33.256 J, with 33.28 J concentrated on face 482 and a 75.1 N skin reaction. The kinetic increase was only 0.00746 J. These measurements motivated checking the material mapping and work together. They cannot be transplanted to a newer checkpoint.
+
+## What remains to qualify
+
+The three accepted updates/s target is **unverified**. The private workload was kept on the owner's Mac and production state was mounted read-only. No native Darwin timing was collected. The full wardrobe trial is distinct from the Linux authored-room and moving-skin controls. A missing result must not be interpreted as an accepted interval, a rejected numerical step, or a zero crossing count.
+
+During collection the site controller lost its authority connection. The first chunked attempts failed in the provider before Docker received the input. Direct transfer subsequently worked for the support sweep and repeat checks. The on-host dynamic commands used the same read-only mount. No operator should replay an uncertain command to obtain its status. Retrieve the original receipts with `cap.status` and `recovery=true` in the site realm.
+
+| Operation | Measurement |
+|---|---|
+| `room362-phy29-matchedcharts` | Paired full and 60 mm body and wardrobe trials, per-trial energy trace, 180 s observation cap per cell |
+| `room362-phy29-quiltgrid` | Matched folded quilt, passive and prescribed grip-release, full / 35 / 60 mm |
+| `room362-phy29-bodychecks` | Separate enrolled reach, touch, open hem and trouser-grip checks |
+| `room362-phy29-readmetrics` and `room362-phy29-receiptstate` | Read-only recovery of existing command output |
+
+The next comparison needs accepted work under motion with pressure, seams, unresolved work and local geometric errors at matched physical times. Retain the dense default for explicit capture and the existing worn rollout selection until that comparison qualifies the change. Benchmark CUDA only on an already available host using the same material boundary, independent setup and resident device state.
