@@ -229,10 +229,12 @@ class Capture:
             self.latest=None
             return data
 
-    def editor_frame(self,after):
+    def editor_frame(self,after,deadline=None):
         with self.lock:
-            self.lock.wait_for(lambda:self.dead or
-                (self.editor_latest is not None and self.editor_latest[0]>after))
+            ready=self.lock.wait_for(lambda:self.dead or
+                (self.editor_latest is not None and self.editor_latest[0]>after),
+                timeout=None if deadline is None else max(0,deadline-time.monotonic()))
+            if not ready:raise EOFError("Editor observation timed out")
             if self.dead:raise EOFError("Editor capture disconnected")
             stamp,data=self.editor_latest
             return stamp,data
@@ -276,7 +278,8 @@ class Capture:
         return max(a,e)<min(c,g) and max(b,f)<min(d,h)
 
     def edit_text(self,component,field,text,replace,*,operation_id=None):
-        stamp,data=self.editor_frame(time.monotonic())
+        deadline=time.monotonic()+5 if operation_id is not None else None
+        stamp,data=self.editor_frame(time.monotonic(),deadline)
         actual,before,identity=self.editor_details(data,component)
         if actual!=field:
             raise handset.Declined("Editor changed before text entry")
@@ -300,7 +303,9 @@ class Capture:
         # the effect: compare successive actual editor observations.
         try:
             while True:
-                stamp,fresh=self.editor_frame(stamp)
+                if deadline is not None and time.monotonic()>=deadline:
+                    raise handset.Uncertain("Bound field readback was not confirmed")
+                stamp,fresh=self.editor_frame(stamp,deadline)
                 if getattr(fresh,"state",None)=="locked":
                     raise handset.Uncertain("Android locked before editor outcome was observed")
                 if not fresh[4]:continue # No observation; capture liveness handles an actual transport failure.
@@ -324,6 +329,11 @@ class Capture:
                     if value==before:
                         if completed[0]=="rejected":
                             raise handset.Declined("Android rejected the write; observed original text unchanged")
+                        if operation_id is not None:
+                            # Android 35 can return a cached accessibility tree after
+                            # acknowledging SET_TEXT. Only observe subsequent frames.
+                            # No second write, even if the final outcome is unknown.
+                            continue
                         raise handset.Declined("Android completed the write; observed original text unchanged")
                     raise handset.Declined("Android editor changed but did not contain the exact requested text")
                 if value!=before:

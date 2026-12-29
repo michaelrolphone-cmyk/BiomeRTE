@@ -151,6 +151,20 @@ class BoundEditor(unittest.TestCase):
             self.assertEqual(relay.acknowledge.call_count, 2)
             write.assert_called_once()
 
+    def test_accepted_write_can_precede_accessibility_refresh(self):
+        original = capture()
+        phone = Phone()
+        worker = phone.capture_stream = stream(original, capture("Thanks 👋🏽"))
+        worker.editor_frame.side_effect = [(1, original), (3, original), (4, capture("Thanks 👋🏽"))]
+        result = handset.perform(phone.adb, command(original, "Thanks 👋🏽"), state(original))
+        self.assertTrue(result["editorVerified"])
+        worker.proc.stdin.write.assert_called_once()
+        worker = phone.capture_stream = stream(original, original)
+        worker.editor_frame.side_effect = [(1, original), (3, original), EOFError()]
+        with self.assertRaises(handset.Uncertain):
+            handset.perform(phone.adb, command(original, "Thanks 👋🏽"), state(original))
+        worker.proc.stdin.write.assert_called_once()
+
     def test_ambiguous_or_failed_readback_is_never_replayed(self):
         original = capture()
         action = command(original, "new")
