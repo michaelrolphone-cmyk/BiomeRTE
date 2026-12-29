@@ -18,6 +18,7 @@ struct SkinContactScene {
  const U* faceOffset; const U* incidentFaces; const U* authoredFaces; U faceCount;
  bool signedSurface,positive;
  U* ranks; KinematicStats* result;
+ Vec* normalVelocityCorrection=nullptr;
 #ifdef ROOM_PORTABLE_SKIN_LOD
  SkinSweep* demand=nullptr;
  SkinWitness* witnesses=nullptr;
@@ -144,10 +145,26 @@ HD static U skinProjection(SkinContactScene s,const U* ids,U split,bool bodyFirs
  for(U i=0;i<4;i++){effective+=w[i]*w[i]*inv[i];d+=p[i]*w[i];q+=travel[i]*w[i];}
  if(toi==0&&s.signedSurface){double initial=normal.dot(d)-normal.dot(q);if(initial>=0&&initial<target)target=initial;}
  double depth=target-normal.dot(d);if(depth<=0||!effective)return 0;
+ double impulseDepth=depth;
+#if !defined(__CUDACC__) && !defined(BIOME_METAL)
+ // Experimental inelastic skin contact: separate numerical separation
+ // displacement from actual normal velocity impulse. Keep CCD's old
+ // coordinates unchanged until every geometric projection is finished.
+ if(s.normalVelocityCorrection&&toi>=0){
+   double vn=normal.dot(q);
+   for(U i=0;i<4;i++)if(inv[i])vn-=w[i]*normal.dot(s.normalVelocityCorrection[ids[i]]);
+   impulseDepth=maxd(0,-vn);
+   const Vec correction=normal*(depth-impulseDepth);
+   for(U i=0;i<4;i++)if(inv[i]&&w[i])s.normalVelocityCorrection[ids[i]]+=correction*(inv[i]*w[i]/effective);
+ }
+#endif
  q+=normal*(-normal.dot(q));double slide=sqrt(q.sq()),ms=sqrt(s.cloth.muS*s.cloth.muS),mk=sqrt(s.cloth.muK*s.cloth.muK);
  d=normal*depth+q*(slide<=ms*depth?-1:-mk*depth/slide);
+ // Body work belongs to the actual normal momentum impulse and the
+ // existing tangential Coulomb displacement, not numerical separation.
+ const Vec accounted=impulseDepth==depth?d:d+normal*(impulseDepth-depth);
  double work=0,dt=s.cloth.dt;
- for(U i=0;i<4;i++)if((i<split)==bodyFirst)work-=w[i]*d.dot(travel[i])/(effective*dt*dt);
+ for(U i=0;i<4;i++)if((i<split)==bodyFirst)work-=w[i]*accounted.dot(travel[i])/(effective*dt*dt);
  report.signedWorkJ+=work;report.workBoundJ+=maxd(0,work);
  U mask=0;bool writer=true;
 #ifdef __CUDA_ARCH__
@@ -159,7 +176,7 @@ HD static U skinProjection(SkinContactScene s,const U* ids,U split,bool bodyFirs
  }
  if(toi<0)return 0;
  if(split==1)report.vertexFace++;else report.edgeEdge++;
- report.maxCorrectionM=maxd(report.maxCorrectionM,depth);report.normalImpulseNs+=depth/(effective*dt);
+ report.maxCorrectionM=maxd(report.maxCorrectionM,depth);report.normalImpulseNs+=impulseDepth/(effective*dt);
  return mask;
 }
 HD static void publishSkin(SkinContactScene s,const U* ids,U mask){

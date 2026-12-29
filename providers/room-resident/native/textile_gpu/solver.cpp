@@ -1199,6 +1199,9 @@ struct Worker {
  Buffer<Face> faces;Buffer<Hinge> hinges;Buffer<Material> mat;Buffer<U> offsets;Buffer<Incident> incident;
  Buffer<double> inv,q,acceptedQ,diag,nodeEnergy;
  Buffer<Vec> p,prev,acceptedP,acceptedPrev,predicted,old,direction;
+#if !defined(__CUDACC__) && !defined(BIOME_METAL)
+ std::vector<Vec> skinNormalVelocity;
+#endif
  Buffer<FaceWork> fw;Buffer<HingeWork> hw;Buffer<Control> ctl;
  Header init{};bool ready=false,pending=false,legacy=false;double prior=0;U metalDescents=0;
  Buffer<Vec> legacyFaceLambda;Buffer<double> legacyHingeLambda;LegacyPlan legacyPlan;
@@ -1478,6 +1481,9 @@ Buffer<KinematicStats> skinStats;
      outerSkinActive?sweep.points.data:g.points.data,outerSkinActive?sweep.triBounds.data:g.triBounds.data,outerSkinActive?sweep.edgeBounds.data:g.edgeBounds.data,0,muS,muK,dt,nullptr};
    bool& boundsReady=outerSkinActive?sweep.boundsReady:g.boundsReady;
    SkinContactScene s{a,b,t.offsets.data,t.incident.data,t.faces.data,U(t.faces.n/3),skinSigned,skinPositive,skinRanks.data,skinStats.data};
+#if !defined(__CUDACC__) && !defined(BIOME_METAL)
+   if(!skinNormalVelocity.empty())s.normalVelocityCorrection=skinNormalVelocity.data();
+#endif
 #ifdef __CUDACC__
    auto refit=[&](ContactScene c,U maxDepth,bool needEdges){
      {kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);traceLaunch("kContactPoints");}
@@ -1944,6 +1950,13 @@ Buffer<KinematicStats> skinStats;
  bool isIntegrated(Header h){return h.op==257||h.op==259||h.op==260||h.op==261||h.op==264||h.op==284;}
  Scene beginInterval(Header h,U prefix=0){CPU_PHASE(BeginInterval);GPU_PROFILE(Predict);
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
+#if !defined(__CUDACC__) && !defined(BIOME_METAL)
+   const char* correction=std::getenv("TEXTILE_NATIVE_SKIN_NORMAL_VELOCITY");
+   if(correction&&!std::strcmp(correction,"1")&&skinProtocol&&!legacy&&outerAdmission){
+     require(!prefix,"Skin velocity reconciliation requires exact leaf restart");
+     skinNormalVelocity.assign(init.n,Vec{});
+   }else skinNormalVelocity.clear();
+#endif
    // A same-horizon continuation already owns the prediction, first
    // strains, multipliers, contacts and accumulated work. Undo only the
    // final support velocity and irreversible history evaluations. The
@@ -2164,6 +2177,22 @@ Buffer<KinematicStats> skinStats;
    if(integrated)metalRuntime().supportFinish(s,support.data);
 #else
    if(integrated)for(U i=0;i<s.n;i++)finishSupport(s,i,support.data);
+   // Apply only the accumulated normal velocity correction after all
+   // position/contact sweeps. This retains the fully corrected p and
+   // doesn't change the geometry used by CCD in this interval.
+   if(integrated&&!skinNormalVelocity.empty()){
+     double before=0,after=0,maxOffset=0;U count=0;
+     for(U i=0;i<s.n;i++)if(s.inv[i]){
+       const Vec correction=skinNormalVelocity[i];
+       if(!correction.sq())continue;
+       count++;maxOffset=maxd(maxOffset,sqrt(correction.sq()));
+       before+=.5*(s.p[i]-s.prev[i]).sq()/(s.inv[i]*s.dt*s.dt);
+       s.prev[i]+=correction;
+       after+=.5*(s.p[i]-s.prev[i]).sq()/(s.inv[i]*s.dt*s.dt);
+     }
+     if(count)std::fprintf(stderr,"{\"skinNormalVelocity\":%u,\"dt\":%.17g,\"beforeKineticJ\":%.17g,\"afterKineticJ\":%.17g,\"deltaKineticJ\":%.17g,\"maxOffsetM\":%.17g}\n",count,s.dt,before,after,after-before,maxOffset);
+   }
+
 #endif
    if(!s.control->failure){
 #ifdef BIOME_METAL

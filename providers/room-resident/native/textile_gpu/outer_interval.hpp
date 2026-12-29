@@ -151,6 +151,7 @@ struct NativeOuter {
  bool blockRetry=switched("TEXTILE_NATIVE_BLOCK_RETRY"),directional=false;
  bool replayPrefix=switched("TEXTILE_NATIVE_REPLAY_PREFIX");
  bool reusablePrefix(U done,U target){
+   if(switched("TEXTILE_NATIVE_SKIN_NORMAL_VELOCITY"))return false;
 #ifdef BIOME_METAL
    // The Metal gate owns its own completion state.
    return false;
