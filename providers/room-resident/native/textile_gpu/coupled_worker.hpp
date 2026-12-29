@@ -180,7 +180,7 @@ struct CoupledWorker {
          metalRuntime().crossLayers(c,w,i<=j);
        }else metalRuntime().cross(c,i<=j);
 #else
-       orderedCross(c,i<=j);
+       CPU_PHASE(CrossContact);orderedCross(c,i<=j);
 #endif
      }
      for(U i=0;i<count;i++)pieces[i]->projectExternal(scenes[i],headers[i],pass,false);
@@ -248,7 +248,7 @@ struct CoupledWorker {
 #elif defined(BIOME_METAL)
        metalRuntime().cross(c,i<=j);
 #else
-       orderedCross(c,i<=j);
+       CPU_PHASE(CrossContact);orderedCross(c,i<=j);
 #endif
      }
 #ifdef __CUDACC__

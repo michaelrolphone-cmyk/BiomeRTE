@@ -303,7 +303,9 @@ static U skinThreadCount(){
      auto value=std::strtoul(raw,&end,10);
      if(*raw>='1'&&*raw<='9'&&!*end&&value<=available)return U(value);
    }
-   return std::max(1u,std::min(4u,available/2));
+   // Cohesive patches can spend more time scheduling than projecting.
+   // Opt in on hosts where matched workload timings justify it.
+   return 1u;
  }();
  return count;
 }

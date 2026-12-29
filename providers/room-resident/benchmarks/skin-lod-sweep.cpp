@@ -99,6 +99,7 @@ void run(U cells,U patchCells,bool far,U repeats){
  std::puts("]}");
 }
 }
+#ifndef SKIN_GRID_LIBRARY
 int main(){
  hostProfile=true;
  for(U n:{6u,12u,24u,48u,96u}){
@@ -107,3 +108,4 @@ int main(){
  }
  return 0;
 }
+#endif

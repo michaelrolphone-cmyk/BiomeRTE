@@ -13,14 +13,14 @@ static uint64_t skinNs(HostScope::Clock::time_point start){
  return std::chrono::duration_cast<std::chrono::nanoseconds>(HostScope::Clock::now()-start).count();
 }
 struct SkinNeighborhood {
- struct Span {U start,count;};
+ struct Span {U start,count,capacity;};
  Buffer<Span> spans;
  Buffer<Bounds> windows,reverse;
  Buffer<Vec> initial;
  Buffer<U> leaves;
  Buffer<SkinPair> active;
  Buffer<SkinWitness> witnesses;
- bool valid=false,subinterval=false;
+ bool valid=false,subinterval=false,exhausted=false;
  uint64_t generation=0;
  U used=0;
  double radius=0;
@@ -34,7 +34,7 @@ struct SkinNeighborhood {
    Vec pad{margin,margin,margin};return {a.lo-pad,a.hi+pad};
  }
  void release(){
-   valid=false;spans.release();windows.release();reverse.release();initial.release();
+   valid=false;exhausted=false;spans.release();windows.release();reverse.release();initial.release();
    leaves.release();active.release();witnesses.release();
  }
  bool configure(const ContactScene& a,const ContactScene& b){
@@ -54,10 +54,30 @@ struct SkinNeighborhood {
    }catch(const std::bad_alloc&){release();return false;}
    return true;
  }
+ // Close overlap can exceed the initial estimate by orders of magnitude.
+ // Grow before any projection, charging both old and new arrays until the
+ // transfer completes. Do not repeat a failed allocation on every sweep.
+ bool grow(U count){
+   if(leaves.n>UINT32_MAX/2)return false;
+   const size_t capacity=2*leaves.n;
+   const size_t bytes=capacity*(sizeof(U)+sizeof(SkinPair)+sizeof(SkinWitness));
+   if(bytes>(budget-usedBytes)/2)return false;
+   Buffer<U> ids;Buffer<SkinPair> stream;Buffer<SkinWitness> cache;
+   try{ids.allocate(capacity);stream.allocate(capacity);cache.allocate(capacity);}
+   catch(const std::bad_alloc&){return false;}
+   std::memcpy(ids.data,leaves.data,used*sizeof(U));
+   std::memcpy(stream.data,active.data,count*sizeof(SkinPair));
+   std::memcpy(cache.data,witnesses.data,used*sizeof(SkinWitness));
+   auto take=[](auto& a,auto& b){std::swap(a.data,b.data);std::swap(a.n,b.n);};
+   take(leaves,ids);take(active,stream);take(witnesses,cache);
+   return true;
+ }
  bool run(SkinContactScene s,bool sub,uint64_t epoch){
    auto a=s.cloth,b=s.skin;
    auto start=hostProfile?HostScope::Clock::now():HostScope::Clock::time_point{};
+   if(exhausted&&sub==subinterval&&epoch==generation)return false;
    if(!configure(a,b))return false;
+   exhausted=false;
    bool fresh=!valid||sub!=subinterval||epoch!=generation||radius!=a.radius||
       sign!=s.signedSurface||positive!=s.positive||
       std::memcmp(initial.data,a.prev,a.n*sizeof(Vec))!=0;
@@ -84,7 +104,7 @@ struct SkinNeighborhood {
    if(dirty)for(U i=a.triNodes;i-->0;){
      auto n=a.triTree[i];if(!n.leaf)reverse.data[i]=joinBounds(reverse.data[i+1],reverse.data[a.triTree[i+1].next]);
    }
-   U count=0;
+   U count=0;uint64_t hits=0,edges=0,reversePairs=0;
    for(U q=0;q<spans.n;q++){
      bool body=q>=a.n+a.edges,edge=!body&&q>=a.n;
      U x=q,y=0;Bounds box;
@@ -98,7 +118,12 @@ struct SkinNeighborhood {
      if(fresh||(body?(dirty&&overlap(box,changed)):!contains(windows.data[q],box))){
        Bounds range=body?box:expand(box,pad);
        if(!body)windows.data[q]=range;
-       U first=used,n=body?a.triNodes:edge?b.edgeNodes:b.triNodes;
+       // Retain a row's slot while it fits. Expanded queries may add
+       // candidates even when all former contacts have disappeared.
+       U first=fresh?used:row.start,room=fresh?0:row.capacity,written=0;
+       bool append=!room;
+       if(append)first=used;
+       U n=body?a.triNodes:edge?b.edgeNodes:b.triNodes;
        for(U i=0;i<n;){
          if(hostProfile)skinCounters.visits++;
          const auto& node=tree[i];
@@ -107,24 +132,35 @@ struct SkinNeighborhood {
              if(!body&&s.demand)refineSkinBranch(*s.demand,edge,i,s.authoredFaces,b.edge);
              ++i;continue;
            }
-           if(used==leaves.n)return false;
-           leaves.data[used]=i;witnesses.data[used++].initial=false;
+           if(!append&&written==room){
+             if(size_t(used)+written>=leaves.n)return false;
+             std::memcpy(leaves.data+used,leaves.data+first,written*sizeof(U));
+             first=used;used+=written;append=true;
+           }
+           if(append&&used==leaves.n){
+             if(!fresh)return false;
+             if(!grow(count)){exhausted=true;return false;}
+           }
+           leaves.data[first+written++]=i;
+           if(append)++used;
          }
          i=node.next;
        }
-       row={first,used-first};
-     }else if(hostProfile)skinCounters.hits++;
+       row={first,written,append?written:room};
+       for(U j=first;j<first+written;j++)witnesses.data[j].initial=false;
+     }else if(hostProfile)++hits;
      for(U j=row.start;j<row.start+row.count;j++){
        U i=leaves.data[j];if(!overlap(box,exact[i]))continue;
        const auto& n=tree[i];
        active.data[count++]=edge?SkinPair{{x,y,n.ids[0],n.ids[1]},2,0,j,0}:
                                     SkinPair{{x,n.ids[0],n.ids[1],n.ids[2]},1,U(body),j,0};
-       if(hostProfile){skinCounters.edges+=edge;skinCounters.reverse+=body;}
+       if(hostProfile){edges+=edge;reversePairs+=body;}
      }
    }
    valid=true;
    if(hostProfile){
      skinCounters.queries+=spans.n;skinCounters.pairs+=count;
+     skinCounters.hits+=hits;skinCounters.edges+=edges;skinCounters.reverse+=reversePairs;
      skinCounters.searchNs+=skinNs(start);start=HostScope::Clock::now();
      s.counts=&skinCounters;
    }

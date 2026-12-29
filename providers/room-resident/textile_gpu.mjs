@@ -608,6 +608,9 @@ export async function variationalDevice(env=process.env){
    const stages=['startup','orchestration','input','setup','prepare','allocation','upload','download','copy','solve','output'];
    const counters=['allocatedBytes','allocationCount','peakLiveBytes','liveBytes','retainedReadbackBytes','ownershipSwapBytes','streamWaits'];
    send(command(290));const h=receive(16);
+   if(device===0&&h.readUInt32LE(8)===23)stages.push(
+     'outerInterval','trial','beginInterval','descend','lineSearch','attachments','refitContact',
+     'solveContact','crossContact','external','solveSkin','finishInterval');
    // Earlier portable catalogs and device runtimes have only the seven
    // original counters. Subinterval skin LOD is a portable CPU extension.
    if(device===0&&[14,30].includes(h.readUInt32LE(12)))counters.push('skinLodEnabled','skinLodSweeps','skinLodInputs','skinLodLeaves','skinLodPartitions','skinLodPrepareNs','skinLodSolveNs');

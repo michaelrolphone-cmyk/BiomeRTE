@@ -75,7 +75,8 @@ for(const signed of [false,true])for(const every of [false,true]){
    assert.ok(verdict.nativeOuter&&delta('nativeOuterProposals')===1);
    assert.equal(delta('faults')+delta('fallbacks'),0);
    const netJ=state.energyJ-before.energyJ-verdict.workBoundJ;
-   frames.push({accepted,elapsedMs,netJ,raw,state,unresolvedJ:verdict.unresolvedJ,substeps:verdict.substeps,
+   const host=process.env.TEXTILE_NATIVE_HOST_PROFILE==='1'?backend.profile()?.nativeHost:undefined;
+   frames.push({accepted,elapsedMs,host,netJ,raw,state,unresolvedJ:verdict.unresolvedJ,substeps:verdict.substeps,
                 workBoundJ:verdict.workBoundJ,sweeps:delta('nativeOuterSweeps'),trials:delta('attempts')});
    if(!accepted)break;
  }
