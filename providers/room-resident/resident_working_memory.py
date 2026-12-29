@@ -194,6 +194,9 @@ def inference_view(mind,depth):
         base=dict(id=ident,sources=list(r.get('sources',[])),created=r.get('created'),
                   updated=r.get('updated',r.get('created')),outcomeCount=r.get('outcomeCount',0),retired=r.get('retired'))
         base['description']=r['description']
+        if r.get('plan'):
+            base['planReference']='intention:'+ident
+            base['planVersion']=r['plan'].get('version')
         base['outcomes']=_recent_outcomes(r)
         if len(r.get('outcomes',[]))>len(base['outcomes']):
             base['contextLookupId']='intention:'+ident
@@ -208,14 +211,14 @@ def inference_view(mind,depth):
 
 
 def schema_fields():
-    import resident_continuity
+    import resident_continuity, resident_plan
     source={'type':'integer','minimum':1}
     item={'type':'object','properties':{'messageId':source,'kind':{'type':'string','enum':list(KINDS)},
            'meaning':{'type':'string'},'revisesMessageIds':{'type':'array','items':source},'requestMeaning':{'type':'string'}},'required':['messageId','kind','meaning'],'additionalProperties':False}
     intention={'type':'object','properties':{'id':{'type':'string'},'description':{'type':'string'},
            'continuation':{'type':'string','description':'Optional reminder to yourself across interruptions. Empty clears the reminder.'},
            'new':{'type':'boolean'},'reactivate':{'type':'boolean'},'sourceMessageIds':{'type':'array','items':source},
-           'relatedIntentions':{'type':'array','items':{'type':'string'}}},
+           'relatedIntentions':{'type':'array','items':{'type':'string'}},'plan':resident_plan.schema()},
            'additionalProperties':False}
     return dict(**resident_continuity.schema_fields(),inputInterpretations={'type':'array','items':item,
                   'description':'Optionally interpret actual visible messages. A greeting or remark is conversation; a question seeks an answer; a request asks for an activity or change. For a correction, optionally name the source message and corrected meaning. These are observations, not assignments or action requirements.'},
@@ -294,12 +297,19 @@ def apply(mind,decision,observation,lane,thought,now):
             # Action/outcome bookkeeping is independent of intellectual
             # revision: only reconcile another thought's changed description/
             # links, not its physical outcome timestamps.
-            fields=('description','sources','related','retired','continuation')
+            fields=('description','sources','related','retired','continuation','plan')
             conflict=(old is not None and any(record.get(k)!=old.get(k) for k in fields))
             if not conflict:
                 if choice.get('reactivate') is True:record.pop('retired',None)
                 if isinstance(desc,str) and desc.strip():record['description']=desc.strip()
                 if isinstance(choice.get('continuation'),str):record['continuation']=choice['continuation'].strip()
+                import resident_plan
+                changed_plan=resident_plan.revise(record.get('plan'),choice.get('plan'),thought,now)
+                if changed_plan is not None:
+                    if record.get('plan'):
+                        wm.setdefault('intentionHistory',[]).append(dict(id=current,plan=deepcopy(record['plan']),
+                                                                        replacedBy=thought,at=now))
+                    record['plan']=changed_plan
                 links=choice.get('sourceMessageIds')
                 if isinstance(links,list):
                     record['sources']=list(dict.fromkeys(i for i in links if type(i) is int and (i in sources or str(i) in inputs)))
@@ -313,17 +323,19 @@ def apply(mind,decision,observation,lane,thought,now):
         for ident in retired:
             if not isinstance(ident,str) or ident not in intentions:continue
             record=intentions[ident];old=snapshot_intents.get(ident) if snapshot_intents is not None else None
-            if old is not None and any(record.get(k)!=old.get(k) for k in ('description','sources','related','retired','continuation')):
+            if old is not None and any(record.get(k)!=old.get(k) for k in ('description','sources','related','retired','continuation','plan')):
                 wm.setdefault('intentionHistory',[]).append(dict(id=ident,retire=True,thoughtId=thought,at=now))
                 continue
             record['retired']=now
     return current if current and not intentions[current].get('retired') else None
 
 
-def link_operation(mind,intention,operation,thought,action):
+def link_operation(mind,intention,operation,thought,action,*,origin=None):
     if operation:
         # Late/replayed dispatch announcements cannot transfer prior receipts.
-        get(mind)['operations'].setdefault(operation,dict(intentionId=intention,thoughtId=thought,action=action))
+        facts={k:deepcopy(origin[k]) for k in ('goalId','goalRevision','milestoneId','planVersion','objective')
+               if origin and k in origin}
+        get(mind)['operations'].setdefault(operation,dict(intentionId=intention,thoughtId=thought,action=action,**facts))
 
 
 def outcome_evidence(event):
@@ -335,7 +347,7 @@ def outcome_evidence(event):
     from resident_experience import physical_effect
     data={k:event[k] for k in ('operation','thoughtId','action','target','kind','observation','confidence',
           'at','source','observationSource','goalId','goalRevision','status','executed','goalOutcome',
-          'receiptAt','observedAt','changed','displaySize','touchPixels','eventId') if k in event}
+          'receiptAt','observedAt','changed','displaySize','touchPixels','eventId','milestoneId','planVersion','objective','intentionId','ordinal') if k in event}
     if _interpretation(event):
         # Its original words remain in the journal and assessment memory.
         data.pop('observation',None)
@@ -381,6 +393,15 @@ def record_outcome(mind,event,intention=None):
     if event.get('eventId'):
         if any(x.get('eventId')==event['eventId'] for x in outcomes):return
     data=outcome_evidence(event)
+    # Asynchronous outcomes may omit goal/milestone metadata. Join only the
+    # immutable operation origin; conflicting identities remain in the raw journal.
+    keys=('goalId','goalRevision','milestoneId','planVersion')
+    conflict=any(k in link and k in event and link[k]!=event[k] for k in keys)
+    if conflict:
+        data.pop('milestoneId',None);data.pop('planVersion',None)
+    else:
+        for k in (*keys,'objective'):
+            if k in link:data.setdefault(k,deepcopy(link[k]))
     if link.get('thoughtId') and 'thoughtId' not in data:data['thoughtId']=link['thoughtId']
     # An older observation of the same kind need not be the final effect.
     # Suppress only a replay of this exact typed receipt.
