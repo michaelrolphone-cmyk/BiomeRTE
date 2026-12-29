@@ -17,7 +17,19 @@ assert.equal(origin.outfit,outfitKey);
 assert.ok(targets.length&&Number.isFinite(+spacing)&&+spacing>=0);
 const policy=+spacing?{mode:'adaptive',spacingM:+spacing}:{mode:'full'};
 const print=value=>console.log(JSON.stringify(value));
-const {gltf,physics,kit}=await loadRig(portrait);
+// Keep the temporary copies used for restoring and verifying the full
+// checkpoint out of the measured interval. A stop before the "restored"
+// record is a startup failure, never a failed numerical trial.
+function cold(phase){
+ globalThis.gc?.();
+ if(process.env.ROOM_REPLAY_COLD_PROFILE==='1'){
+   const {rss,heapUsed,external}=process.memoryUsage();
+   print({kind:'memory',phase,rss,heapUsed,external});
+ }
+}
+cold('started');
+let {gltf,physics,kit}=await loadRig(portrait);
+cold('rig');
 let sim;
 class Measured extends kit.Mechanics {constructor(...args){super(...args);sim=this;}}
 const body=buildBody(new Scene());
@@ -26,8 +38,16 @@ const eye=new PerspectiveCamera(79,1,.045,40),phone=new PerspectiveCamera(83,9/1
 body.eyes.add(eye);body.phone.add(phone);phone.position.set(-.023,.057,-.008);
 assert.equal(typeof body.wardrobeCheckpoint,'function','Use the durable body source for both sides');
 await body.loadPortrait(gltf,physics,{...kit,Mechanics:Measured,surfaceFibres:null});
-const encoded=JSON.parse(readFileSync(checkpoint));
-await body.updateAsync({...origin,physicalLOD:policy,wardrobeCheckpoint:decodePhysicalValue(encoded)},origin.clock);
+gltf=physics=kit=undefined;
+cold('portrait');
+let encoded=JSON.parse(readFileSync(checkpoint));
+cold('read');
+const replayState={...origin,physicalLOD:policy,wardrobeCheckpoint:decodePhysicalValue(encoded)};
+encoded=undefined;
+cold('decoded');
+await body.updateAsync(replayState,origin.clock);
+delete replayState.wardrobeCheckpoint;
+cold('updated');
 const recovery=body.wardrobeRecovery();
 assert.equal(recovery?.material.reconstructionIntervalS,0);
 assert.equal(recovery.checkpointDigest,origin.wardrobeCheckpointDigest);
@@ -36,7 +56,20 @@ function normalized(x){
  delete x.controller.garment.settleUntil;delete x.controller.tissue.lastTime;
  return x;
 }
-assert.ok(equalPhysicalValue(normalized(encoded),normalized(encodePhysicalValue(body.wardrobeCheckpoint()))),'Material recovery mismatch');
+// Read the same frozen file again. Compare each field of the plain root
+// separately, preserving the codec's signed zeros, maps and typed arrays.
+encoded=normalized(JSON.parse(readFileSync(checkpoint)));
+cold('checking');
+let actual=normalized(body.wardrobeCheckpoint());
+assert.equal(Object.keys(actual).length,Object.keys(encoded).length);
+for(const key of Object.keys(encoded)){
+ assert.ok(Object.hasOwn(actual,key)&&equalPhysicalValue(encoded[key],encodePhysicalValue(actual[key])),
+   'Material recovery mismatch in '+key);
+ delete encoded[key];
+ cold('readback-'+key);
+}
+actual=encoded=undefined;
+cold('verified');
 let revision=body.wardrobeCheckpointRevision();
 const device=await variationalDevice();
 assert.ok(device);

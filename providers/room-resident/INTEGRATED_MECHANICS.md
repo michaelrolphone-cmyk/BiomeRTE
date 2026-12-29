@@ -99,13 +99,15 @@ The [earlier measured Mac trace](benchmarks/results/native-skin-enrolled-m2.json
 
 The three accepted updates/s target is **unverified**. The private workload was kept on the owner's Mac and production state was mounted read-only. No native Darwin timing was collected. The full wardrobe trial is distinct from the Linux authored-room and moving-skin controls. A missing result must not be interpreted as an accepted interval, a rejected numerical step, or a zero crossing count.
 
-During collection the site controller lost its authority connection. The first chunked attempts failed in the provider before Docker received the input. Direct transfer subsequently worked for the support sweep and repeat checks. The on-host dynamic commands used the same read-only mount. No operator should replay an uncertain command to obtain its status. Retrieve the original receipts with `cap.status` and `recovery=true` in the site realm.
+The controller lost its authority connection during the [paired dynamic collection](benchmarks/results/accepted-replay-20261229.json). On-host completion records from the original commands were recovered read-only. The outer Docker commands finished, but each Node child received SIGKILL before a verified restoration receipt or a native trial trace. These times include startup. They measure lost wall time only.
 
-| Operation | Measurement |
-|---|---|
-| `room362-phy29-matchedcharts` | Paired full and 60 mm body and wardrobe trials, per-trial energy trace, 180 s observation cap per cell |
-| `room362-phy29-quiltgrid` | Matched folded quilt, passive and prescribed grip-release, full / 35 / 60 mm |
-| `room362-phy29-bodychecks` | Separate enrolled reach, touch, open hem and trouser-grip checks |
-| `room362-phy29-readmetrics` and `room362-phy29-receiptstate` | Read-only recovery of existing command output |
+| Same wardrobe digest, 3 requested intervals per cell | Control process s | Candidate process s |
+|---|---:|---:|
+| Full | 7.501 | 9.961 |
+| 60 mm | 16.431 | 36.964 |
+
+The four interrupted processes cost 70.857 s in total. The separate enrolled hand, long top and foot-scale trouser probes hit the 155 s limit each. They yielded no tactile verdict. The original quilt grid had no retrievable result. The process signals alone do not identify who or what stopped the processes.
+
+The revised paired driver discards the original encoded copy before restoring the durable state. It rereads the private frozen file and verifies every top-level field individually with the same physical codec. Use `ROOM_REPLAY_COLD_PROFILE=1` for resident, heap and external memory by phase. Collection of that profile ends before the native timing window.
 
 The next comparison needs accepted work under motion with pressure, seams, unresolved work and local geometric errors at matched physical times. Retain the dense default for explicit capture and the existing worn rollout selection until that comparison qualifies the change. Benchmark CUDA only on an already available host using the same material boundary, independent setup and resident device state.

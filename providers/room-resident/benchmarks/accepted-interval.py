@@ -75,7 +75,7 @@ def run(side, dst, model, spacing, binary):
         rd, wr = worker.stdout.fileno(), worker.stdin.fileno()
         env.update(TEXTILE_GPU_READ_FD=str(rd), TEXTILE_GPU_WRITE_FD=str(wr))
         try:
-            subprocess.run(['node', 'benchmarks/accepted-interval.mjs', dst/'states', dst/'checkpoint',
+            subprocess.run(['node', '--expose-gc', 'benchmarks/accepted-interval.mjs', dst/'states', dst/'checkpoint',
                             model, str(spacing)], pass_fds=(rd, wr), env=env, cwd=side, check=True)
         finally:
             worker.stdin.close()
