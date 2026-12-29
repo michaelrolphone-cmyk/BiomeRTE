@@ -126,6 +126,7 @@ struct NativeOuter {
 #endif
  }
  Trial trial(double seconds,U passes,double start,double from,double to,U prefix=0){
+   CPU_PHASE(Trial);
    Header r=h;r.dt=seconds;r.passes=passes;
    r.f=(h.f&2)|((!r.h&&!w.links.n&&w.onContinuousFloor())?1:0);
    for(U i=0;i<count();i++){
@@ -296,6 +297,7 @@ struct NativeOuter {
    fullMetal=false;return contactsReference(owner,from,to);
  }
  bool interval(double from,double to,U level){
+   CPU_PHASE(OuterInterval);
    double dt=(to-from)*fullDt,tolerance=1e-8*(to-from),start=energy;
    const size_t historyStart=observations.size();U token=level+1;save(token);
    auto rewind=[&](){restore(token);energy=start;observations.resize(historyStart);};

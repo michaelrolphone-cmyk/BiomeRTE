@@ -979,7 +979,19 @@ __global__ void kDeferredBounds(DeferredOrderScene s){U i=blockIdx.x*blockDim.x+
 // Host timings are a nested tree, separate from CUDA event durations.
 // Exclusive times partition active command wall time, including device
 // waits. Time spent idle waiting for the next command is never charged.
-enum class HostPhase:U {Startup,Orchestration,Input,Setup,Prepare,Allocation,Upload,Download,Copy,Solve,Output,Count};
+enum class HostPhase:U {Startup,Orchestration,Input,Setup,Prepare,Allocation,Upload,Download,Copy,Solve,Output,
+#ifdef ROOM_PORTABLE_SKIN_LOD
+ OuterInterval,Trial,BeginInterval,Descend,LineSearch,Attachments,RefitContact,SolveContact,
+ CrossContact,External,SolveSkin,FinishInterval,
+#endif
+ Count};
+// CPU wall-time intervals nest in the existing host profiler. A parent
+// excludes timed children but retains untimed loop and dispatch costs.
+#ifdef ROOM_PORTABLE_SKIN_LOD
+#define CPU_PHASE(name) HostScope cpuPhase##name(HostPhase::name)
+#else
+#define CPU_PHASE(name) ((void)0)
+#endif
 struct HostSample {uint64_t calls=0,bytes=0;double inclusive=0,exclusive=0;};
 static_assert(sizeof(HostSample)==32);
 static std::array<HostSample,U(HostPhase::Count)> hostSamples{};
@@ -1378,7 +1390,7 @@ Buffer<KinematicStats> skinStats;
  bool skinProtocol=false,skinSigned=false,skinPositive=false,skinEvery=false;
  void prepareSkin(){
 #ifdef ROOM_PORTABLE_SKIN_LOD
-   neighborhood.valid=false;
+   neighborhood.valid=false;neighborhood.exhausted=false;
 #endif
    auto z=readArray<U>(10);
    U n=z[0],nf=z[1],ne=z[2],nt=z[3],nb=z[4],mode=z[8],identity=z[9];
@@ -1457,7 +1469,7 @@ Buffer<KinematicStats> skinStats;
    std::fill_n(skinRanks.data,skinRanks.n,UINT32_MAX);*skinStats.data=KinematicStats{};
 #endif
  }
- void solveSkin(double dt){
+ void solveSkin(double dt){CPU_PHASE(SolveSkin);
    if(deferredFlags){refitContact(dt);if(deferredFlags)return;}
    ContactScene a{p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data,materialReference.data,materialUV.data,neighborOffsets.data,neighbors.data,materialCharts,initialForm};
    auto& g=*skinGeometry;auto& t=*g.topology;auto& sweep=g.sweep;
@@ -1835,7 +1847,7 @@ Buffer<KinematicStats> skinStats;
    deferredFlags=0;deferredTri.clear();deferredEdge.clear();deferredTriLeaves.release();deferredEdgeLeaves.release();deferredMetadata.release();
    return true;
  }
- void refitContact(double dt){GPU_PROFILE(BVH);
+ void refitContact(double dt){CPU_PHASE(RefitContact);GPU_PROFILE(BVH);
    ContactScene c=contactScene(dt);
 #ifdef __CUDACC__
    {kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);traceLaunch("kContactPoints");}
@@ -1849,7 +1861,7 @@ Buffer<KinematicStats> skinStats;
 #endif
    if(deferredFlags&&initializeDeferredOrder())refitContact(dt);
  }
- void solveContact(double dt,bool refit=true){
+ void solveContact(double dt,bool refit=true){CPU_PHASE(SolveContact);
    if(!contactReady)return;
    if(refit)refitContact(dt);if(deferredFlags)return;
    GPU_PROFILE(SelfPairs);ContactScene c=contactScene(dt);
@@ -1937,7 +1949,7 @@ Buffer<KinematicStats> skinStats;
    ready=true;
  }
  bool isIntegrated(Header h){return h.op==257||h.op==259||h.op==260||h.op==261||h.op==264||h.op==284;}
- Scene beginInterval(Header h,U prefix=0){GPU_PROFILE(Predict);
+ Scene beginInterval(Header h,U prefix=0){CPU_PHASE(BeginInterval);GPU_PROFILE(Predict);
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
    // A same-horizon continuation already owns the prediction, first
    // strains, multipliers, contacts and accumulated work. Undo only the
@@ -2048,7 +2060,7 @@ Buffer<KinematicStats> skinStats;
 #endif
  }
  U directionalAfter=UINT32_MAX;
- void descend(Scene s,U pass){GPU_PROFILE(Descent);
+ void descend(Scene s,U pass){CPU_PHASE(Descend);GPU_PROFILE(Descent);
 #ifdef BIOME_METAL
    if(!legacy){metalRuntime().descend(s);metalDescents++;return;}
 #endif
@@ -2100,11 +2112,12 @@ Buffer<KinematicStats> skinStats;
    else
 #endif
    {for(U i=0;i<s.n;i++)gather(s,i);}
+   CPU_PHASE(LineSearch);
    beginLine(s);
    while(s.control->active){for(U i=0;i<s.n;i++)propose(s,i);for(U i=0;i<s.f;i++)evaluateFace(s,i,false);for(U i=0;i<s.h;i++)evaluateHinge(s,i,false);acceptLine(s);}
 #endif
  }
- void projectAttachments(Scene s){GPU_PROFILE(Links);
+ void projectAttachments(Scene s){CPU_PHASE(Attachments);GPU_PROFILE(Links);
 #ifdef __CUDACC__
    if(links.n){kLinks<<<1,32,0,stream>>>(s,links.data,U(links.n),sampleTable());traceLaunch("kLinks");}
 #elif defined(BIOME_METAL)
@@ -2113,7 +2126,7 @@ Buffer<KinematicStats> skinStats;
    projectLinks(s,links.data,U(links.n),sampleTable());
 #endif
  }
- void projectExternal(Scene s,Header h,U pass,bool includeSkin=true){
+ void projectExternal(Scene s,Header h,U pass,bool includeSkin=true){CPU_PHASE(External);
    if(capsuleProtocol)solveCapsules(h.dt);
    RigidScene rigid{rigidNodes.data,rigidRoots.data,rigidPlanes.data,rigidCells.data,U(rigidRoots.n)};
 #ifdef __CUDACC__
@@ -2145,7 +2158,7 @@ Buffer<KinematicStats> skinStats;
    observeEnvelope(s);
    if(includeSkin&&skinProtocol&&(skinEvery||pass+1==h.passes))solveSkin(h.dt);
  }
- void finishInterval(Scene s,bool integrated){
+ void finishInterval(Scene s,bool integrated){CPU_PHASE(FinishInterval);
 #ifdef __CUDACC__
    {GPU_PROFILE(Fine);if(integrated)fine.evolve(s);}
    {GPU_PROFILE(History);if(integrated){kVelocity<<<(s.n+127)/128,128,0,stream>>>(s,support.data);traceLaunch("kVelocity");}
