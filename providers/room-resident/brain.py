@@ -2248,9 +2248,10 @@ def resident_wire(body,guide,context,content):
     turns,projection=wire_correspondence(context)
     from resident_wire_compact import compact
     import resident_grounding
+    turns,projection=resident_grounding.correspondence(turns,projection)
     text=json.dumps(compact(resident_grounding.project(projection)),ensure_ascii=False,separators=(',',':'))
     observation=dict(role='user',content=[dict(type='text',text=text),*content] if content else text)
-    body['messages']=[dict(role='system',content=guide),*decision_turns(turns,projection,observation)]
+    body['messages']=[dict(role='system',content=guide),*resident_grounding.decision_turns(turns,projection,observation)]
     return body,context
 
 

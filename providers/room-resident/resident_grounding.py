@@ -53,6 +53,8 @@ def _report(row):
 
 def _delegation(goal):
     result = _pick(goal, 'goal', 'guidance', 'state', 'outcomes')
+    if result:
+        result["goalMeaning"] = "Desired future result, not a description of the current world."
     if not result:
         return {}
     pending = [goal.get('pendingOperation'), *(goal.get('concurrentOperations') or [])]
@@ -82,6 +84,11 @@ def _delegation(goal):
     return result
 
 
+def _current_device(ui):
+    return not (ui.get('stale') or ui.get('blocked') or ui.get('sensitive') or ui.get('online') is False
+                or ui.get('captureState') in ('retained', 'stale', 'unavailable', 'protected', 'failed'))
+
+
 def summary(context):
     """Source-specific evidence near the decision, independent of goal choice."""
     result = {}
@@ -99,13 +106,19 @@ def summary(context):
     if ui or device:
         phone = _pick(ui, 'package', 'observedAt', 'observationAgeSeconds', 'online', 'sensitive', 'blocked',
                       'capturedAt', 'frameSequence', 'captureState', 'stale')
-        if ui.get('stale') or ui.get('blocked') or ui.get('sensitive'):
+        if not _current_device(ui):
             # A retained frame identity cannot establish the current foreground.
             if 'package' in phone:
                 phone['lastReportedPackage'] = phone.pop('package')
             phone['screenEvidence'] = 'Current screen contents unknown.'
-        elif ui.get('focusWindow'):
-            phone['focusWindow'] = ui['focusWindow']
+        else:
+            if ui.get('focusWindow'):
+                phone['focusWindow'] = ui['focusWindow']
+            if 'nodes' in ui:
+                phone['visibleControlCount'] = len(ui['nodes'] or [])
+                if not ui['nodes']:
+                    phone['controlEvidence'] = 'No accessible current controls supplied; screen content cannot be inferred from a prior task or thought.'
+        phone['basis'] = 'Current native device evidence. Installed apps and historical foreground transitions do not establish which app is open now.'
         if device.get('activeInput'):
             phone['activeInput'] = _pick(device['activeInput'], 'operation', 'target', 'status')
         if device.get('lastReceipt'):
@@ -129,8 +142,10 @@ def summary(context):
     if channels:
         result['channels'] = channels
     if result:
-        result['basis'] = ('Use observations and relevant receipts for claims. Plans, predictions and memories '
-                           'can be mistaken. Unknown effects can remain uncertain.')
+        result['basis'] = ('Current world/device observations and actual operation receipts establish measured facts. '
+                           'A desired goal describes a future outcome. Historical observations establish only what was observed then. '
+                           'Private Room delivery proves speech, not the assertion in that speech. '
+                           'If current evidence disagrees with a past thought or expectation, prefer current evidence and revise the approach.')
     return result
 
 
@@ -148,25 +163,43 @@ def _events(context):
             yield from region.get('records') or []
 
 
-def _history(context):
-    """Expose each prediction once, outside the current observation/result."""
-    predictions = context.get('predictions') or {}
-    def move(row, key):
-        value = row.pop('expectedEffect', None)
-        if value:
-            ref = next((name for name, text in predictions.items() if value == text), key)
-            if ref in predictions and predictions[ref] != value:
-                ref = key + '_' + str(len(predictions))
-            predictions[ref] = value
-            row['predictionOnly'] = 'predictions.' + ref
+def _hypothesis_fields(row):
+    """Remove only authored conjecture from a historical event's wire copy.
 
-    move(context.get('novaGoal') or {}, 'novaGoal')
-    move((context.get('recentDecisions') or {}).get('last') or {}, 'lastDecision')
+    Receipts, parameters, confidence, measured geometry, actual correspondence,
+    and references remain. The original event is unchanged in local history.
+    """
+    omitted = False
+    for k in ('expectedEffect', 'predictionOnly', 'originalIntent', 'intent'):
+        if k in row:
+            omitted = True
+            row.pop(k)
+    if omitted and type(row.get('id')) is int:
+        row['hypothesisReference'] = 'experience:' + str(row['id'])
+
+
+def _history(context):
+    # Predictions are intentionally not an ordinary waking input. Previously
+    # moving them into a top-level dictionary made them more salient than the
+    # real results; retaining that dictionary is not evidence separation.
+    context.pop('predictions', None)
+    goal = context.get('novaGoal') or {}
+    _hypothesis_fields(goal)
+    prior = goal.get('priorWork') or {}
+    _hypothesis_fields(prior)
+    prior.pop('goal', None)  # IDs, state and genuine latest result remain.
+    # Current goal/guidance still express the resident's desired outcome.
+    if goal:
+        goal['meaning'] = ('Desired outcome and optional guidance, not current world facts. Earlier outcomes '
+                           'are historical reports; a yield or accepted input does not establish success.')
+    _hypothesis_fields((context.get('recentDecisions') or {}).get('last') or {})
     seen = {}
     for row in _events(context):
-        if not isinstance(row, dict) or type(row.get('id')) is not int or not row.get('kind'):
+        if not isinstance(row, dict):
             continue
-        move(row, 'event' + str(row['id']))
+        _hypothesis_fields(row)
+        if type(row.get('id')) is not int or not row.get('kind'):
+            continue
         key = (row['id'], row['kind'])
         previous = seen.get(key)
         if previous is None:
@@ -174,15 +207,122 @@ def _history(context):
             continue
         if previous is row:
             continue
-        # Different projections can contain different facts. Retain every
-        # additional field (including provenance) and all conflicting data.
+        # Deduplicate only identical facts from the same source event.
         common = set(previous).intersection(row)
         if all(json.dumps(row[k], sort_keys=True) == json.dumps(previous[k], sort_keys=True) for k in common):
             previous.update(row)
             row.clear()
             row['sameEvent'] = key[0]
-    if predictions:
-        context['predictions'] = predictions
+    # Attention is a semantic embedding map. Its coordinates are not from
+    # any physical or Android camera. Region selection uses topic/eventId,
+    # not a coordinate; retain neighbors and semantic relevance.
+    attention = context.get('spatialAttention') or {}
+    if attention:
+        attention['meaning'] = ('Semantic memory neighborhoods, not device or room locations. '
+                                'Select a region by eventId or a topic. Internal embedding coordinates are not action coordinates.')
+        for region in attention.get('regions') or []:
+            region.pop('xy', None)
+            region.pop('semanticEmbeddingXY', None)
+    mind = context.get('residentMind') or {}
+    if 'continuityNote' in mind:
+        mind.pop('continuityNote')
+        mind['continuityNoteReference'] = 'continuity:note'
+        mind['noteMeaning'] = 'Earlier self-authored context, available on request; not current world evidence.'
+    # These are the resident's own historically authored beliefs, thoughts,
+    # and plans, not measurements. A reference preserves every record and
+    # makes optional recall/revision possible without replaying assertions.
+    continuity = context.get('continuity') or {}
+    for key in ('thoughts', 'archived'):
+        for row in continuity.get(key) or []:
+            if isinstance(row, dict) and row.get('id') and 'content' in row:
+                row.pop('content')
+                row['contextLookupId'] = 'continuity:' + row['id']
+                row['meaning'] = 'Self-authored context; not observed evidence.'
+    for ident, rows in (continuity.get('alternativeInterpretations') or {}).items():
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict) and 'proposal' in row:
+                row.pop('proposal')
+                row['contextLookupId'] = 'continuity:' + ident
+    if continuity:
+        continuity['meaning'] = 'Your saved thoughts, beliefs and plans remain revisable and retrievable; they are not observations.'
+    review = context.get('criticalAssessment') or {}
+    if 'assessment' in review:
+        review.pop('assessment')
+        review['contextLookupId'] = 'continuity:assessment'
+        review['meaning'] = 'Historical assessment, not a measurement. Refer to actual evidence IDs.'
+    wm = context.get('workingMemory') or {}
+    for row in wm.get('historicalIntentions') or []:
+        if isinstance(row, dict) and row.get('id') and 'description' in row:
+            row.pop('description')
+            row['contextLookupId'] = 'intention:' + row['id']
+    # Keep resident-selected current intentions, personal reminders, and
+    # actual owner input. They remain purposes distinct from observations.
+    if wm:
+        wm['meaning'] = ('Selected intentions and reminders describe what you may wish to do, not facts. '
+                         'Historical intention descriptions are available by exact reference.')
+    ui = context.get('android') or {}
+    if ui and not _current_device(ui):
+        if 'package' in ui:
+            ui['lastReportedPackage'] = ui.pop('package')
+        if ui.get('nodes'):
+            ui['lastReportedControls'] = len(ui['nodes'])
+        ui.pop('nodes', None)
+        ui.pop('focusWindow', None)
+        ui['screenEvidence'] = 'Current screen contents unknown.'
+        editor = context.get('androidEditor') or {}
+        if editor:
+            context['androidEditor'] = {'status':'Current focused editor unknown.'}
+
+
+def correspondence(turns, projection):
+    """Native human turns remain input; past resident speech is not a new model answer.
+
+    Retain old message identities and delivery records. When a human has sent
+    a later message, provide the preceding resident speech as explicitly
+    quoted conversation context, not as an assistant completion to imitate.
+    """
+    projection = deepcopy(projection)
+    message_ids = {}
+    for key in ('incomingMessages','conversation','inputEvents','ownerInputHistory','roomTurnMessages'):
+        for row in projection.get(key) or []:
+            if isinstance(row, dict) and row.get('channel') == 'room' and type(row.get('id')) is int:
+                message_ids[row['id']] = row
+    humans = [t for t in turns if t['role'] == 'user']
+    latest_human = max((i for i,r in message_ids.items() if r.get('from') in ('owner','coach')),default=0)
+    speech = []
+    for turn in turns:
+        if turn['role'] != 'assistant':
+            continue
+        import re
+        match = re.match(r'Room message #(\d+) — Sophia \(self\):\n(.*)', turn['content'], flags=re.S)
+        if not match:
+            continue
+        ident = int(match[1])
+        item = message_ids.get(ident)
+        if item is not None:
+            item['contextLookupId'] = 'message:' + str(ident)
+            item['meaning'] = 'Actual past speech; claims in it are not device or world observations.'
+        # Include the previous wording if someone has actually followed up,
+        # preserving normal conversational context without treating it as fact.
+        if ident < latest_human:
+            speech.append({'messageId': ident, 'author': 'resident', 'quotedPastSpeech': match[2],
+                           'meaning':'What was said, not proof it happened.'})
+    if speech:
+        projection['reportedRoomSpeech'] = speech
+    # Only real human turns become native input. All metadata remain exact.
+    return humans, projection
+
+
+def decision_turns(turns, projection, observation):
+    """Place the latest actual human message next to the measured observation.
+
+    Perception/read/reply status remains explicit in Room metadata; a previously
+    perceived or answered turn does not become a new request.
+    """
+    if turns:
+        last = turns[-1]
+        return [*turns[:-1], observation, last]
+    return [observation]
 
 
 def project(context, *, summary_only=False, position='last'):
@@ -190,9 +330,6 @@ def project(context, *, summary_only=False, position='last'):
     if position not in ('first', 'last'):
         raise ValueError('Evidence position must be first or last')
     if context.get('sleepWindow'):
-        return context
-    evidence = summary(context)
-    if not evidence:
         return context
     data = deepcopy(context)
     data.pop('decisionEvidence', None)
@@ -210,8 +347,9 @@ def project(context, *, summary_only=False, position='last'):
         # Owner turns retain exact native roles and text. Foreground their
         # references ahead of the larger environment and history payload.
         front = {key: data.pop(key) for key in ('incomingMessages', 'roomTurns', 'roomCorrespondence',
-                                               'ownerRequests', 'predictions') if key in data}
+                                               'ownerRequests') if key in data}
         data = {**front, **data}
+    evidence = summary(context)  # original source metadata; projection never mutates it
     result = {'decisionEvidence': evidence}
     wire = {**result, **data} if position == 'first' else {**data, **result}
     if 'freshEvidence' in wire:

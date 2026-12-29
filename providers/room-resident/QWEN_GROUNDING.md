@@ -216,3 +216,13 @@ PYTHONPATH=.:tests:android python3 -B -m unittest \
   test_delegation_recall test_vault test_app_guidance \
   test_resident_reset test_android_delivery test_android_window_continuity
 ```
+
+## Follow-up: speculative context contaminating current decisions (Dec 28)
+
+The actual waking packets 6640 and 6648 reported a current native foreground different from the earlier observed foreground, with zero accessible current controls, a yielded delegation and a no-operation selection. Their resulting proposals incorrectly described the former foreground as current. The old layout moved forecasts into a conspicuous top-level dictionary but also retained model-authored intents, repeated prior resident speech as native assistant turns, self-authored continuity prose and semantic embedding XY values. These are not observations or device addresses.
+
+The waking projection now excludes historical prediction and intent prose, carries actual event references and factual receipt fields, preserves the selected desired outcome and current intentions as future purposes, and displays the latest actual human turn next to measured context. Past resident speech is historical quoted correspondence when needed for a newer human turn; exact message IDs and delivery receipts remain. Historical continuity records and assessments remain locally retrievable; no SQLite or Obsidian data was deleted. Semantic attention continues through topic/eventId, rank, associations and linked knowledge; internal embedding positions are not emitted as action coordinates. The source snapshot, action/goal dispatch, explicit lookup, sleep model and user system prompt are unchanged. A capture marked stale/blocked cannot simultaneously provide purported current package or control fields.
+
+Read-only exact incident replay: request sizes 86,297→80,968 and 87,616→83,139 bytes (same JSON measurement); historical forecast entries 14/12→0, embedding XY regions 3/3→0 and retained assistant-role messages 1/2→0. The actual historical foreground transition and latest unexecuted selection survived exactly, as did the current foreground, controls, goal identity and desired wording. Six active notebook notes in the incident were all operational feedback/journal episodes; no invented fact/skill was found. Source records were retained.
+
+Both exact live-compatible dependency tree and canonical branch passed 170 regression tests, including success/partial/failure physical and Android receipts, conversation follow-ups, historical retrieval, attention, learning and sleep. These tests establish projection correctness, not autonomous task accomplishment. Isolated model-only replay may be evaluated separately; no decision from this test can be dispatched.
