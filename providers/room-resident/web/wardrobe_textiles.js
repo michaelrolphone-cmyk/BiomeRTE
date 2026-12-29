@@ -293,7 +293,7 @@ function chartTriangle(uv,face,period){
  const x=chartDelta(b[0],a[0],period),y=b[1]-a[1],u=chartDelta(c[0],a[0],period),v=c[1]-a[1];
  return {a,x,y,u,v,det:x*v-y*u};
 }
-export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSource=[]}={}){
+export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSource=[],assembled}={}){
  const source=panel.pattern.faces,faces=source.map(f=>f.slice()),n=reference.length;
  const incident=Array.from({length:n},()=>new Set()),used=new Set(),parent=Int32Array.from({length:n},(_,i)=>i),version=new Uint32Array(n);
  for(let i=0;i<faces.length;i++)for(const v of faces[i]){incident[v].add(i);used.add(v);}
@@ -338,6 +338,24 @@ export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSo
  const oldNormal=V(),nextNormal=V();
  const longest=face=>Math.max(reference[face[0]].distanceTo(reference[face[1]]),reference[face[1]].distanceTo(reference[face[2]]),reference[face[2]].distanceTo(reference[face[0]]));
  const height=(face,normal)=>normal.length()/longest(face);
+ // A flat reference chart can be perfectly regular across an actual
+ // crease. Check the accepted drape before removing a material address.
+ const drapeNormal=V(),changedNormal=V(),reconstructed=V();
+ const drapeFace=([a,b,c],out)=>out.subVectors(assembled[b],assembled[a]).cross(r.subVectors(assembled[c],assembled[a]));
+ function resolvesPoint(index,replace){
+   const {uv,periodU}=panel.pattern,point=uv[index];
+   for(const [,face] of replace){
+     const t=chartTriangle(uv,face,periodU);
+     const x=chartDelta(point[0],t.a[0],periodU),y=point[1]-t.a[1];
+     const b=(x*t.v-y*t.u)/t.det,c=(t.x*y-t.y*x)/t.det,a=1-b-c;
+     const eps=32*Number.EPSILON*Math.max(1,Math.abs(a),Math.abs(b),Math.abs(c));
+     if(a<-eps||b<-eps||c<-eps)continue;
+     reconstructed.copy(assembled[face[0]]).multiplyScalar(a)
+       .addScaledVector(assembled[face[1]],b).addScaledVector(assembled[face[2]],c);
+     return reconstructed.distanceTo(assembled[index])<=thickness*.5;
+   }
+   return false;
+ }
  while(heap.length){
    const [,a,b,av,bv]=pop();if(!used.has(a)||!used.has(b)||version[a]!==av||version[b]!==bv)continue;
    const boundary=redundantBoundary(a,b);
@@ -353,9 +371,10 @@ export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSo
      const g=f.map(v=>v===b?a:v);
      normal(f,oldNormal);normal(g,nextNormal);
      if(!(oldNormal.dot(nextNormal)>0)||!(chartTriangle(panel.pattern.uv,f,panel.pattern.periodU).det*chartTriangle(panel.pattern.uv,g,panel.pattern.periodU).det>0)||height(g,nextNormal)<Math.min(thickness,height(f,oldNormal))){valid=false;break;}
+     if(assembled&&!(drapeFace(f,drapeNormal).dot(drapeFace(g,changedNormal))>0)){valid=false;break;}
      replace.push([i,g]);
    }
-   if(!valid)continue;
+   if(!valid||(assembled&&thickness>0&&!resolvesPoint(b,replace)))continue;
    const affected=new Set([...na,...nb,a,b]);
    for(const i of [...incident[b]]){
      const f=faces[i];for(const v of f)incident[v].delete(i);faces[i]=null;
@@ -368,7 +387,7 @@ export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSo
  const sites=[...used].sort((a,b)=>a-b),map=new Map(sites.map((v,i)=>[v,i]));
  const root=i=>{while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i];}return i;};
  const compactFaces=faces.filter(Boolean).map(f=>f.map(v=>map.get(v)));
- if(thickness>0)conditionSites(compactFaces,sites.map(i=>reference[i]),thickness,sites.map(i=>panel.pattern.uv[i]),panel.pattern.periodU);
+ if(thickness>0)conditionSites(compactFaces,sites.map(i=>reference[i]),thickness,sites.map(i=>panel.pattern.uv[i]),panel.pattern.periodU,assembled&&sites.map(i=>assembled[i]));
  return {faces:compactFaces,uv:sites.map(i=>panel.pattern.uv[i]),periodU:panel.pattern.periodU,
    sites,sourceMap:Array.from({length:n},(_,i)=>map.get(root(i))??null),
    protectedSites:[...protectedSites].map(i=>map.get(i)),target,achieved:sites.length};
@@ -842,7 +861,7 @@ function topPattern(g,base,placed,shape){
 // diagonals where the shared tangent projection keeps both orientations
 // and strictly improves the worst aspect ratio. Vertex IDs, boundary
 // edges and seam bindings are immutable.
-function conditionSites(faces,base,thickness,uv=null,period=0){
+function conditionSites(faces,base,thickness,uv=null,period=0,assembled=null){
  const normal=([a,b,c])=>V().subVectors(base[b],base[a]).cross(V().subVectors(base[c],base[a]));
  const longest=([a,b,c])=>Math.max(base[a].distanceToSquared(base[b]),base[a].distanceToSquared(base[c]),base[b].distanceToSquared(base[c]));
  const quality=f=>normal(f).length()/longest(f);
@@ -857,6 +876,10 @@ function conditionSites(faces,base,thickness,uv=null,period=0){
      if(n.dot(p)<=0||normal(u).dot(n)<=0||normal(v).dot(p)<=0)continue;
      if(uv&&(!(chartTriangle(uv,f,period).det*chartTriangle(uv,u,period).det>0)||!(chartTriangle(uv,g,period).det*chartTriangle(uv,v,period).det>0)))continue;
      if(!(Math.min(quality(u),quality(v))>Math.min(quality(f),quality(g))))continue;
+     if(assembled){
+       const actual=([i,j,k])=>V().subVectors(assembled[j],assembled[i]).cross(V().subVectors(assembled[k],assembled[i]));
+       if(!(actual(f).dot(actual(u))>0&&actual(g).dot(actual(v))>0))continue;
+     }
      faces[faces.indexOf(f)]=u;faces[faces.indexOf(g)]=v;
      changed=true;break;
    }
