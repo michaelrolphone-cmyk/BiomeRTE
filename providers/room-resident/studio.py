@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -42,7 +43,7 @@ async function api(path,opts={}) {
 try{
  const {createStudio}=await import('/film.js');
  const job=await (await api('/job')).json();
- const scene=await createStudio(job,async path=>(await api(path)).arrayBuffer());
+ const scene=await createStudio(job,async path=>(await api(path)).arrayBuffer(),{retainStill:job.stillRefinementDeadline&&!job.rawReplay?packet=>api('/fallback/0',{method:'POST',body:packet}):null});
  for(let i=0;i<(job.rawEnd??job.frames);i++){
   while((await api('/capacity')).status===202)await new Promise(r=>setTimeout(r,500));
   await api('/frame/'+i,{method:'POST',body:await scene.frame(i)});
@@ -119,6 +120,7 @@ class FrameFeed(BaseHTTPRequestHandler):
             if p.startswith('/model/') and p[7:] in [x+'.glb' for x in s.plan['models']]:
                 return self.reply(200,(s.models/p[7:]).read_bytes())
         elif p=='/native-contact':
+            if capture_proof.retained_allowed(s.plan) and refinement_expired(s):return self.reply(409)
             from native_contact_sparse import SparseUnavailable,read_packet
             try:
                 packet=read_packet(self.rfile,int(self.headers.get('Content-Length','-1')))
@@ -127,11 +129,34 @@ class FrameFeed(BaseHTTPRequestHandler):
             except SparseUnavailable:return self.reply(503)
             return self.reply(200,result)
         elif p=='/failed':s.failed.set();return self.reply(204)
+        elif p=='/fallback/0' and capture_proof.retained_allowed(s.plan):
+            size=int(self.headers.get('Content-Length',-1))
+            if not 4<size<=LIMIT:return self.reply(413)
+            with s.lock:
+                if s.index or refinement_expired(s):return self.reply(409)
+                tmp=s.folder/'receiving-retained'
+                try:
+                    with tmp.open('wb') as out:
+                        while size:
+                            chunk=self.rfile.read(min(size,512*1024))
+                            if not chunk:raise IOError('Partial retained geometry')
+                            out.write(chunk);size-=len(chunk)
+                        out.flush();os.fsync(out.fileno())
+                    # Complete before the refinement worker is allowed to proceed.
+                    capture_proof.admit(s.plan,s.physical_frames,tmp,0,0,retained=True,
+                                        stamp_path=s.folder/'retained.physical.json')
+                    if refinement_expired(s):return self.reply(409)
+                    tmp.replace(s.folder/'retained.bin')
+                    fsync_directory(s.folder)
+                except (OSError,ValueError):return self.reply(409)
+                finally:tmp.unlink(missing_ok=True)
+            return self.reply(204)
         elif p=='/frame/'+str(s.index) and s.index<s.plan['frames']:
             size=int(self.headers.get('Content-Length',-1))
             if not 4<size<=LIMIT:return self.reply(413)
             with s.lock:
                 if p!='/frame/'+str(s.index) or self.full():return self.reply(409)
+                if capture_proof.retained_allowed(s.plan) and refinement_expired(s):return self.reply(409)
                 tmp=s.folder/'receiving'
                 with tmp.open('wb') as out:
                     while size:
@@ -145,6 +170,8 @@ class FrameFeed(BaseHTTPRequestHandler):
                     tmp.unlink(missing_ok=True)
                     s.failed.set()
                     return self.reply(409)
+                if capture_proof.retained_allowed(s.plan) and refinement_expired(s):
+                    tmp.unlink(missing_ok=True);return self.reply(409)
                 tmp.replace(s.folder/f'{s.index}.bin')
                 s.index+=1
                 if s.index==1:s.ready.set()
@@ -162,6 +189,7 @@ def feed(folder,plan,models,handler=FrameFeed,*,data=None):
         server.ready=threading.Event()
         server.lock=threading.Lock()
         server.folder,server.plan,server.models=folder,plan,models
+        server.refinement_until=time.monotonic()+max(0.,plan['stillRefinementDeadline']-time.time()) if capture_proof.retained_allowed(plan) else None
         server.data=Path(data) if data is not None else Path(models).parent
         server.physical_frames=capture_proof.schedule(plan)
         server.physical_digests={r['digest']:r['bytes'] for r in
@@ -368,6 +396,74 @@ def render_keyframes(data,plan,work,stop,progress,blender):
     return done==len(indices)
 
 
+def fsync_directory(path):
+    fd=os.open(path,os.O_RDONLY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+
+def physical_budget_seconds(environ=None):
+    try:seconds=float((os.environ if environ is None else environ).get('ROOM_CAPTURE_SOLVER_SECONDS','60'))
+    except (TypeError,ValueError):seconds=60.
+    return min(60.,seconds) if math.isfinite(seconds) and seconds>0 else 60.
+
+
+def start_still_refinement(world,row,plan,now=None):
+    """One durable wall-clock window per shutter, including retries/requeues."""
+    if plan.get('kind')!='photo' or plan.get('frames')!=1 or 'capturePhysical' not in plan:return plan
+    if capture_proof.retained_allowed(plan):return plan
+    started=time.time() if now is None else now
+    plan=dict(plan,stillRefinementStartedAt=started,stillRefinementDeadline=started+physical_budget_seconds())
+    with world.lock,world.db:
+        changed=world.db.execute("UPDATE renders SET recipe=? WHERE id=? AND attempt=? AND status='rendering'",
+            (json.dumps(plan,allow_nan=False,separators=(',',':')),row['id'],row['attempt']))
+        if not changed.rowcount:raise Interrupted()
+    return plan
+
+
+def refinement_expired(channel):
+    return (time.time()>=channel.plan['stillRefinementDeadline']
+            or time.monotonic()>=channel.refinement_until)
+
+
+def stop_still_producer(workers,channel):
+    # This is a per-capture feed with its own child, never the resident's
+    # solver. Interrupt the browser before waiting on its packet lock.
+    workers.close()
+    proc=getattr(channel.native_contact,'proc',None)
+    if proc is not None and proc.poll() is None:
+        with contextlib.suppress(ProcessLookupError):proc.kill()
+
+
+def select_retained_still(channel,reason):
+    """Promote only a complete source-verified packet, never partial solver state."""
+    if not capture_proof.retained_allowed(channel.plan):return False
+    with channel.lock:
+        if channel.index:return True
+        work=channel.folder;source=work/'retained.bin';stamp=work/'retained.physical.json'
+        if not source.is_file() or not stamp.is_file():return False
+        capture_proof.admit(channel.plan,channel.physical_frames,source,0,0,retained=True,stamp_path=stamp)
+        # The reason is not part of frozen geometry. Commit it alongside
+        # the validated packet before exposing anything to Cycles.
+        marker=work/'retained-selection.json'
+        if marker.exists():
+            saved=json.loads(marker.read_bytes())
+            if saved.get('reason') not in ('deadline','refinement-rejected'):raise ValueError('Invalid retained selection')
+        else:
+            tmp=marker.with_suffix('.tmp')
+            with tmp.open('w') as out:
+                json.dump(dict(reason=reason,deadline=channel.plan['stillRefinementDeadline'],selectedAt=time.time()),out);out.flush();os.fsync(out.fileno())
+            tmp.replace(marker)
+        tmp=work/'selected.physical.tmp'
+        with tmp.open('wb') as out:
+            out.write(stamp.read_bytes());out.flush();os.fsync(out.fileno())
+        tmp.replace(work/'0.physical.json')
+        packet=work/'0.bin';packet.unlink(missing_ok=True);os.link(source,packet)
+        fsync_directory(work)
+        channel.index=1;channel.ready.set()
+        return True
+
+
 def render(data,plan,work,stop,progress):
     try:
         done=_render(data,plan,work,stop,progress)
@@ -407,7 +503,14 @@ def _render(data,plan,work,stop,progress):
     if shutil.disk_usage(work).free < 500_000_000 + extra + frame_bytes*(plan['frames']-count):
         raise CameraError('Free some space on the Mac before retrying.')
     if 'rayKeyframes' in plan:return render_keyframes(data,plan,work,stop,progress,blender)
-    for old in work.glob('*.bin'):old.unlink()
+    prepared=work/'0.bin'
+    prepared_still=False
+    if capture_proof.retained_allowed(plan) and prepared.is_file() and (work/'0.physical.json').is_file():
+        stamp=json.loads((work/'0.physical.json').read_bytes())
+        capture_proof.admit(plan,capture_proof.schedule(plan),prepared,0,0,retained=stamp.get('status')=='incomplete')
+        prepared_still=True
+    for old in work.glob('*.bin'):
+        if old.name!='retained.bin' and not (prepared_still and old==prepared):old.unlink()
     (work/'yield').unlink(missing_ok=True)
     settings=dict(plan,resume=count,device=os.environ.get('ROOM_STUDIO_DEVICE','AUTO'))
     (work/'plan.json').write_text(json.dumps(settings))
@@ -420,17 +523,30 @@ def _render(data,plan,work,stop,progress):
         trace=[blender,'--background','--factory-startup','--disable-autoexec','-t','3',
                '--python-exit-code','9','--python',str(HERE/'cycles_batch.py'),'--',str(work)]
         with contextlib.ExitStack() as workers:
-            browser=workers.enter_context(child(web,log))
+            still=capture_proof.retained_allowed(plan)
+            retained_selected=still and ((work/'retained-selection.json').exists() or refinement_expired(channel))
+            browser=None
+            if prepared_still:
+                channel.index=1;channel.ready.set()
+            elif retained_selected:
+                if not select_retained_still(channel,'deadline'):
+                    raise CameraError('Physical refinement deadline reached; original shutter preserved, no verified ray geometry available.')
+            else:browser=workers.enter_context(child(web,log))
             # Frame zero is a complete scene. Start the one Cycles worker
             # as soon as it is committed, overlapping import and tracing
             # with the next two solves. Still captures release Chrome first.
             while True:
-                ready=channel.ready.wait(.2)
+                ready=channel.ready.wait(.1)
                 if stop.wait(0):raise Interrupted()
-                if (channel.failed.is_set() or
-                        (browser.poll() is not None and channel.index<plan['frames'])):
-                    raise CameraError('Physical refinement unresolved. Original shutter preserved.' if 'capturePhysical' in plan else 'Could not reconstruct the captured scene.')
                 if ready:break
+                expired=still and refinement_expired(channel)
+                failed=channel.failed.is_set() or (browser is not None and browser.poll() is not None and channel.index<plan['frames'])
+                if expired or failed:
+                    if still:stop_still_producer(workers,channel)
+                    if still and select_retained_still(channel,'deadline' if expired else 'refinement-rejected'):
+                        retained_selected=True;break
+                    raise CameraError('Physical refinement deadline reached; original shutter preserved, no verified ray geometry available.' if expired else
+                        ('Physical refinement unresolved. Original shutter preserved.' if 'capturePhysical' in plan else 'Could not reconstruct the captured scene.'))
             if channel.index==plan['frames']:
                 workers.close()
             process=workers.enter_context(child(trace,log))
@@ -438,8 +554,8 @@ def _render(data,plan,work,stop,progress):
             yielding=False
             while process.poll() is None:
                 if stop.wait(.5): raise Interrupted()
-                if channel.index==plan["frames"] and browser.poll() is None:browser.terminate()
-                if channel.failed.is_set() or (browser.poll() is not None and channel.index < plan['frames']):
+                if channel.index==plan["frames"] and browser is not None and browser.poll() is None:browser.terminate()
+                if channel.index < plan['frames'] and (channel.failed.is_set() or (browser is not None and browser.poll() is not None)):
                     raise CameraError('Physical refinement unresolved. Original shutter preserved.' if 'capturePhysical' in plan else 'Could not reconstruct the captured scene.')
                 new=progress_count(work,count,ext)
                 if new!=count:
@@ -519,6 +635,7 @@ def develop(world,data,row,stop):
                     (priority>? OR (? AND priority=? AND json_extract(recipe,'$.frames')=1)) LIMIT 1""",
                     (row['priority'],plan['frames']>1,row['priority'])).fetchone())
     try:
+        plan=start_still_refinement(world,row,plan)
         if not render(data,plan,work,stop,update):
             update(completed(),'queued')
             return

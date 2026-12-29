@@ -6,6 +6,7 @@ always the original recording frame. No physics state enters these receipts.
 import hashlib
 import json
 import math
+import os
 import re
 
 
@@ -45,15 +46,26 @@ def _identity(plan,row):
                 clock=row['clock'],digest=row['digest'],status='resolved')
 
 
-def _check(receipt,plan,row):
-    if (not isinstance(receipt,dict) or any(receipt.get(k)!=v for k,v in _identity(plan,row).items())
-            or any(not isinstance(receipt.get(k),dict) or receipt[k].get('status')!='resolved'
+def retained_allowed(plan):
+    return (plan.get('kind')=='photo' and plan.get('frames')==1
+            and 'capturePhysical' in plan and not plan.get('rawReplay')
+            and _number(plan.get('stillRefinementDeadline')))
+
+
+def _check(receipt,plan,row,*,allow_retained=False):
+    expected=_identity(plan,row)
+    if isinstance(receipt,dict) and receipt.get('status')=='incomplete' and allow_retained and retained_allowed(plan):
+        expected['status']='incomplete'
+        evidence='retained-source'
+    else:evidence='resolved'
+    if (not isinstance(receipt,dict) or any(receipt.get(k)!=v for k,v in expected.items())
+            or any(not isinstance(receipt.get(k),dict) or receipt[k].get('status')!=evidence
                    for k in ('contact','material'))
             or not _number(receipt.get('refinementMs')) or receipt['refinementMs']<0):
         raise ValueError('Unresolved or mismatched physical exposure')
 
 
-def admit(plan,frames,path,ordinal,frame,raster=None):
+def admit(plan,frames,path,ordinal,frame,raster=None,*,retained=False,stamp_path=None):
     """Run before atomically exposing the geometry packet to Cycles."""
     if frame not in frames:return
     source=frames[frame]
@@ -64,7 +76,8 @@ def admit(plan,frames,path,ordinal,frame,raster=None):
         if not isinstance(meta,dict) or not isinstance(meta.get('camera'),dict):
             raise ValueError('Invalid physical scene header')
         proof=meta.pop('refinement',None)
-        _check(proof,plan,source)
+        _check(proof,plan,source,allow_retained=retained)
+        if retained!=(proof['status']=='incomplete'):raise ValueError('Wrong physical packet class')
         if meta.get('index')!=ordinal or not meta.get('meshes'):
             raise ValueError('Missing refined geometry')
         camera=meta.get('camera',{})
@@ -78,9 +91,9 @@ def admit(plan,frames,path,ordinal,frame,raster=None):
         # Exclude volatile measurements so an identical replay can resume.
         signature=hashlib.sha256(json.dumps(meta,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
         for block in iter(lambda:stream.read(1<<20),b''):signature.update(block)
-    stamp=path.parent/f'{ordinal}.physical.json'
+    stamp=stamp_path or path.parent/f'{ordinal}.physical.json'
     row=dict(_identity(plan,source),reused=bool(proof.get('reused')),refinementMs=proof['refinementMs'],
-             geometrySha256=signature.hexdigest())
+             geometrySha256=signature.hexdigest(), status=proof['status'])
     # Record numerical evidence only. In particular, never retain scene
     # payloads, contact points, error traces or paths in a public receipt.
     def metrics(values):
@@ -88,7 +101,7 @@ def admit(plan,frames,path,ordinal,frame,raster=None):
         for k in ('before','after','contact','metrics','reconstruction','placement','staticAttachments'):
             if isinstance(values.get(k),dict):result[k]=metrics(values[k])
         for key,allowed in (
-            ('status',('resolved','unresolved')),
+            ('status',('resolved','unresolved','retained-source')),
             ('method',('zero-time-reconstruction','dynamic-refinement')),
             ('normalForceSource',('retained-source-only',)),
         ):
@@ -99,15 +112,16 @@ def admit(plan,frames,path,ordinal,frame,raster=None):
             result['components']=[metrics(r) for r in values['components'] if isinstance(r,dict)]
         return result
     for key in ('material','contact'):
-        row[key]=dict(metrics(proof[key]),status='resolved')
+        row[key]=dict(metrics(proof[key]),status=proof[key]['status'])
     if stamp.exists():
         old=json.loads(stamp.read_bytes())
-        _check(old,plan,source)
+        _check(old,plan,source,allow_retained=retained)
         if old.get('geometrySha256')!=row['geometrySha256']:
             raise ValueError('Refined geometry changed during replay')
         return
     temp=stamp.with_suffix('.tmp')
-    temp.write_text(json.dumps(row,allow_nan=False))
+    with temp.open('w') as out:
+        json.dump(row,out,allow_nan=False);out.flush();os.fsync(out.fileno())
     temp.replace(stamp)
 
 
@@ -121,7 +135,7 @@ def receipt(work,plan):
     for index,frame in enumerate(sorted(frames)):
         ordinal=index if sparse else frame
         row=json.loads((folder/f'{ordinal}.physical.json').read_bytes())
-        _check(row,plan,frames[frame])
+        _check(row,plan,frames[frame],allow_retained=retained_allowed(plan))
         ray=json.loads((folder/f'{ordinal}.render.json').read_bytes())
         if (ray['geometrySha256']!=row['geometrySha256'] or not _number(ray['renderMs']) or ray['renderMs']<0):
             raise ValueError('Rendered exposure identity differs')
@@ -130,12 +144,24 @@ def receipt(work,plan):
             if hashlib.file_digest(f,'sha256').hexdigest()!=ray['sha256']:
                 raise ValueError('Ray output differs from physical receipt')
         rows.append(dict(row,renderMs=ray['renderMs'],sha256=ray['sha256']))
-    return dict(version=1,status='resolved',requestId=plan['capturePhysical']['requestId'],
+    incomplete=any(r['status']=='incomplete' for r in rows)
+    reason={}
+    if incomplete:
+        selected=json.loads((folder/'retained-selection.json').read_bytes())
+        if selected.get('reason') not in ('deadline','refinement-rejected') or selected.get('deadline')!=plan['stillRefinementDeadline']:
+            raise ValueError('Missing retained still selection receipt')
+        reason=dict(reason=selected['reason'],deadline=selected['deadline'],
+                    retainedRestoreMs=sum(r['refinementMs'] for r in rows))
+        if _number(plan.get('stillRefinementStartedAt')):
+            reason['refinementBudgetMs']=1000*(plan['stillRefinementDeadline']-plan['stillRefinementStartedAt'])
+            if _number(selected.get('selectedAt')):
+                reason['refinementWindowMs']=1000*max(0,selected['selectedAt']-plan['stillRefinementStartedAt'])
+    return dict(version=1,status='incomplete' if incomplete else 'resolved',**reason,requestId=plan['capturePhysical']['requestId'],
                 created=plan['capturePhysical']['created'],frames=rows,
-                refinementMs=sum(r['refinementMs'] for r in rows),renderMs=sum(r['renderMs'] for r in rows))
+                refinementMs=None if incomplete else sum(r['refinementMs'] for r in rows),renderMs=sum(r['renderMs'] for r in rows))
 
 
-def validate_result(plan):
+def validate_result(plan,*,allow_retained_still=False):
     """Do not admit an unqualified render as an inference source."""
     result=plan.get('physicalReceipt') or {}
     if 'capturePhysical' not in plan and plan.get('rawDeleted'):
@@ -150,12 +176,15 @@ def validate_result(plan):
         source=plan['capturePhysical']
         frames=schedule(plan)
     if (result.get('version')!=1 or result.get('requestId')!=source['requestId']
-            or result.get('created')!=source['created'] or result.get('status')!='resolved'
+            or result.get('created')!=source['created'] or result.get('status') not in (('resolved','incomplete') if allow_retained_still and retained_allowed(plan) else ('resolved',))
             or [r.get('frame') for r in result.get('frames',[])]!=sorted(frames)):
         raise ValueError('Missing or unresolved physical exposure receipt')
+    if result['status']=='incomplete' and (result.get('reason') not in ('deadline','refinement-rejected') or result.get('deadline')!=plan.get('stillRefinementDeadline')):
+        raise ValueError('Missing retained still deadline receipt')
     for row in result['frames']:
         expected=frames[row['frame']]
-        _check(row,plan,expected)
+        _check(row,plan,expected,allow_retained=allow_retained_still)
+        if row['status']!=result['status']:raise ValueError('Physical receipt status differs from rendered exposure')
         if (row.get('capturedAt')!=expected['capturedAt'] or not _number(row.get('renderMs'))
                 or row['renderMs']<0 or not re.fullmatch('[0-9a-f]{64}',row.get('sha256',''))):
             raise ValueError('Invalid rendered physical exposure receipt')

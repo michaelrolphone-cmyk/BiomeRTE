@@ -33,7 +33,7 @@ export function captureReplay({job,body,room,load}){
   const manifest=job.capturePhysical;
   const keyframes=new Set(job.rawReplay?(job.traceIndices??[]):(job.rayKeyframes??manifest.indices??[0]));
   let held;
-  return async index=>{
+  return async (index,{retainedOnly=false}={})=>{
     const row=manifest.frames[index],begin=performance.now();
     requireScene(row&&row.frame===index,manifest.reason||'missing capture boundary');
     const reuse=held?.digest===row.digest;
@@ -65,6 +65,15 @@ export function captureReplay({job,body,room,load}){
     }
     const result={camera:held.camera,state:held.state};
     if(!keyframes.has(index))return result;
+    if(retainedOnly){
+      // This packet represents the restored accepted shutter boundary alone.
+      // No material/contact refinement is claimed and no clock is advanced.
+      result.proof={version:1,status:'incomplete',requestId:manifest.requestId,
+        frame:index,sourceFrame:row.sourceFrame,clock:row.clock,capturedAt:row.capturedAt,digest:row.digest,
+        material:{status:'retained-source'},contact:{status:'retained-source'},
+        reused:false,refinementMs:performance.now()-begin};
+      return result;
+    }
     const reused=!!held.refined;
     if(!reused){
       const ctx={body,room,state:held.state};
