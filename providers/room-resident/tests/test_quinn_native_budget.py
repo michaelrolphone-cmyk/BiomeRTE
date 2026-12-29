@@ -75,13 +75,16 @@ class NativeBudget(unittest.TestCase):
         from unittest.mock import Mock
         b=brain.selective_reasoning_body(body(),'resident_decision');ticket=Ticket()
         req=urllib.request.Request('http://127.0.0.1:1234/v1/chat/completions',data=json.dumps(b).encode())
+        import threading
         child=Mock()
+        stopped=threading.Event()
         def cancelled(*a,**k):
-            if k.get('timeout')==.25:
-                ticket.cancel()
-                raise quinn_native_decision.subprocess.TimeoutExpired('node',.25)
+            ticket.cancel()
+            stopped.wait()
             return b'',b''
         child.communicate.side_effect=cancelled;child.poll.return_value=None
+        child.terminate.side_effect=stopped.set
         with patch.object(quinn_native_decision.subprocess,'Popen',return_value=child),patch.object(quinn_native_decision.shutil,'which',return_value='/node'),self.assertRaises(Yielded):
             quinn_native_decision.request(req,ticket)
         child.terminate.assert_called_once();child.kill.assert_not_called()
+        child.communicate.assert_called_once_with(req.data)

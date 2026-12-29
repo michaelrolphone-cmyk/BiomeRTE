@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 
 def supports(body):
     import quinn_config
@@ -24,23 +25,40 @@ def request(req,ticket):
     if not node:raise ValueError('Local LM Studio native SDK Node runtime unavailable')
     helper=Path(__file__).with_name('quinn_native_decision.mjs')
     p=subprocess.Popen([node,str(helper)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    # One uninterrupted communicate owns the complete stdin/stdout exchange.
+    # POSIX Popen's timed communicate(input) followed by communicate(None)
+    # can strand a partially written image at the pipe buffer boundary: its
+    # next selector iteration never registers stdin, and Node waits for EOF
+    # before even opening the model connection. Poll cancellation separately,
+    # not the data transfer or generation. There is no inference deadline.
+    done=threading.Event();result=[]
+    def exchange():
+        try:result.append((p.communicate(req.data),None))
+        except BaseException as exc:result.append((None,exc))
+        finally:done.set()
+    worker=threading.Thread(target=exchange,name='quinn-native-exchange',daemon=True)
+    worker.start()
     try:
-        payload=req.data
-        while True:
-            try:
-                raw,err=p.communicate(payload,timeout=.25)
-                break
-            except subprocess.TimeoutExpired:
-                payload=None
-                if ticket is not None:ticket.check()
+        while not done.wait(.25):
+            if ticket is not None:ticket.check()
         if ticket is not None:ticket.check()
+        value,error=result[0]
+        if error is not None:raise error
+        raw,err=value
     except BaseException:
-        # The Node helper uses the documented per-prediction cancel() on
-        # SIGTERM, then disconnects. Never stop an unrelated model/client.
-        if p.poll() is None:p.terminate()
-        try:p.communicate(timeout=10)
-        except subprocess.TimeoutExpired:p.kill();p.communicate()
+        # Explicit owner cancellation (or a transport failure) terminates
+        # only this client. Never call communicate concurrently on its pipes.
+        # The Node helper cancels its own native prediction and disconnects.
+        if p.poll() is None:
+            try:p.terminate()
+            except ProcessLookupError:pass
+        if not done.wait(10) and p.poll() is None:
+            try:p.kill()
+            except ProcessLookupError:pass
+        done.wait()
+        worker.join()
         raise
+    worker.join()
     if p.returncode:
         raise ValueError('Local Quinn native SDK decision failed; no action dispatched')
     try:result=json.loads(raw)
