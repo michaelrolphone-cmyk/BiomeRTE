@@ -425,6 +425,36 @@ def _history(context):
             context['androidEditor'] = {'status':'Current focused editor unknown.'}
 
 
+def _room_screen_evidence(ui,by_hash,fingerprints):
+    matches=[]
+    for row in fingerprints:
+        sources=by_hash.get(row.get('sha256'))
+        if sources:matches.append(dict(bounds=row['bounds'],matchingRoomMessages=sources))
+    return dict(package=ui['package'],kind='local Room correspondence display',
+        source='authenticated current foreground; matched regions from paired native accessibility when available',
+        **{k:ui[k] for k in ('capturedAt','frameSequence') if k in ui},
+        matches=matches,coordinates='Measured display bounds, 0–1000, not action targets',
+        meaning='Visible message bubbles are statements by the listed authors, not observations of an external app. Matching wording may correspond to more than one message. Unmatched visual text is unclassified display content, not evidence of an external action.')
+
+
+def room_screen_evidence(db,ui):
+    """Bind all actually visible text regions to exact local author records
+    before optional conversation text is budgeted. No speech text is copied.
+    """
+    if not ui or not current_device(ui) or ui.get('package')!='org.biomerte.room':
+        return None
+    fingerprints=ui.get('roomVisibleTextFingerprints') or []
+    wanted={row['sha256'] for row in fingerprints if isinstance(row,dict) and 'sha256' in row}
+    by_hash={}
+    if wanted:
+        for mid,sender,body in db.execute("SELECT id,sender,body FROM messages WHERE sender IN ('owner','coach','resident')"):
+            if not isinstance(body,str):continue
+            digest=hashlib.sha256(' '.join(body.split()).encode('utf-8')).hexdigest()
+            if digest in wanted:
+                by_hash.setdefault(digest,[]).append(dict(messageId=mid,author=sender,contextLookupId='message:'+str(mid)))
+    return _room_screen_evidence(ui,by_hash,fingerprints)
+
+
 def correspondence(turns, projection):
     """Native human turns remain input; past resident speech is not a new model answer.
 
@@ -460,28 +490,26 @@ def correspondence(turns, projection):
                            'meaning':'What was said, not proof it happened.'})
     ui = projection.get('android') or {}
     fingerprints=ui.pop('roomVisibleTextFingerprints',[])
+    early=projection.pop('roomScreenEvidence',None)
     if current_device(ui) and ui.get('package')=='org.biomerte.room':
-        # This is our actual local correspondence application, not an external
-        # service. Only exact observed native text matches receive message IDs.
-        by_hash={}
-        for turn in turns:
-            header,_,body=turn['content'].partition('\n')
-            mid=header.split('#',1)[-1].split(' ',1)[0]
-            if not mid.isdecimal() or int(mid) not in message_ids:continue
-            source=message_ids[int(mid)]
-            text=' '.join(body.split())
-            if text:
-                digest=hashlib.sha256(text.encode('utf-8')).hexdigest()
-                by_hash.setdefault(digest,[]).append(dict(messageId=int(mid),author=source.get('from'),
-                                                          contextLookupId='message:'+mid))
-        matches=[]
-        for row in fingerprints:
-            sources=by_hash.get(row.get('sha256'))
-            if sources:matches.append(dict(bounds=row['bounds'],matchingRoomMessages=sources))
-        projection['roomScreenEvidence']=dict(package=ui['package'],
-            kind='local Room correspondence display',source='authenticated current foreground; matched regions from paired native accessibility when available',
-            matches=matches,coordinates='Measured display bounds, 0–1000, not action targets',
-            meaning='Visible message bubbles are statements by the listed authors, not observations of an external app. Matching wording may correspond to more than one message. Unmatched visual text is unclassified display content, not evidence of an external action.')
+        if (isinstance(early,dict) and early.get('package')==ui.get('package')
+                and all(early.get(k)==ui.get(k) for k in ('capturedAt','frameSequence'))):
+            projection['roomScreenEvidence']=early
+        else:
+            # Exact source matching from the provided native turns remains a
+            # fallback for standalone/offline callers. It cannot invent source.
+            by_hash={}
+            for turn in turns:
+                header,_,body=turn['content'].partition('\n')
+                mid=header.split('#',1)[-1].split(' ',1)[0]
+                if not mid.isdecimal() or int(mid) not in message_ids:continue
+                source=message_ids[int(mid)]
+                text=' '.join(body.split())
+                if text:
+                    digest=hashlib.sha256(text.encode('utf-8')).hexdigest()
+                    by_hash.setdefault(digest,[]).append(dict(messageId=int(mid),author=source.get('from'),
+                                                              contextLookupId='message:'+mid))
+            projection['roomScreenEvidence']=_room_screen_evidence(ui,by_hash,fingerprints)
     if current_device(ui) and ui.get('nodes'):
         # Link exact textual overlaps without inferring the application,
         # source, authorship or clickability of a node from its wording.
