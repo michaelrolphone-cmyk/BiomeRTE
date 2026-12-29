@@ -29,6 +29,7 @@ class StillBudget(unittest.TestCase):
         with patch.dict('os.environ',{'ROOM_CAPTURE_SOLVER_SECONDS':'120'}):
             first=studio.start_still_refinement(world,row,plan,now=100.)
         self.assertEqual(first['stillRefinementDeadline'],160.)
+        self.assertEqual(first['stillRefinementPreferRayAt'],130.)
         db.execute('update renders set attempt=2')
         again=db.execute('select * from renders').fetchone()
         self.assertEqual(studio.start_still_refinement(world,again,json.loads(again['recipe']),now=200.),first)
@@ -51,6 +52,14 @@ class StillBudget(unittest.TestCase):
         self.assertEqual(proof.validate_result(self.plan,allow_retained_still=True),receipt)
         self.plan['physicalReceipt']['frames'][0]['digest']='b'*64
         with self.assertRaises(ValueError):proof.validate_result(self.plan,allow_retained_still=True)
+    def test_reserve_waits_for_verified_retained_packet(self):
+        self.plan['stillRefinementPreferRayAt']=time.time()-1
+        with studio.feed(self.work,self.plan,self.work) as server:
+            self.assertFalse(studio.reserve_due(server))
+            self.assertEqual(self.post(server,'/fallback/0',retained_scene()),204)
+            self.assertTrue(studio.reserve_due(server))
+            self.assertTrue(studio.select_retained_still(server,'ray-reserve'))
+            self.assertEqual(json.loads((self.work/'retained-selection.json').read_bytes())['reason'],'ray-reserve')
     def test_missing_or_wrong_source_never_promoted(self):
         with studio.feed(self.work,self.plan,self.work) as server:
             self.assertEqual(self.post(server,'/fallback/0',retained_scene(clock=999)),409)
