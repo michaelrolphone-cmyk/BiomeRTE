@@ -387,7 +387,7 @@ export function coarsenSewnChart(panel,reference,target,thickness=0,{assembled=n
      if(assembled&&!(drapeFace(f,drapeNormal).dot(drapeFace(g,changedNormal))>0)){valid=false;break;}
      replace.push([i,g]);
    }
-   if(valid&&assembled){
+   if(valid&&assembled&&thickness>0){
      const patch=[...incident[a]].filter(i=>!faces[i]?.includes(b)).map(i=>faces[i]).concat(replace.map(([,f])=>f)),originals=new Set([...preserved.get(a),...preserved.get(b)]);
      // Every source address previously represented by a neighboring
      // vertex must remain represented if its old chart face changes.
