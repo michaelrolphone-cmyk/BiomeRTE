@@ -2053,6 +2053,7 @@ Buffer<KinematicStats> skinStats;
 #endif
  }
  U directionalAfter=UINT32_MAX;
+ double projectedDescentScale=1.0;
  void descend(Scene s,U pass){CPU_PHASE(Descend);GPU_PROFILE(Descent);
 #ifdef BIOME_METAL
    if(!legacy){metalRuntime().descend(s);metalDescents++;return;}
@@ -2107,6 +2108,7 @@ Buffer<KinematicStats> skinStats;
    {for(U i=0;i<s.n;i++)gather(s,i);}
    CPU_PHASE(LineSearch);
    beginLine(s);
+   s.control->step*=projectedDescentScale;
    while(s.control->active){for(U i=0;i<s.n;i++)propose(s,i);for(U i=0;i<s.f;i++)evaluateFace(s,i,false);for(U i=0;i<s.h;i++)evaluateHinge(s,i,false);acceptLine(s);}
 #endif
  }
