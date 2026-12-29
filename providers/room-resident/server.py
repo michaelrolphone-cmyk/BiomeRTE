@@ -142,8 +142,9 @@ class AVCRelay:
 
 class LiveView:
     """One page's camera. All access is serialized by the resident world lock."""
-    def __init__(self,service):
+    def __init__(self,service,viewer_key="legacy"):
         self.service=service
+        self.capture_viewer_key=viewer_key
         self.last_turn=0
         self.last_presentation_turn=0
         self.grip_generation=None
@@ -257,7 +258,10 @@ class LiveView:
         self.last_observed=self.observer_context[0]
         self.observer_presentation=presentation
         self.observer_capture_source=capture_source
-        if capture_source:self.capture_source_history.add(capture_source['id'])
+        if capture_source:
+            self.capture_source_history.add(capture_source['id'])
+            with self.service.world.db:
+                capture_refinement.capture_delivered(self.service.world.db,self.capture_viewer_key,capture_source['id'])
         if presentation is None:self.service.observer_at=time.time()
         self.observer_frame=(*self.observer_context,frame)
         self.frame_cursor=generation+'.'+hashlib.sha256(frame).hexdigest()
@@ -468,7 +472,7 @@ class Resident(LiveView):
         self.cameras()
         if key not in self.viewers:
             if len(self.viewers)>=4:raise ValueError('Too many open views')
-            self.viewers[key]=LiveView(self)
+            self.viewers[key]=LiveView(self,key)
         return self.viewers[key]
 
     def camera_for(self,generation):
@@ -1460,6 +1464,7 @@ class Handler(BaseHTTPRequestHandler):
                 if controls=={'android':True,'stream':True}:return self.android_stream()
                 wait=controls.pop('waitForFrame',False)
                 capture_ack=controls.pop('captureAck',None)
+                capture_pending=controls.pop('capturePending',[])
                 viewer=controls.pop('viewer',None)
                 after=controls.pop('after',None)
                 stream=controls.pop('stream',False)
@@ -1477,8 +1482,13 @@ class Handler(BaseHTTPRequestHandler):
                     if control and viewer not in service.viewers:
                         raise ValueError('Expired stream')
                     camera=service.viewer(viewer)
-                    if isinstance(capture_ack,str) and capture_ack in camera.capture_source_history:
-                        camera.capture_source_history.intersection_update({capture_ack,(camera.observer_capture_source or {}).get('id')})
+                    if isinstance(capture_ack,str):
+                        pending={x for x in capture_pending if isinstance(x,str)} if isinstance(capture_pending,list) else set()
+                        with w.db:capture_refinement.acknowledge_delivery(w.db,camera.capture_viewer_key,capture_ack,pending)
+                        # The durable delivery ledger owns the retention
+                        # ordering even after the camera session expires.
+                        if capture_ack in camera.capture_source_history:
+                            camera.capture_source_history.intersection_update({capture_ack,(camera.observer_capture_source or {}).get('id')}|pending)
                     if control and (not camera.stream_token or not camera.observer_demand()):
                         raise ValueError('Expired stream')
                     frame=camera.observe(controls,wait=wait)

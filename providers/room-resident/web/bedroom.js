@@ -1317,7 +1317,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
         ...(shop?.meshes??[]).map(m=>reading(m,shop.observation.integration))].filter(Boolean);
     }
   };
-  let writing=false;
+  let writing=false,acceptedCaptureBoundary=null;
   function update(...args){
     if(writing)throw Error('Room transaction already in progress');
     return immediate(updateSteps(...args));
@@ -1326,7 +1326,15 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     if(writing)throw Error('Room transaction already in progress');
     writing=true;
     try{
-      return await runScene(due=>updateSteps(state,clock,body,authority,due,transport),present);
+      return await runScene(due=>updateSteps(state,clock,body,authority,due,transport),async event=>{
+        // The generator is suspended after a jointly checkpointable
+        // physical interval. This token expires before the next step.
+        const boundary=event?.acceptedBoundary&&event.checkpoint?Object.freeze({checkpoint:event.checkpoint}):null;
+        if(!boundary)return present?.(event);
+        acceptedCaptureBoundary=boundary;
+        try{return await present?.({...event,acceptedCaptureBoundary:boundary});}
+        finally{acceptedCaptureBoundary=null;}
+      });
     }catch(error){
       textiles.invalidate();quiltPhysics.invalidate();
       throw error;
@@ -1422,7 +1430,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     ceilingLight.shadow.dispose();
     mirrors.forEach(m=>m.dispose());
   }
-  return {root, get writing(){return writing;}, update, updateAsync, prepareCapture, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,textileSensors,withObserverShadows,
+  return {root, get writing(){return writing;}, get acceptedCaptureBoundary(){return acceptedCaptureBoundary;}, update, updateAsync, prepareCapture, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,textileSensors,withObserverShadows,
     object:id=>items.get(id)?.pivot,
      contactShapes:state=>collisionShapes(catalog,state.objects||{}, {},items)};
 }

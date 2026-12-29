@@ -148,15 +148,18 @@ function identity(state){
     'distance','objects','fabricHold','fabricOperation','textileOperation','grip','jointOffsets','nativeBodyPose'];
   return JSON.parse(JSON.stringify(fields(state,keys)));
 }
-function available(room,body){
-  requireState(!room.writing&&!body.writing,'in-flight solve');
+export function completedCaptureBoundary(room,body,boundary){
+  return !body.writing&&(!room.writing||!!boundary&&room.acceptedCaptureBoundary===boundary);
+}
+function available(room,body,boundary){
+  requireState(completedCaptureBoundary(room,body,boundary),'in-flight solve');
 }
 // Capture only: the source camera may omit the instanced fibre shader.
 // It has no physical nodes. The destination regenerates its atlas from the
 // exact solved ribbons. Ordinary host migrations still compare every node.
 const fibreInstance=o=>o.geometry?.isInstancedBufferGeometry&&o.geometry.attributes.guide24;
-function read({room,body,state,wall=performance.now()/1000,captureOnly=false}){
-  available(room,body);
+function read({room,body,state,wall=performance.now()/1000,captureOnly=false,acceptedCaptureBoundary=null}){
+  available(room,body,captureOnly?acceptedCaptureBoundary:null);
   const quilt=room.quiltPhysics.checkpoint(mesh);
   const textiles=room.textiles.checkpoint(mesh);
   requireState(quilt.sheet?quilt.seq>=(state.quiltSurface?.seq??0):!state.silk,'quilt boundary');

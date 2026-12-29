@@ -28,6 +28,30 @@ def init(db):
 def init_retained(db):
     db.execute("CREATE TABLE IF NOT EXISTS owner_capture_sources(id TEXT PRIMARY KEY, receipt TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS owner_capture_source_refs(request TEXT PRIMARY KEY, source TEXT NOT NULL)")
+    existed=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='owner_capture_source_deliveries'").fetchone()
+    db.execute("""CREATE TABLE IF NOT EXISTS owner_capture_source_deliveries(
+        ordinal INTEGER PRIMARY KEY AUTOINCREMENT, viewer TEXT NOT NULL, source TEXT NOT NULL,
+        UNIQUE(viewer,source))""")
+    if not existed:
+        # Existing archived frames were published before durable delivery
+        # bookkeeping. Preserve them rather than guessing nobody clicked.
+        db.execute("INSERT INTO owner_capture_source_deliveries(viewer,source) SELECT 'legacy',id FROM owner_capture_sources")
+
+
+def capture_delivered(db,viewer,source):
+    if retained(db,source):
+        db.execute("INSERT OR IGNORE INTO owner_capture_source_deliveries(viewer,source) VALUES(?,?)",(viewer,source))
+
+
+def acknowledge_delivery(db,viewer,source,pending):
+    # ACK only retires deliveries strictly earlier than the acknowledged
+    # frame. A later frame may already be in transit. Pending browser
+    # shutter POSTs keep their earlier exact source even across restart.
+    row=db.execute("SELECT ordinal FROM owner_capture_source_deliveries WHERE viewer=? AND source=?",(viewer,source)).fetchone()
+    if not row:return
+    for item in db.execute("SELECT ordinal,source FROM owner_capture_source_deliveries WHERE viewer=? AND ordinal<?",(viewer,row[0])).fetchall():
+        if item[1] not in pending:db.execute("DELETE FROM owner_capture_source_deliveries WHERE ordinal=?",(item[0],))
+
 
 
 def retained(db, key):
@@ -42,7 +66,8 @@ def prune_retained(world,data,keep):
     # fixed source-count limit may delete a requested exposure.
     with world.lock,world.db:
         rows=world.db.execute("""SELECT id,receipt FROM owner_capture_sources
-            WHERE id NOT IN (SELECT source FROM owner_capture_source_refs)""").fetchall()
+            WHERE id NOT IN (SELECT source FROM owner_capture_source_refs)
+            AND id NOT IN (SELECT source FROM owner_capture_source_deliveries)""").fetchall()
         for row in rows:
             if row[0] in keep:continue
             receipt=json.loads(row[1])
