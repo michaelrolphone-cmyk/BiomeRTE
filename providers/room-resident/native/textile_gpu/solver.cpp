@@ -1874,17 +1874,10 @@ Buffer<KinematicStats> skinStats;
 #elif defined(BIOME_METAL)
    metalRuntime().self(c,w);
 #else
-   if(capacity){
-     bool potential=false;
-     for(U i=0;i<w.queries;i++)w.counts[i]=queryPairs(c,i,nullptr,&potential);
-     if(!potential)return;
-     prefix(w);
-     if(w.plan->overflow)orderedSelf(c);else{
-       for(U i=0;i<w.queries;i++)queryPairs(c,i,w.pairs+w.offsets[i]);dependencyLayers(c,w);
-       for(U level=1;level<=w.plan->levels;level++)for(U i=w.levelOffsets[level];i<w.levelOffsets[level+1];i++)applyOneContact(c,w,w.levelOrder[i]);
-       reduceOrdered(c,w);
-     }
-   }else orderedSelf(c);
+   // Portable execution is serial: use the exact original ordered
+   // traversal on frozen broad-phase boxes. GPU candidate layering adds
+   // a second full BVH scan and scheduling with no CPU parallelism.
+   orderedSelf(c);
 #endif
  }
  Reply directContact(Header h){HostScope cost(HostPhase::Solve);
