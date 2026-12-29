@@ -481,3 +481,28 @@ export function presentationChannel(nonce,receive,close,resident=false){
   finish.painted=()=>{if(!closed)channel.postMessage({painted:true})};
   return finish;
 }
+
+// A head-mounted optical basis belongs to the accepted scene, independent
+// of owner orbit, display aspect, interpolation and Android observation time.
+export function residentEyeExposure(pose,state,current,portrait,outfit){
+  const rec=pose?.captureSource,camera=rec?.cameraBases?.eyes;
+  if(!rec||!camera||!state||!current||current.eyeSourceId===rec.id||
+     state.roomRevision!==current.revision||current.outfit!==outfit||
+     state.portraitDigest!==portrait||current.portraitDigest!==portrait||
+     state.clock!==pose.bodyClock||rec.clock!==pose.bodyClock||
+     camera.matrix?.length!==16||!camera.matrix.every(Number.isFinite)||
+     !(camera.near>0&&camera.near<camera.far&&camera.fov>0&&camera.fov<180))return null;
+  return {id:rec.id,clock:rec.clock,camera,revision:state.roomRevision,outfit,pending:!!pose.materialPending};
+}
+
+export function installEyeBasis(camera,basis){
+  // A detached camera avoids applying the live head parent a second time.
+  // Keep the complete world transform, including any authored scale.
+  camera.matrixAutoUpdate=false;
+  camera.matrix.fromArray(basis.matrix);
+  camera.matrixWorldNeedsUpdate=true;
+  camera.updateMatrixWorld(true);
+  camera.fov=basis.fov;camera.near=basis.near;camera.far=basis.far;
+  camera.aspect=360/640;camera.updateProjectionMatrix();
+  return camera;
+}

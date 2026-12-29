@@ -94,7 +94,7 @@ def _bound_document(data,binding):
     return json.dumps(doc,allow_nan=False,separators=(',',':')).encode()
 
 
-def save_retained(world,data,compressed):
+def save_retained(world,data,compressed,*,current=None):
     # Trusted renderer only. One immutable physical source may serve any
     # number of independent owner shutters. Neither current state nor a
     # later owner request is used to recreate its geometry.
@@ -108,12 +108,23 @@ def save_retained(world,data,compressed):
     rec=dict(id=key,digest=digest,bytes=len(raw),clock=state['clock'],capturedAt=doc['capturedAt'],
              portraitDigest=state.get('portraitDigest'),roomRevision=state['roomRevision'],cameraBases=bases,
              quiltSeq=(state.get('quiltSurface') or {}).get('seq'),shopSeq=(state.get('textiles') or {}).get('seq'))
+    if 'physicalEpoch' in state:rec['physicalEpoch']=state['physicalEpoch']
+    if 'eyeBoundary' in doc:
+        boundary=doc['eyeBoundary']
+        if (not isinstance(boundary,dict) or type(boundary.get('recovered')) is not bool
+                or type(boundary.get('materialPending')) is not bool
+                or not _number(boundary.get('poseAt')) or not 0<boundary['poseAt']<=doc['capturedAt']):
+            raise ValueError('Invalid eye boundary')
+        rec.update({k:boundary[k] for k in ('poseAt','materialPending','recovered')})
     encoded=json.dumps(rec,allow_nan=False,separators=(',',':'))
     path=_path(data,digest);path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     fd,tmp=tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd,'wb') as f:f.write(compressed);f.flush();os.fsync(f.fileno())
         with world.lock,world.db:
+            if current is not None and not current():raise ValueError('Superseded capture source session')
+            if 'eyeBoundary' in doc and state.get('physicalEpoch')!=world.s.get('physicalEpoch'):
+                raise ValueError('Expired physical epoch')
             init_retained(world.db)
             old=retained(world.db,key)
             if old and old!=rec:raise ValueError('Cannot replace an accepted source')

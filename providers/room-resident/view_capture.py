@@ -16,10 +16,42 @@ def valid_id(value):
     return value
 
 def status(db,key):
-    row=db.execute("SELECT status,error FROM owner_view_captures WHERE id=?",(valid_id(key),)).fetchone()
+    row=db.execute("SELECT status,error,created,request FROM owner_view_captures WHERE id=?",(valid_id(key),)).fetchone()
     if not row:return None
     item=roll.items(db,key) if row[0]=='ready' else None
-    return dict(id=key,status=row[0],error=row[1],**({'renderQueued':bool(item and not item.get('rawOnly') and item['status'] in ('queued','rendering','ready'))} if row[0]=='ready' else {}))
+    request=json.loads(row[3])
+    receipt=dict(id=key,status=row[0],error=row[1],admittedAt=row[2])
+    if request.get('sourceId'):
+        receipt.update({k:request[k] for k in ('sourceId','sourceClock','lens','width','height','view','requestedAt') if k in request})
+        source=capture_refinement.retained(db,request['sourceId'])
+        if source and source['clock']==request['sourceClock']:
+            receipt.update(sourceDigest=source['digest'],sourceCapturedAt=source['capturedAt'])
+    if row[0]=='ready':
+        receipt['renderQueued']=bool(item and not item.get('rawOnly') and item['status'] in ('queued','rendering','ready'))
+    return receipt
+
+
+def _check_matrix(view,width,height):
+    matrix=view.get('matrix')
+    values=[*matrix,view.get('fov'),view.get('near'),view.get('far'),view.get('aspect')] if isinstance(matrix,list) else []
+    if (len(values)!=20 or not all(map(capture_refinement._number,values)) or
+            not (0<view['fov']<180 and 0<view['near']<view['far']) or
+            not math.isclose(view['aspect'],width/height,rel_tol=1e-12)):
+        raise ValueError('Invalid camera matrix')
+
+
+def displayed_camera(display,lens):
+    """Validate the renderer camera paired with this exact JPEG, before echoing it."""
+    if not isinstance(display,dict) or display.get('lens')!=lens:
+        raise ValueError('Displayed lens differs from observer')
+    w,h,view=display.get('width'),display.get('height'),display.get('view')
+    if (any(type(x)!=int or x<1 for x in (w,h)) or not isinstance(view,dict)
+            or set(view)!={'matrix','near','far','fov','focus','aspect'}
+            or not capture_refinement._number(view.get('focus')) or view['focus']<=0):
+        raise ValueError('Invalid displayed camera')
+    _check_matrix(view,w,h)
+    return dict(width=w,height=h,lens=lens,view=view)
+
 
 def request(db,spec,*,retained_required=False):
     key=valid_id(spec.get("id"));lens=spec.get("lens")
@@ -30,19 +62,21 @@ def request(db,spec,*,retained_required=False):
     if not isinstance(view,dict):raise ValueError("Camera framing is missing")
     matrix=view.get("matrix")
     if matrix is not None:
-        values=[*matrix,view.get("fov"),view.get("near"),view.get("far"),view.get("aspect")] if isinstance(matrix,list) else []
-        if len(values)!=20 or any(type(x) not in (int,float) or not math.isfinite(x) for x in values) or not (0<view["fov"]<180 and 0<view["near"]<view["far"] and view["aspect"]>0):raise ValueError("Invalid camera matrix")
+        _check_matrix(view,width,height)
     else:
         for k in ("yaw","pitch","zoom","aspect","panX","panY"):
             v=view.get(k,0)
             if type(v) not in (int,float) or not math.isfinite(v):raise ValueError("Invalid camera framing")
         if view.get("zoom",0)<=0 or view.get("aspect",0)<=0:raise ValueError("Invalid camera framing")
     obj=dict(id=key,lens=lens,width=width,height=height,view=view)
+    if 'requestedAt' in spec:
+        if not capture_refinement._number(spec['requestedAt']):raise ValueError('Invalid shutter time')
+        obj['requestedAt']=spec['requestedAt']
     source=None
     if retained_required or 'sourceId' in spec:
         obj['sourceId']=spec.get('sourceId');obj['sourceClock']=spec.get('sourceClock')
         source=capture_refinement.retained(db,obj['sourceId'])
-        if source and (source['clock']!=obj['sourceClock'] or not isinstance(matrix,list)
+        if source and (not capture_refinement._number(obj['sourceClock']) or source['clock']!=obj['sourceClock'] or not isinstance(matrix,list)
                        or type(view.get('focus')) not in (int,float) or not math.isfinite(view['focus']) or view['focus']<=0):
             source=None
     encoded=json.dumps(obj,separators=(",",":"),allow_nan=False)

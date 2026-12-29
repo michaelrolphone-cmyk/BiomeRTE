@@ -17,8 +17,12 @@ function fixture(mode){
   acceptedCameraBases:()=>({eyePosition:[0,1,0]}),phone:{near:.03,getWorldPosition:()=>({distanceTo:()=>1})},
   T:{Vector3:class{},Scene:class{}},buildBedroom:()=>privateRoom,crypto:{randomUUID:()=>('f'.repeat(32))},
   freezeScene:opts=>{snapshots.push(opts);return Promise.resolve({state:opts.state,requestId:opts.requestId})},
-  acceptedPoseAt:100,Blob,Response,CompressionStream,AbortSignal,
-  api:async(path,opts)=>{calls.push(path);return {json:async()=>({id:'f'.repeat(32),clock:12,roomRevision:'r'})}},
+  acceptedPoseAt:100,localSession:'test-session',Blob,Response,CompressionStream,AbortSignal,
+  api:async(path,opts)=>{
+    assert.equal(opts.headers['X-Presentation-Session'],'test-session');
+    const document=await new Response(opts.body.stream().pipeThrough(new DecompressionStream('gzip'))).json();
+    assert.deepEqual(document.eyeBoundary,{poseAt:100,recovered:mode==='recovered',materialPending:mode!=='ordinary'});
+    calls.push(path);return {json:async()=>({id:'f'.repeat(32),clock:12,roomRevision:'r'})}},
   console:{warn:(...args)=>warnings.push(args)},retainedCapture:null});
  vm.runInContext(code,ctx);
  return {state,boundary,snapshots,calls,warnings,run:()=>ctx.retainAcceptedCapture(state,mode==='recovered',mode==='intermediate'?boundary:null)};

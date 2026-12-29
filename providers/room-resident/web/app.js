@@ -5,7 +5,7 @@ import {LocalPhysicalDriver} from './textile_local_trial.js';
 import {sceneVersion} from './textile_async.js';
 import {PhysicalRecovery} from './physical_recovery.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
-import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,presentationSchedule,publishAcceptedFrames,captureDemand} from './observer_scene.js';
+import {residentEyeExposure,installEyeBasis,observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,presentationSchedule,publishAcceptedFrames,captureDemand} from './observer_scene.js';
 import {mountSenseNovaRoom} from "./sensenova-ui.js";
 import {watchThread} from "./room_thread.js";
 import * as T from 'three';
@@ -99,7 +99,10 @@ async function monitorCapture(spec,recover=false){
           receipt=await (await api('/api/view-capture',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(spec)})).json();
         }
       }catch(e){
-        if(/^HTTP (400|401|403|409)$/.test(e.message))throw e;
+        if(/^HTTP (400|409)$/.test(e.message))throw e;
+        if(/^HTTP (401|403)$/.test(e.message)){
+          captureFeedback('Capture saved for retry after sign-in.');await wait(3000);continue;
+        }
         // Unknown transport outcome: reconcile original id. 404 permits
         // retry of the exact same immutable request, never a new shutter.
         if(/^HTTP 404$/.test(e.message)){recover=false;submitted=false;}
@@ -118,20 +121,28 @@ async function monitorCapture(spec,recover=false){
 }
 function restoreCaptureQueue(){
   let saved=[];try{saved=JSON.parse(localStorage.getItem(captureQueueKey)||'[]')}catch{}
-  for(const spec of saved)if(spec?.id)void monitorCapture(spec,true);
+  if(Array.isArray(saved))for(const spec of saved)if(spec?.id)void monitorCapture(spec,true);
 }
 function requestViewCapture(which,view,sourceReceipt=null){
+  const id=crypto.randomUUID?.().replaceAll('-','')??
+    Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');
+  const requestedAt=Date.now()/1000,display=sourceReceipt?.display;
+  // The next drag can already be in flight. Bind the camera actually
+  // rendered with these pixels, including its exact projection aspect.
+  if(display?.lens===which){
+    void monitorCapture({id,requestedAt,...display,sourceId:sourceReceipt.id,sourceClock:sourceReceipt.clock});
+    return;
+  }
   const aspect=which==='phone'?9/16:view.aspect;
   const width=Math.max(16,16*Math.round(1024*Math.min(aspect,1)/16)),height=Math.max(16,16*Math.round(1024/Math.max(aspect,1)/16));
-  const id=crypto.randomUUID().replaceAll('-','');
   // Freeze the requested angle against the actual accepted source shown
   // in this viewer, even when the live solver has since moved on.
-  let resolved=view,source=sourceReceipt;
+  let resolved=view,source=display?null:sourceReceipt;
   try{if(source)resolved={...view,...captureCameraFromSource(source,which,view,width,height)}}
   catch{source=null;}
-  void monitorCapture({id,lens:which,width,height,view:resolved,sourceId:source?.id??null,sourceClock:source?.clock??null});
+  void monitorCapture({id,requestedAt,lens:which,width,height,view:resolved,sourceId:source?.id??null,sourceClock:source?.clock??null});
 }
-if(!source)queueMicrotask(restoreCaptureQueue);
+
 
 const url=async path=>URL.createObjectURL(await (await api(path)).blob());
 const human=v=>String(v).replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
@@ -174,6 +185,7 @@ async function start(){
   $('#login').hidden=true;
   sessionStorage.setItem(role,key);$('#unlock').reset();
   if(!source){
+    restoreCaptureQueue();
     $('#home').hidden=false;
     controls();
     watchThread(thread,wait,()=>observing);
@@ -1572,7 +1584,7 @@ async function observeRoom(){
   function waiting(){
     if(frame&&shownCaptureSource&&!texture&&movable()&&safe()){
       hideMotion();fit.frameGap();clearTimeout(staleTimer);clearTimeout(deadline);
-      markRetained({poseAt:shownCaptureSource.capturedAt,bodyClock:shownCaptureSource.clock,materialPending:true});
+      markRetained({poseAt:shownCaptureSource.capturedAt,bodyClock:shownCaptureSource.clock,materialPending:pendingPhysics()});
       sceneStatus('Last accepted view · reconnecting to the Mac');
       deadline=setTimeout(expire,1000);return;
     }
@@ -1585,7 +1597,7 @@ async function observeRoom(){
     if(frame&&shownCaptureSource&&!texture&&movable()&&safe()){
       hideMotion();fit.frameGap();clearTimeout(staleTimer);
       if(retainedPose)markRetained(retainedPose);
-      else sceneStatus('Last accepted frame · Physics in progress');
+      else sceneStatus(pendingPhysics()?'Last accepted frame · Physics in progress':'Last accepted frame · View only');
       deadline=setTimeout(expire,1000);
       return;
     }
@@ -1622,6 +1634,7 @@ async function observeRoom(){
   }
   waiting();
   for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{
+    if(lens!==b.dataset.view)clearFrame();
     lens=b.dataset.view;
     yaw=pitch=panX=panY=0;zoom=1;fingers.clear();
     for(const t of document.querySelectorAll('[data-view]'))t.classList.toggle('selected',b===t);
@@ -1708,7 +1721,7 @@ async function observeRoom(){
     }
     if(old)URL.revokeObjectURL(old);
   }
-  const controls=()=>({viewer,lens,yaw,pitch,zoom,aspect:displayAspect(),...(panX||panY?{panX,panY}:{}),...(shownCaptureSource?{captureAck:shownCaptureSource.id,capturePending:[...captureQueue.values()].map(v=>v.spec.sourceId).filter(Boolean)}:{})});
+  const controls=()=>({viewer,lens,yaw,pitch,zoom,aspect:displayAspect(),...(panX||panY?{panX,panY}:{}),...(shownCaptureSource?{captureAck:shownCaptureSource.id,capturePending:[...new Set([...captureQueue.values()].map(v=>v.spec.sourceId).filter(Boolean))]}:{})});
   // The owner shutter is always available. Use the source-bearing
   // observer stream for this view; decoded AVC/WebRTC frames currently
   // do not identify their exact accepted scene and cannot safely replace it.
@@ -2388,10 +2401,11 @@ async function mount(){
       const snapshot=freezeScene({body,room:privateRoom??room,state:captureState,camera:phone,requestId:id,frame:0,
         lens:'phone',focus,capturedAt:boundary?Date.now()/1000:acceptedPoseAt||Date.now()/1000,acceptedCaptureBoundary:boundary});
       const doc=await snapshot;doc.cameraBases=cameraBases;
+      doc.eyeBoundary={poseAt:acceptedPoseAt||doc.capturedAt,recovered,materialPending:!!(recovered||boundary)};
       privateRoom?.dispose();privateRoom=null;
       const stream=new Blob([JSON.stringify(doc)]).stream().pipeThrough(new CompressionStream('gzip'));
       const bodyBytes=await new Response(stream).blob();
-      const receipt=await api('/api/capture-source',{method:'PUT',body:bodyBytes,signal:AbortSignal.timeout(180000)}).then(r=>r.json());
+      const receipt=await api('/api/capture-source',{method:'PUT',headers:localSession?{'X-Presentation-Session':localSession}:{},body:bodyBytes,signal:AbortSignal.timeout(180000)}).then(r=>r.json());
       if(receipt.id!==id||receipt.clock!==captureState.clock||receipt.roomRevision!==captureState.roomRevision)throw Error('Accepted source receipt changed');
       retainedCapture={key,receipt};return receipt;
     }catch(error){console.warn('Accepted capture source unavailable',error.message);return null;}
@@ -2524,7 +2538,7 @@ async function mount(){
       // shutter contracts. Keep the observer path independent of sensors.
       if(!hosted&&!s.shutter&&!s.viewCapture){
         if(now-lastPhone>=850)uploads.push(camera('phone',now,true,materialSource==='durable-room-checkpoint'?materialView:null));
-        if(now-lastEye>=1800)uploads.push(camera('eyes',now,true,materialSource==='durable-room-checkpoint'?materialView:null));
+        if(now-lastEye>=1800&&(!localSession||!s.portraitDigest))uploads.push(camera('eyes',now,true,materialSource==='durable-room-checkpoint'?materialView:null));
       }
       // Normal physics yields don't wait for slow image encoding. The cold
       // publication caller alone waits for its first actual uploads.
@@ -2632,6 +2646,7 @@ async function mount(){
     try{
       const before=performance.now();
       const reading=s.paused?null:body.clothingFit?.(),hair=body.hairFit?.(),tool=body.toolSense?.(s),articulation=body.articulationSense?.(s,room.contactShapes?.(s),room.textileSensors);
+      if(articulation&&!hosted)articulation.capturedAt=Date.now()/1000;
       metrics.senseMs=performance.now()-before;metrics.senses++;
       if(!reading&&!hair&&!tool&&!articulation)return;
       if(reading?.motorReport){
@@ -2654,8 +2669,8 @@ async function mount(){
       if(e.name!=='TimeoutError')console.warn(e);
     }finally{sensing=false}
   }
-  function draw(which,demand){
-    const c=which==='room'?cam:which==='follow'?close:which==='eyes'?eye:phone;
+  function draw(which,demand,acceptedEye=null){
+    const c=acceptedEye??(which==='room'?cam:which==='follow'?close:which==='eyes'?eye:phone);
     const aspect=canvas.width/canvas.height;
     const w=which==='phone'?Math.min(canvas.width,canvas.height*9/16):canvas.width;
     const h=which==='phone'?Math.min(canvas.height,canvas.width*16/9):canvas.height;
@@ -2732,7 +2747,39 @@ async function mount(){
         physical:!renderError,portraitDigest:exposure.portraitDigest}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout?.(60000)});
     }catch(e){await api('/api/view-capture',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,error:String(e.message||e)})}).catch(()=>{})}
   }
+  const opticalCamera=new T.PerspectiveCamera();
+  async function exposeEyes(marker,feedback=false){
+    const state=s;
+    if(drawn!==state)return false;
+    if(body.screen.material.map&&(!screenView||!canShow()||state.handset?.view!==screenView))clearScreen();
+    const display=body.screen.material.map?screenView:'';
+    const camera=installEyeBasis(opticalCamera,marker.camera);
+    if(canvas.width!==360||canvas.height!==640)renderer.setSize(360,640,false);
+    // Never reuse an owner's shadow or cutaway mirror pass. This call has
+    // no observer demand and cannot invoke observerCutaway or submit a hit.
+    if(localDisplay)room.reflectionContext(JSON.stringify(['resident-eyes',marker.id,display]),metrics.draws);
+    renderer.shadowMap.needsUpdate=true;
+    draw('eyes',undefined,camera);
+    const exposure={...marker,renderedAt:Date.now()/1000,screenView:display};
+    if(feedback)vision.observe(canvas,state);
+    const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
+    if(!frame||state!==s||display&&(screenView!==display||!canShow()))return false;
+    const response=await api('/api/eye',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(3000),
+      headers:{'X-Presentation-Session':localSession,'X-Eye-Source':JSON.stringify(exposure)}});
+    const receipt=await response.json();
+    if(receipt.sourceId!==marker.id)return false;
+    if(receipt.accepted)metrics.eyes++;
+    return true;
+  }
   async function capture(which,materialPending=false,materialSnapshot=null){
+    if(which==='eyes'&&localSession&&!hosted&&s.portraitDigest){
+      const rec=captureSourceFor(s,materialSnapshot);
+      if(!rec)return;
+      const ok=await exposeEyes({id:rec.id,clock:rec.clock,camera:rec.cameraBases.eyes,
+        pending:materialPending,revision:s.roomRevision,outfit:renderedOutfit(s)},!materialPending);
+      if(!ok)throw Error('Superseded eye exposure');
+      return;
+    }
     // Each toBlob snapshots at invocation, before the next camera paints.
     if(canvas.width!==360||canvas.height!==640)renderer.setSize(360,640,false);
     draw(which);
@@ -2794,6 +2841,17 @@ async function mount(){
     let view;try{view=draw(demand.lens,demand)}catch(e){if(localDisplay)presentationReport('draw-error',{...trace,error:presentationError(e)});throw e}
     if(localDisplay)presentationReport('draw-complete',trace);
     const capturedAt=Date.now()/1000,drawMs=performance.now()-drawStart;
+    // Freeze before toBlob yields. A later scene, lens, or orbit cannot
+    // supply a replacement matrix or source ID for this draw.
+    const accepted=diagnosticPose?.captureSource??retained?.captureSource??captureSourceFor(renderedState);
+    let marker;
+    if(accepted){
+      const lens=demand.lens,c=lens==='room'?cam:lens==='follow'?close:lens==='eyes'?eye:phone;
+      const width=lens==='phone'?720:w,height=lens==='phone'?1280:h;
+      const focus=c===phone?c.focus:Math.max(c.near,c.getWorldPosition(new T.Vector3()).distanceTo(body.eyes.getWorldPosition(new T.Vector3())));
+      marker=JSON.stringify({id:accepted.id,clock:accepted.clock,display:{lens,width,height,
+        view:{matrix:c.matrixWorld.toArray(),near:c.near,far:c.far,fov:c.fov,focus,aspect:c.aspect}}});
+    }
     const durableView=!!s.execution?.durableView;
     const renderFrame=s.execution?.frame,hostFrame=!!s.execution,solvedAt=s.execution?.solvedAt;
     const {acceptedSteps,attemptedSteps}=(presentation?s.execution?.materialClock:room.quiltPhysics.materialClock)||{};
@@ -2822,7 +2880,7 @@ async function mount(){
             'X-Observer-Outfit':garment,
             ...(localSession?{'X-Presentation-Session':localSession}:{}),
             ...(retained?{'X-Accepted-Presentation':JSON.stringify({...retained,captureSource:undefined,session:localSession})}:{}),
-            ...((diagnosticPose?.captureSource??retained?.captureSource??captureSourceFor(s))?{'X-Capture-Source':JSON.stringify((({id,clock})=>({id,clock}))(diagnosticPose?.captureSource??retained?.captureSource??captureSourceFor(s)))}:{}),
+            ...(marker?{'X-Capture-Source':marker}:{}),
             ...(hostFrame?{'X-Rendered-Meta':JSON.stringify({capturedAt,drawMs,encodedMs:metrics.encodedMs,
               inputSequence:demand.inputSequence,renderFrame,durableView,acceptedSteps,attemptedSteps,solvedAt,display:!!residentDisplay})}:{}),
             'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect,...(demand.panX||demand.panY?[demand.panX||0,demand.panY||0]:[])])}});
@@ -2879,8 +2937,9 @@ async function mount(){
     },error=>{presentationReport(error?"channel-error":"channel-stop",error?{error:presentationError(error)}:{});finished=true;rtc.close()},residentDisplay||localDisplay);
     if(localDisplay){
       coldRestore=restoreColdSource();
-      // This context never advances body, room, captures, or tactile state.
-      // Reproject an immutable accepted pose for present owner demand only.
+      // Only an immutable accepted pose can supply a first-person exposure.
+      // The display never advances physical state or submits a sensor action.
+      let eyeBusy=false,eyeRetryAt=0;
       presentationReport("channel-ready");
       const plan=presentationSchedule();
       async function followAccepted(){
@@ -2894,6 +2953,20 @@ async function mount(){
           const reason=!current.demand?'no-owner-demand':!lastPose?'no-accepted-pose':!acceptedPose?'no-pose-receipt':!s?'no-state':current.revision!==s.roomRevision?'revision-mismatch':current.portraitDigest!==portrait?'portrait-mismatch':current.outfit!==renderedOutfit(s)?'outfit-mismatch':demand?'eligible':'demand-rejected';
           presentationReport('demand',{generation:current.demand?.id,publication:lastPublication,...acceptedPose,eligible:!!(lastPose&&acceptedPose&&demand),reason});
           if(current.screenView!==screenView)clearScreen();
+          if(lastPose&&acceptedPose&&!eyeBusy&&performance.now()>=eyeRetryAt){
+            const marker=residentEyeExposure(acceptedPose,s,current,portrait,renderedOutfit(s));
+            if(marker){
+              if(!coldReady)player.present(performance.now());
+              eyeBusy=true;
+              // Snapshot toBlob before any owner paint. Upload concurrently.
+              void exposeEyes(marker).then(ok=>{
+                if(ok)presentationReport('eye-accepted',{bodyClock:marker.clock,materialPending:marker.pending});
+              }).catch(error=>{
+                eyeRetryAt=performance.now()+500;
+                presentationReport('eye-error',{error:presentationError(error)});
+              }).finally(()=>{eyeBusy=false});
+            }
+          }
           if(lastPose&&acceptedPose&&demand){
             delay=33;
             const now=performance.now(),drawPlan=plan(demand,s.observer,acceptedPose,lastPublication,now,Date.now()/1000);
@@ -3092,6 +3165,10 @@ async function mount(){
       else drawn=s;
       if(source&&!presentation&&!hosted)physicalRecovery.accepted(s);
       if(s.physicalRecoveryReconstructed){await wait(1);continue;}
+      // Sample actual touch once on the authoritative completed geometry.
+      // Large archive compression, owner demand and camera ACKs cannot
+      // make an otherwise timely measurement miss its admission window.
+      if(source&&!presentation&&!hosted)void sense(start);
       if(source&&!presentation)await retainAcceptedCapture(s);
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
       const changed=lastRevision!==s.roomRevision;
@@ -3154,7 +3231,7 @@ async function mount(){
         // drained. Let the independent viewer actually receive that pose
         // before its owner's next long solve can starve the channel.
         metrics.presentationAck=await output.waitForPose();
-      }else{void sense(start);void senseQuilt();void senseTextiles();}
+      }else{void senseQuilt();void senseTextiles();}
       // Owner stills are prepared independently from retained accepted sources.
     }catch(e){
       replay.release();clearScreen();

@@ -84,8 +84,12 @@ def eye(service, now):
     """Retain the original camera semantics outside a hosted session."""
     binding = getattr(service, 'observation_binding', None)
     if binding is None:
-        return (getattr(service, 'eye', None), getattr(service, 'eye_revision', None),
-                getattr(service, 'eye_at', None), getattr(service, 'eye_material', None))
+        import resident_eye
+        meta = resident_eye.describe(service, now)
+        if meta and meta.get('sourceCurrent') is False:
+            return None, None, None, meta
+        stamp = meta.get('acceptedAt') if meta and meta.get('sourceId') else getattr(service, 'eye_at', None)
+        return getattr(service, 'eye', None), getattr(service, 'eye_revision', None), stamp, meta
     image = binding.capture(now, service.world.s.get('roomRevision'))
     if image is None:
         return None, None, None, None
@@ -138,6 +142,19 @@ def unavailable_eye(service, now, revision, eye_frame, eye_revision, captured):
     if getattr(service, 'observation_binding', None) is not None and eye_frame is None:
         result['reason'] = 'No fresh identity-matched accepted eye from the execution host.'
         return result
+    if getattr(service, 'observation_binding', None) is None:
+        import resident_eye
+        material = resident_eye.describe(service, now)
+        if material and material.get('sourceId'):
+            result['lastMeasured'] = {k:material[k] for k in (
+                'sourceId','bodyClock','acceptedAt','capturedAt','ageSeconds',
+                'materialPending','retained','freshness','latestSource','physicalWork')}
+            if not material['sourceCurrent']:
+                result['reason'] = 'Eye belongs to a superseded scene or display.'
+                return result
+            if not captured:
+                result['reason'] = 'Restored pose has no verified measurement time.'
+                return result
     if not eye_frame:
         result['reason'] = 'No eye image received.'
         return result
@@ -149,7 +166,7 @@ def unavailable_eye(service, now, revision, eye_frame, eye_revision, captured):
         return result
     result.update(reason='The last matching eye image is too old for current inference.',
                   lastImageAgeSeconds=round(now-captured, 3),
-                  timeBasis='local eye receipt clock' if getattr(service, 'observation_binding', None) is None else 'capture clock')
+                  timeBasis='accepted pose clock' if 'lastMeasured' in result else 'local eye receipt clock' if getattr(service, 'observation_binding', None) is None else 'capture clock')
     return result
 
 

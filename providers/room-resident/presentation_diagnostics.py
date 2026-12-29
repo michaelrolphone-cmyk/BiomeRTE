@@ -1,6 +1,6 @@
 """Session-bound presentation telemetry; never a physical freshness receipt."""
 import math,re,threading,time
-STAGES=frozenset(("boot","state-ready","state-error","mount-start","mount-error","portrait-loading","portrait-ready","portrait-error","channel-open","channel-ready","channel-error","channel-stop","pose-queued","pose-received","pose-applied","cold-source-unavailable","pose-ack","wait-result","demand","demand-error","draw-start","draw-complete","draw-error","encode-start","encode-complete","encode-discarded","upload-accepted","upload-error"))
+STAGES=frozenset(("eye-accepted","eye-error","boot","state-ready","state-error","mount-start","mount-error","portrait-loading","portrait-ready","portrait-error","channel-open","channel-ready","channel-error","channel-stop","pose-queued","pose-received","pose-applied","cold-source-unavailable","pose-ack","wait-result","demand","demand-error","draw-start","draw-complete","draw-error","encode-start","encode-complete","encode-discarded","upload-accepted","upload-error"))
 DETAILS=frozenset(("publication","poseAt","bodyClock","materialPending","generation","eligible","reason","frameBytes","httpStatus","error","child"))
 def scrub(value):
     return re.sub(r"(?i)(?:bearer\s+\S+|https?://\S+|[a-f0-9]{32,})","[redacted]",value[:500])[:180]
