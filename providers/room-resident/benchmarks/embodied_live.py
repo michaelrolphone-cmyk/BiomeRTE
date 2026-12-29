@@ -7,6 +7,10 @@ is placed in the gallery. --live-captures uses the live service, creates real
 photos and queues local rendering. It refuses an enabled automatic transform
 pipeline. Existing gallery settings and jobs are never changed.
 
+Use --checkpoints-only for a read-only archive and durable-clock baseline
+without owner credentials, a browser or network access. This mode cannot
+measure screen, tactile or in-memory update rates.
+
 Run on the Room host using its Python environment and CHROME if needed.
 Reports omit credentials, device images, messages, geometry and body poses.
 """
@@ -59,6 +63,35 @@ def checkpoint(db):
         FROM state WHERE id=1""").fetchone()
     return dict(zip(('wardrobe','wardrobeClock','motionClock','elapsed','quiltSteps',
                      'quiltAt','activity','epoch'), row))
+
+
+def durable_window(data, seconds, interval):
+    """An idle or blocked writer can yield many identical SQLite reads."""
+    rows=[]
+    with contextlib.closing(readonly(data)) as db:
+        row=db.execute("SELECT receipt FROM owner_capture_sources ORDER BY rowid DESC LIMIT 1").fetchone()
+        source=json.loads(row[0]) if row else {}
+        # Whitelist only provenance. Never export a pose or image.
+        baseline={k:source.get(k) for k in ('id','digest','capturedAt','clock','quiltSeq','poseAt','materialPending')}
+        start=clock()
+        while True:
+            at=time.time()
+            elapsed=clock()-start
+            rows.append(dict(at=at,physical=checkpoint(db)))
+            if elapsed>=seconds:
+                break
+            time.sleep(min(interval,seconds-elapsed))
+    # Repeated reads are evidence about the stored head only. Credit no
+    # cross-epoch deltas or absent in-memory counters.
+    fields=('wardrobe','wardrobeClock','motionClock','quiltSteps')
+    def changes(field):
+        values=[r['physical'][field] for r in rows]
+        if None in values or len({r['physical']['epoch'] for r in rows})!=1:
+            return None
+        return sum(a!=b for a,b in zip(values,values[1:]))
+    return dict(scope="Read-only durable checkpoints. No display or tactile sampling.",
+                firstArchive=baseline,seconds=elapsed,samples=rows,
+                observedChanges={k:changes(k) for k in fields})
 
 
 def read(port, token, path):
@@ -450,7 +483,11 @@ if __name__=='__main__':
     parser.add_argument('--interval',type=float,default=1,help='seconds between sensor polls')
     parser.add_argument('--captures',type=int,default=3)
     parser.add_argument('--live-captures',action='store_true',help='create permanent gallery jobs instead of isolated queue')
+    parser.add_argument('--checkpoints-only',action='store_true',help='only inspect the local durable state, without a browser')
     args=parser.parse_args()
+    if args.checkpoints_only and args.live_captures:
+        parser.error('A read-only checkpoint run cannot create live captures')
     if args.captures<0 or min(args.seconds,args.interval,args.timeout)<=0:
         parser.error('Positive durations and nonnegative burst size required')
-    print(json.dumps(run(args),separators=(',',':')))
+    result=durable_window(args.data,args.seconds,args.interval) if args.checkpoints_only else run(args)
+    print(json.dumps(result,separators=(',',':')))

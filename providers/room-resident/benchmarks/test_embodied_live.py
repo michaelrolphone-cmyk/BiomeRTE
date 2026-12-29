@@ -15,6 +15,25 @@ from benchmarks import embodied_live as probe
 
 
 class EmbodiedProbe(unittest.TestCase):
+    def test_durable_replay_needs_only_sqlite_and_omits_camera(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db=sqlite3.connect(Path(tmp)/'room.sqlite')
+            self.addCleanup(db.close)
+            db.execute('CREATE TABLE state(id INTEGER PRIMARY KEY,data TEXT)')
+            db.execute('CREATE TABLE owner_capture_sources(receipt TEXT)')
+            db.execute("INSERT INTO state VALUES(1,?)",(json.dumps(dict(physicalEpoch='a',
+                _wardrobeCheckpoint=dict(sha256='stable',frameClock=42),
+                quiltSurface=dict(materialClock=dict(acceptedSteps=4)))),))
+            db.execute("INSERT INTO owner_capture_sources VALUES(?)",
+                       (json.dumps(dict(id='c'*32,clock=42,cameraBases='excluded')),))
+            db.commit()
+            result=probe.durable_window(Path(tmp),.01,.005)
+            self.assertGreaterEqual(len(result['samples']),2)
+            self.assertEqual(result['firstArchive']['clock'],42)
+            self.assertNotIn('excluded',str(result))
+            self.assertEqual(result['observedChanges'],dict(wardrobe=0,wardrobeClock=0,motionClock=None,quiltSteps=0))
+
     def test_redraw_is_not_a_body_update(self):
         rows=[dict(at=i,state={'fitSamples':0},physical={'wardrobeClock':3,'quiltSteps':2},
                    eye={'renderedAt':i,'sourceId':'same'},android={}) for i in range(4)]

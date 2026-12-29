@@ -4,7 +4,7 @@
 
 PR [362](https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/362) carries the implementation in `793e998e350bf08486113af029b5cb999a73a68a` on top of `60844b47f94d58ad2326f11b760995bf91364eee`. The integrated regression pass used `6ca2d5f85d103fc76d57eec1c0af0ee07b6e7eea`. This is a local Room renderer and transport change. The whole-host execution path keeps its own frame and inference binding. Physics, action selection and Qwen policy remain with their respective owners.
 
-**Deployment remains unverified.** The native Mac terminal reported 16 occupied slots with unreachable command owners. The private away page required authentication. No live service restart, enrolled portrait test or remote rental was performed in this run. Treat the measurements below as Linux tests.
+**Deployment remains unverified.** The native Mac terminal reported 16 occupied slots with unreachable command owners. The private away page required authentication. No live service restart, enrolled portrait test or remote rental was performed in this run. The Mac baseline below measures only persisted state. The browser comparisons ran on Linux.
 
 ## Where the evidence comes from
 
@@ -14,7 +14,13 @@ PR [362](https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/362) carries the 
 4. Owner-authenticated loopback GET `/api/camera.jpg?lens=eyes` returns the eye bytes and `X-Eye-Observation`, or an unavailable response. The receipt separates pose time, archive time, render time and arrival time. It identifies the physical and material clocks, archive digest, JPEG digest and work still pending. Recovered poses without a verified measurement time have unknown age. Pending, superseded, repeated and old samples remain distinguishable. Existing inference age limits still apply. Android comes from its own paired native screenshot, view and timestamp. Neither feed can freshen the other.
 5. The owner renderer polls camera demand independently. A shutter freezes the displayed source ID and clock, matrix, optics, focus, dimensions and lens before another drag. The LAN control stream preserves source acknowledgements and pending pins. Request bodies are read outside the world lock. The server commits distinct IDs and source bindings before acknowledgement. Reconnect reconciles by ID. The existing private refinement and sparse keyframe paths consume immutable geometry and material history. Owner room/follow cutaways apply to camera rendering only. Missing physical input must fail explicitly.
 
-## Measured on 29 December 2026
+## Mac baseline before activation
+
+On 29 December 2026 at 06:45:38 Boise time the [read-only Mac sample](benchmarks/results/embodied-mac-baseline-20261229.json) found archive `9c82bffe4338478eb73bf96218b4c926` at simulation clock `572837.3471136093` and quilt sequence `177357`. Its archive time was 331.326 seconds old. The receipt had no separate pose time or pending flag. Across 11 SQLite reads in 10.019 seconds the wardrobe digest, frame clock, physical epoch and quilt step counter (5,195) remained unchanged. There was no stored motion clock. This establishes zero observed persisted changes over that interval. It cannot establish a native solver rate, an eye age, a touch rate or a cause of the stall.
+
+Repeat with `python3 benchmarks/embodied_live.py --checkpoints-only --seconds 10 --interval 1`. The probe opens SQLite read-only without an owner token, browser, or gallery requests. The original query retained the first row, any changes, and the final row. This reproduction retains every sample.
+
+## Linux browser replay on 29 December 2026
 
 [Eye and owner receipts](benchmarks/results/embodied-delivery-linux-20261229.json) · [Garment and control receipts](benchmarks/results/embodied-wardrobe-linux-20261229.json)
 
@@ -54,6 +60,8 @@ node --test tests/{observer*,retained-capture-source,accepted-capture-boundary,c
 ```
 
 117 Python tests passed including browser capture, TLS reconnect and Blender Cycles. 77 JavaScript tests passed with three private portrait checks skipped. Three additional queue tests passed only with Mac mflux installation and model lookup mocked. Two WebRTC tests and one ring-light notification decision test failed on both the integrated branch and the preceding `60844b4` tree. A separate peer connection gathered zero ICE candidates in 2.5 seconds. The fallback test saw 37 JPEG paints and zero blank samples. The decision test expected unmount before read. Its policy belongs to cognition.
+
+The [repeat on c73bb2e](benchmarks/results/embodied-repeat-linux-20261229.json) after the concurrent cognition and physics changes passed all nine camera checks. Idle and walking readback medians were 158.75 and 258.57 ms. All 20 held observations kept the original source. All three shutters survived reload. Fourteen owner frames used one clock in 7.934 seconds. The integrated regression suite then contained 119 passing Python tests. Including the checkpoint-only probe, all 120 Python tests in the command above passed.
 
 ## Mac qualification remaining
 
