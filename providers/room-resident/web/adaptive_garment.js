@@ -516,11 +516,20 @@ export function localResolution(a,attention,policy,sites,report,force=false){
    // Older checkpoints retained each stitch vertex, but may have
    // condensed the incident faces that distribute its reaction.
    const covered=a.binding&&retains(a.binding,required)&&retains(a.binding,contact)&&retains(a.binding,materialSupport(a).seams);
-   const release=[...prior.required].some(i=>!required.has(i));
+   let release=prior.required.size>required.size;
+   if(!release)for(const i of prior.required)if(!required.has(i)){release=true;break;}
+   const same=!release&&prior.required.size===required.size;
    if(covered&&(!release||prior.quiet<2)){
-     a.lod={...prior,required:new Set([...prior.required,...required]),quiet:release?prior.quiet+1:0};return true;
+     // A saved or rollback chart may own the old set. Reuse its immutable
+     // membership only after proving equality. Never edit the prior set.
+     let keep=prior.required;
+     if(!same){
+       keep=new Set(prior.required);
+       for(const i of required)keep.add(i);
+     }
+     a.lod={...prior,required:keep,quiet:release?prior.quiet+1:0};return true;
    }
-   if(!a.binding&&prior.failed&&!release&&prior.quiet<2&&[...required].every(i=>prior.required.has(i))){
+   if(!a.binding&&prior.failed&&same&&prior.quiet<2){
      a.lod={...prior,quiet:prior.quiet+1};return false;
    }
  }
