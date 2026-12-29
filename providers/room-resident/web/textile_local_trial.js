@@ -170,6 +170,8 @@ export class LocalPhysicalDriver {
    const profile=options.profile&&(options.profile.localClient={});
    const start=()=>profile&&performance.now();
    const end=(key,t)=>{if(profile)profile[key]=performance.now()-t;};
+    const remaining=()=>options.shouldYield?.remainingMs?.()??Infinity;
+    const expired=()=>{const e=new DOMException('Physical convergence effort exhausted','AbortError');e.convergenceExhausted=true;return e;};
    let tick=start();
    let s,f,sig,packet;
    try{
@@ -197,6 +199,9 @@ export class LocalPhysicalDriver {
        input,rendererCodec:'checked-render-state-v1',diagnostic:{initialReason:initial?(this.retiredReason??'first-contact-set'):null,physicalFaces:meshes.map(m=>m.faces.length),fineFaces:f.map(d=>d?.dense?.faces?.length??null)},...(initial?{asset:physicalAsset(meshes,seams,options,s,f,input.localPhysical.fine)}:{})};
      this.session=key;this.skinFaces=s?.body.faces;this.skinMaterial=skinMaterial;this.skinSigned=s?.signed;this.fineIDs=f.map(d=>d?.identity);this.sig=sig;
      end('encodeMs',tick);tick=start();
+      const effort=remaining();
+      if(effort<=0)throw expired();
+      if(Number.isFinite(effort))packet.effortSeconds=effort/1000;
      let result;
      try{result=await this.request(packet);}
      finally{end('proposalRoundTripMs',tick);}
@@ -206,9 +211,10 @@ export class LocalPhysicalDriver {
      if(result.mode==='numerical-rejected'){
        this.invalidate(false,'native-numerical-rejected');
        this.observe?.({mode:'numerical-rejected',reason:result.reason,numerical:result.numerical});
-       const error=new RangeError(result.reason||'Native physical work rejected');error.detail=result.detail;error.physicalNumericalRejected=true;throw error;
+       if(result.detail?.convergenceExhausted)throw expired();
+        const error=new RangeError(result.reason||'Native physical work rejected');error.detail=result.detail;error.physicalNumericalRejected=true;throw error;
      }
-     if(result.mode!=='local-physical-candidate'){this.invalidate(false);this.observe?.({mode:'local',reason:result.reason,numerical:result.numerical});return null;}
+     if(result.mode!=='local-physical-candidate'){if(remaining()<=0)throw expired();this.invalidate(false);this.observe?.({mode:'local',reason:result.reason,numerical:result.numerical});return null;}
      const r=result.receipt,c=result.checkpoint;
      if(result.session!==key||r.bodyFrame!==bodyFrame||r.previousHash!==(this.hash??r.previousHash)||r.stateHash!==c.stateHash||r.seq!==c.seq||
         r.acceptedSeconds!==(input.localPhysical.crossClock==null?input.dt:0)||r.report?.accepted===false||r.report?.rejected||!r.report?.checked)throw Error('Invalid colocated candidate');
@@ -274,6 +280,6 @@ export class LocalPhysicalDriver {
          }catch(e){if(e.name==='AbortError')throw e;if(this.session===key)this.invalidate();this.observe?.({mode:'local',reason:e.message});return false;}
        }
      };
-   }catch(e){if(e.name==='AbortError'||e.physicalNumericalRejected)throw e;this.invalidate();this.observe?.({mode:'local',reason:e.message});return null;}
+   }catch(e){if(e.name==='AbortError'||e.physicalNumericalRejected)throw e;if(remaining()<=0)throw expired();this.invalidate();this.observe?.({mode:'local',reason:e.message});return null;}
  }
 }
