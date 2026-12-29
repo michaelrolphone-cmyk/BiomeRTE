@@ -7,6 +7,7 @@ review cursors, context_lookup, sleep and learned knowledge.
 """
 from copy import deepcopy
 import json
+import hashlib
 
 
 def _pick(record, *fields):
@@ -145,6 +146,8 @@ def summary(context):
                 phone['controlEvidence'] = 'No current control details supplied. Appearance and coordinates are unknown.'
             if context.get('displayedWording'):
                 phone['textOverlapReference'] = 'displayedWording'
+            if context.get('roomScreenEvidence'):
+                phone['correspondenceReference']='roomScreenEvidence'
         if device.get('activeInput'):
             phone['activeInput'] = _pick(device['activeInput'], 'operation', 'target', 'status')
         if device.get('lastReceipt'):
@@ -456,6 +459,29 @@ def correspondence(turns, projection):
             speech.append({'messageId': ident, 'author': 'resident', 'quotedPastSpeech': match[2],
                            'meaning':'What was said, not proof it happened.'})
     ui = projection.get('android') or {}
+    fingerprints=ui.pop('roomVisibleTextFingerprints',[])
+    if current_device(ui) and ui.get('package')=='org.biomerte.room':
+        # This is our actual local correspondence application, not an external
+        # service. Only exact observed native text matches receive message IDs.
+        by_hash={}
+        for turn in turns:
+            header,_,body=turn['content'].partition('\n')
+            mid=header.split('#',1)[-1].split(' ',1)[0]
+            if not mid.isdecimal() or int(mid) not in message_ids:continue
+            source=message_ids[int(mid)]
+            text=' '.join(body.split())
+            if text:
+                digest=hashlib.sha256(text.encode('utf-8')).hexdigest()
+                by_hash.setdefault(digest,[]).append(dict(messageId=int(mid),author=source.get('from'),
+                                                          contextLookupId='message:'+mid))
+        matches=[]
+        for row in fingerprints:
+            sources=by_hash.get(row.get('sha256'))
+            if sources:matches.append(dict(bounds=row['bounds'],matchingRoomMessages=sources))
+        projection['roomScreenEvidence']=dict(package=ui['package'],
+            kind='local Room correspondence display',source='authenticated current foreground; matched regions from paired native accessibility when available',
+            matches=matches,coordinates='Measured display bounds, 0–1000, not action targets',
+            meaning='Visible message bubbles are statements by the listed authors, not observations of an external app. Matching wording may correspond to more than one message. Unmatched visual text is unclassified display content, not evidence of an external action.')
     if current_device(ui) and ui.get('nodes'):
         # Link exact textual overlaps without inferring the application,
         # source, authorship or clickability of a node from its wording.

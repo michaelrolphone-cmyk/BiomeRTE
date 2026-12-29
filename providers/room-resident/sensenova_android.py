@@ -343,6 +343,15 @@ def _window(snapshot):
         if key in ui:result[key]=deepcopy(ui[key])
     if "foregroundAppIdentity" in result:
         result["appIdentityMeaning"]="Actual focused package and measured PackageManager label. On-screen branding may be content from another service; it is not app identity."
+    if ui.get("package")==pc.ROOM:
+        # Same genuine Room screenshot; classify its source without exporting
+        # correspondence text, local message IDs or action bindings.
+        result["displaySource"]="local Room correspondence"
+        result["displayMeaning"]="Visible Room speech and interface text are not external-app observations or execution receipts."
+        fingerprints=ui.get("roomVisibleTextFingerprints") or []
+        if fingerprints:
+            result["observedNonEditableTextRegions"]=[row["bounds"] for row in fingerprints]
+            result["textRegionMeaning"]="Measured text regions, not native controls; may include application chrome."
     focus=ui.get("focusWindow")
     if focus:
         result["focusWindow"]=focus

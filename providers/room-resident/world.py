@@ -1234,6 +1234,11 @@ class World:
             elif kind=='experience' and ident.isdecimal():
                 row=self.db.execute("SELECT seq,body FROM resident_experience_events WHERE seq=?",(int(ident),)).fetchone()
                 if row:record=dict(json.loads(row[1]),id=row[0])
+            elif kind=='goal':
+                goal,_,cursor=ident.rpartition(':')
+                if not cursor.isdecimal() or not goal:raise ValueError('Use an exact goal history reference')
+                import resident_experience
+                record=resident_experience.goal_page(self.db,goal,int(cursor),page_budget or 32768//12)
             elif kind=='operation':
                 rows=self.db.execute("SELECT seq,body FROM resident_experience_events WHERE json_extract(body,'$.operation')=? ORDER BY seq",(ident,)).fetchall()
                 if rows:record=[dict(json.loads(r[1]),id=r[0]) for r in rows]

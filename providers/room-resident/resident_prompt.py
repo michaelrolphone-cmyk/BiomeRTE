@@ -246,6 +246,20 @@ def project(source, allowance, *, core=False):
     return c
 
 
+def wire_review_receipt(body):
+    from resident_context_data import observation_content
+    from resident_wire_compact import expand
+    import resident_nova
+    try:
+        raw=observation_content(body.get('messages') or [])
+        if isinstance(raw,list):
+            raw=next((part.get('text') for part in raw if part.get('type')=='text'),None)
+        sent=expand(json.loads(raw)) if isinstance(raw,str) else {}
+        return resident_nova._review_receipt(sent.get('novaGoal') or {})
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError):
+        return None
+
+
 def prepare(bundle, body, guide, source, content, wire, capacity):
     """Preserve reasoning and response capacity before admitting optional material.
 
@@ -312,6 +326,9 @@ def prepare(bundle, body, guide, source, content, wire, capacity):
         break
     observed = bundle['observation']
     if not night:
+        # Receipt comes from the exact final serialized model request, not
+        # the larger original observation (or its pre-wire projection).
+        observed['transportNovaReview']=wire_review_receipt(body)
         observed['transportObservedMessageIds'] = resident_continuity.visible_message_bodies(context)
         for key in (*MESSAGES,'experienceReview','spatialAttention','roomTurns'):
             if key in context:
