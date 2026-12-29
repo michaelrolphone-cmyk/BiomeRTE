@@ -117,7 +117,7 @@ def save_packet(world,data,key,blob):
     finally:Path(tmp).unlink(missing_ok=True)
     return {"id":key,"bytes":len(blob)}
 
-def accept(world,data,spec):
+def accept(world,data,spec,*,retained_preparation=None):
     key=valid_id(spec.get("id"))
     with world.lock:
         row=world.db.execute("SELECT request,status,created FROM owner_view_captures WHERE id=?",(key,)).fetchone()
@@ -162,7 +162,16 @@ def accept(world,data,spec):
         plan.update(capturePhysical=physical,portraitDigest=spec.get('portraitDigest'),
                     models=(world.capture_metadata().get('models',[]) if hasattr(world,'capture_metadata') else []),
                     state=dict(spec.get('state',{}),clock=doc['clock']))
-    elif queued:plan['ownerViewPacket']=key
+    if retained_preparation is not None:
+        # This is internal studio custody, not an owner-supplied timing
+        # value. The independently verified retained packet already exists.
+        if not physical:raise ValueError('Retained packet has no frozen physical source')
+        plan.update(retained_preparation)
+        import capture_proof
+        work=root/'.frames'/key
+        capture_proof.admit(plan,capture_proof.schedule(plan),work/'retained.bin',0,0,
+                            raster=doc,retained=True,stamp_path=work/'retained.physical.json')
+    elif queued and not physical:plan['ownerViewPacket']=key
     elif spec.get('renderError') and spec.get('physical') is False:
         plan['physicalStatus']='unresolved'
     if queued:plan.update(renderProfile="v2",subjectLightScale=roll.SUBJECT_LIGHT_SCALE,hairOpticsProfile=roll.HAIR_OPTICS_PROFILE,samples=32,state=plan.get("state",spec.get("state",{})),depthSource="Cycles first-hit distance; raw control data retained separately")
@@ -205,44 +214,90 @@ def pending_source(db):
     return row[0] if row else None
 
 
+def _retained_preparation(folder):
+    import studio
+    import time
+    marker=folder/'preparation.json'
+    if marker.exists():return json.loads(marker.read_bytes())
+    start=time.time();budget=studio.physical_budget_seconds()
+    row=dict(stillRefinementStartedAt=start,stillRefinementDeadline=start+budget,
+             stillRefinementPreferRayAt=start+min(20.,budget))
+    fd,tmp=tempfile.mkstemp(dir=folder)
+    try:
+        with os.fdopen(fd,'w') as out:
+            json.dump(row,out,allow_nan=False);out.flush();os.fsync(out.fileno())
+        os.replace(tmp,marker);studio.fsync_directory(folder)
+    finally:Path(tmp).unlink(missing_ok=True)
+    return row
+
+
+def _persist_owner_retained(data,key,plan,folder,raster):
+    """Publish the validated one-pass packet before the raw photo receipt."""
+    import capture_proof
+    import studio
+    import shutil
+    work=roll.gallery(data)/'.frames'/valid_id(key);work.mkdir(mode=0o700,parents=True,exist_ok=True)
+    source=folder/'retained.bin';stamp=folder/'retained.physical.json'
+    capture_proof.admit(plan,capture_proof.schedule(plan),source,0,0,raster=raster,
+                        retained=True,stamp_path=stamp)
+    dest=work/'retained.bin';proof=work/'retained.physical.json'
+    if dest.exists() and proof.exists():
+        capture_proof.admit(plan,capture_proof.schedule(plan),dest,0,0,raster=raster,
+                            retained=True,stamp_path=proof)
+        if json.loads(proof.read_bytes())['geometrySha256']!=json.loads(stamp.read_bytes())['geometrySha256']:
+            raise ValueError('Retained owner geometry changed during replay')
+    else:
+        tmp=work/'retained.packet.tmp';tmp.unlink(missing_ok=True);os.link(source,tmp)
+        os.replace(tmp,dest)
+        tmp=work/'retained.proof.tmp'
+        with tmp.open('wb') as out:out.write(stamp.read_bytes());out.flush();os.fsync(out.fileno())
+        os.replace(tmp,proof);studio.fsync_directory(work)
+    return json.loads(proof.read_bytes())
+
+
 def prepare_source(world,data,key,stop):
-    """Independent private studio raw replay. The physical worker may be
-    stopped, progressing or blocked; no current world pose enters this job."""
+    """Restore the immutable accepted source once for both raw and ray."""
     import video_transform
     import shutil
+    import time
     with world.lock:
         row=world.db.execute('SELECT request,status,created FROM owner_view_captures WHERE id=?',(valid_id(key),)).fetchone()
         if not row or row['status']!='queued':return False
         request=json.loads(row['request'])
         source=capture_refinement.retained(world.db,request.get('sourceId'))
         old=world.db.execute('SELECT receipt FROM capture_boundaries WHERE request=? AND frame=0',(key,)).fetchone()
+    folder=roll.gallery(data)/'.view-source-replay'/key;folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    budget=_retained_preparation(folder)
     try:
         if source:
-            receipt=capture_refinement.bind_retained(world,data,request,source)
+            receipt,doc=capture_refinement.bind_retained(world,data,request,source,return_document=True)
         elif old:
-            receipt=json.loads(old[0])
+            receipt=json.loads(old[0]);doc=json.loads(capture_refinement.read_snapshot(data,receipt['digest']))
         else:raise ValueError('Original accepted source unavailable')
-        doc=json.loads(capture_refinement.read_snapshot(data,receipt['digest']))
         if doc['requestId']!=key or doc['state']['clock']!=receipt['clock'] or doc['camera']['lens']!=request['lens']:
             raise ValueError('Frozen shutter identity changed')
         plan=dict(kind='photo',variant='view-capture',frames=1,fps=24,
                   lens=request['lens'],width=request['width'],height=request['height'],
                   state=doc['state'],portraitDigest=receipt['portraitDigest'],models=[],
-                  captureCamera=doc['camera'])
+                  captureCamera=doc['camera'],**budget)
         with world.lock:
             plan['capturePhysical']=capture_refinement.manifest(world.db,key,row['created'],plan)
         if plan['capturePhysical']['status']!='queued':raise ValueError('Missing frozen source')
-        folder=roll.gallery(data)/'.view-source-replay'/key;folder.mkdir(mode=0o700,parents=True,exist_ok=True)
-        video_transform.raw_frames(data,plan,folder,0,1,request['width'],request['height'],stop.is_set,
-                                   guides=True,preserve_owner_raster=True)
+        if not all((folder/f).is_file() for f in ('owner-raster.json','retained.bin','retained.physical.json')):
+            video_transform.raw_frames(data,plan,folder,0,1,request['width'],request['height'],
+                lambda:stop.is_set() or time.time()>=budget['stillRefinementDeadline'],
+                guides=True,preserve_owner_raster=True,retain_owner_ray=True)
         packet=json.loads((folder/'owner-raster.json').read_bytes())
         camera=packet['geometry']['camera']
         if any(camera.get(k)!=doc['camera'].get(k) for k in ('matrix','fov','near','far','focus','lens')):
             raise ValueError('Offline view camera differs from frozen request')
         if stop.is_set():return False
         packet['geometry']['clock']=receipt['clock']
-        out=accept(world,data,dict(id=key,**packet,physical=True,
-                    state=doc['state'],portraitDigest=receipt['portraitDigest']))
+        proof=_persist_owner_retained(data,key,plan,folder,packet['geometry'])
+        timings=dict(budget,retainedPreparation=dict(admittedAt=row['created'],preparedAt=time.time(),
+            restoreMs=proof['refinementMs'],geometrySha256=proof['geometrySha256'],sourceDigest=receipt['digest']))
+        out=accept(world,data,dict(id=key,**packet,physical=True,state=doc['state'],
+            portraitDigest=receipt['portraitDigest']),retained_preparation=timings)
         shutil.rmtree(folder,ignore_errors=True)
         return out['status']=='ready'
     except Exception as error:

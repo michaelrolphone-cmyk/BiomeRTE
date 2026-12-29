@@ -464,7 +464,7 @@ export async function createStudio(job,load,{retainStill=null}={}){
         let focus,proof;
         if(replay){
           const fallback=!!(retainStill&&job.stillRefinementDeadline&&job.kind==='photo'&&job.frames===1&&!job.rawReplay&&index===0);
-          const exposure=await replay(index,{retainedOnly:fallback});
+          const exposure=await replay(index,{retainedOnly:fallback||!!job.retainOwnerRay});
           const shot=exposure.camera;
           proof=exposure.proof;
           // Preserve the original matrix bit for bit. A decomposition and
