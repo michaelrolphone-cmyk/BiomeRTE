@@ -11,7 +11,7 @@ permissions:
   contents: read
 jobs:
   isolated-handset:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 18
     defaults:
       run:
@@ -32,8 +32,8 @@ jobs:
         run: |
           test -c /dev/kvm
           sudo chown "$(id -u)" /dev/kvm
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'emulator' 'system-images;android-35;google_apis_playstore;x86_64' </dev/null
-          adb start-server
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'emulator' 'system-images;android-35;google_apis_playstore;x86_64' </dev/null
+          "$ANDROID_HOME/platform-tools/adb" start-server
       - name: Observe launches, input, permission windows, interruptions and deliberate ANR
         run: |
           set -o pipefail
