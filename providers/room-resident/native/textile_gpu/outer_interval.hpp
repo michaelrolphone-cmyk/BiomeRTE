@@ -179,6 +179,7 @@ struct NativeOuter {
  }
  Trial trial(double seconds,U passes,double start,double from,double to,U prefix=0){
    CPU_PHASE(Trial);
+   const auto trialStarted=std::chrono::steady_clock::now();
    Header r=h;r.dt=seconds;r.passes=passes;
    r.f=(h.f&2)|((!r.h&&!w.links.n&&w.onContinuousFloor())?1:0);
    for(U i=0;i<count();i++){
@@ -234,6 +235,12 @@ struct NativeOuter {
 #endif
    trialWork.download(&total);
    if(!isFinite(total.end)||!isFinite(total.gain))return {x,INFINITY,INFINITY,passes};
+   if(switched("TEXTILE_NATIVE_RETRY_TELEMETRY")){
+     double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-trialStarted).count();
+     std::fprintf(stderr,"{\"physicalTrial\":%u,\"from\":%.17g,\"to\":%.17g,\"passes\":%u,\"prefix\":%u,\"startJ\":%.17g,\"endJ\":%.17g,\"workJ\":%.17g,\"gainJ\":%.17g,\"wallSeconds\":%.9g}\n",
+       report.trials,from,to,passes,prefix,start,total.end,total.work,total.gain,elapsed);
+     std::fflush(stderr);
+   }
    traceTrial(from,to,r,prefix,start,total);
    return {x,total.gain,total.end,passes,total.work,total.capWork,total.handleWork};
  }
@@ -373,7 +380,12 @@ struct NativeOuter {
      // subdivision. Continue at this dt only while the last doubling won.
      for(U factor=2;best.gain>0&&(factor<=4||(strictLocal&&factor==8&&best.passes==done));factor*=2){
        Trial candidate=extend(done,factor*h.passes);done=candidate.passes;
+       const double priorGain=best.gain;
        if(candidate.gain<best.gain)best=candidate;
+       if(strictLocal&&switched("TEXTILE_NATIVE_STAGNATION_PRUNE")&&isFinite(priorGain)&&isFinite(candidate.gain)&&candidate.gain>=priorGain){
+         if(switched("TEXTILE_NATIVE_RETRY_TELEMETRY"))std::fprintf(stderr,"{\"convergence\":\"no-improvement\",\"trial\":%u,\"from\":%.17g,\"to\":%.17g,\"priorGainJ\":%.17g,\"nextGainJ\":%.17g}\n",report.trials,from,to,priorGain,candidate.gain);
+         break;
+       }
      }
      compared=true;
      if((best.gain<=tolerance||(!strictLocal&&level==maxDepth))&&best.passes!=done&&isFinite(best.gain)){

@@ -6,7 +6,7 @@ No browser-supplied executable, device selector, lease or physical
 callback is authorized by this service.
 """
 from __future__ import annotations
-import json,pathlib,re,sys,threading,uuid,time
+import json,pathlib,re,sys,threading,uuid,time,os,math
 from textile_session import SessionUnavailable,NativePhysicalRejected,Channel,Coordinator,wire,digest
 
 
@@ -63,16 +63,21 @@ class LocalPhysicalSessions:
         if active and active.channel:active.channel.close()
         with self.lock:self._close()
 
-    def _while_owned(self,q,valid,operation):
-        # Only the exact owned channel may be stopped. No time limit is
-        # imposed on current physical work or on its valid accepted parent.
+    def _while_owned(self,q,valid,operation,deadline=None):
+        # A candidate is provisional: the accepted parent is unchanged on
+        # owner supersession or exhausted wall-clock convergence effort.
         require_owner(q,valid," before native operation")
         channel=self.session.channel
         done=threading.Event();guard=threading.Lock();stale=[]
+        def exhausted():
+            return NativePhysicalRejected("Physical convergence effort exhausted",
+                {"convergenceExhausted":True,"acceptedSeconds":0,"retainedParent":True})
         def watch():
-            while not done.wait(.35):
-                try:require_owner(q,valid," during native operation")
-                except PhysicalOwnerSuperseded as exc:
+            while not done.wait(.35 if deadline is None else min(.35,max(0,deadline-time.monotonic()))):
+                try:
+                    require_owner(q,valid," during native operation")
+                    if deadline is not None and time.monotonic()>=deadline:raise exhausted()
+                except (PhysicalOwnerSuperseded,NativePhysicalRejected) as exc:
                     with guard:
                         if done.is_set():return
                         stale.append(exc)
@@ -87,6 +92,7 @@ class LocalPhysicalSessions:
                 thread.join()
                 if stale:raise stale[0]
                 require_owner(q,valid," after native operation")
+                if deadline is not None and time.monotonic()>=deadline:raise exhausted()
             return result
         finally:done.set()
 
@@ -102,7 +108,10 @@ class LocalPhysicalSessions:
                     return {"mode":"closed"}
                 require_owner(q,valid,"")
                 if kind=="local-physical-propose":
-                    started=time.perf_counter();setup_ms=0;fresh="asset" in q
+                    started=time.perf_counter();proposal_started=started;setup_ms=0;fresh="asset" in q
+                    seconds=float(os.getenv("ROOM_INTERACTIVE_SOLVER_SECONDS","60"))
+                    if not math.isfinite(seconds) or seconds<=0:raise ValueError("Invalid interactive convergence budget")
+                    deadline=time.monotonic()+seconds
                     if not self.enabled():raise SessionUnavailable("Colocated physical mode unavailable")
                     if "asset" in q:
                         if q.get("previousHash") is not None or not isinstance(q["asset"],dict) or not q["asset"].get("localPhysical"):
@@ -115,7 +124,7 @@ class LocalPhysicalSessions:
                         raise SessionUnavailable("Colocated accepted checkpoint differs")
                     proposal_started=time.perf_counter()
                     project=q.get("rendererCodec")=="checked-render-state-v1"
-                    result=self._while_owned(q,valid,lambda:self.session.propose_local(q["input"],renderer_projection=True) if project else self.session.propose_local(q["input"]))
+                    result=self._while_owned(q,valid,lambda:self.session.propose_local(q["input"],renderer_projection=True) if project else self.session.propose_local(q["input"]),deadline=deadline)
                     proposal_ms=(time.perf_counter()-proposal_started)*1000
                     r=result["receipt"];proof=r.get("localNumerical") or {}
                     cross=q["input"].get("localPhysical",{}).get("crossClock") is not None
