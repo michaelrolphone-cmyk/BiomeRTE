@@ -145,7 +145,7 @@ def project(source, allowance, *, core=False):
                 omittedFromPrompt=len(rows)-len(shown))))
     # All actual choices, targets and schema remain callable.
     effects = c.get('capabilityEffects',{})
-    focus = {'room_message','context_lookup','think','memory','review_progress','review_experience'} | cue
+    focus = {'room_message','delegate','context_lookup','think','memory','review_progress','review_experience'} | cue
     if c.get('androidOperation') or c.get('phoneHeld'):
         focus.add('phone')
     if size(effects) > allowance // 8:

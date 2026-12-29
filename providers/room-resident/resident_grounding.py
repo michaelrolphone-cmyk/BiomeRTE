@@ -31,6 +31,11 @@ def _room(context):
     if senders:
         from resident_working_memory import source_events
         room['optionalReplyIds'] = sorted(senders.keys() & source_events(context).keys())
+        replies=turns.get('replyReceipts') or {}
+        room['repliedInputIds']=[i for i in room['optionalReplyIds'] if replies.get(str(i),replies.get(i))]
+        room['newIncomingIds']=sorted({r['id'] for key in ('incomingMessages',)
+                                      for r in context.get(key) or [] if isinstance(r,dict) and type(r.get('id')) is int
+                                      and r['id'] in room['optionalReplyIds']})
     receipt = context.get('lastRoomOutcome') or next((
         row['conversationReceipt'] for row in reversed(context.get('actionFeedback') or [])
         if isinstance(row, dict) and row.get('conversationReceipt')), None)
@@ -153,10 +158,12 @@ def summary(context):
         actions['room_message'] = 'Private Room speech only. Describing an action does not perform it.'
     if 'phone' in available:
         actions['phone'] = 'Android input using an available target.'
+    if 'delegate' in available:
+        actions['delegate'] = 'Issue or change the independent SenseNova goal with operation.delegation. Goal acceptance is not execution; inspect actual physical/Android effects later.'
     if actions:
         channels['operation.action'] = actions
     if (context.get('sensorimotorRouting') or {}).get('mode') == 'sensenova':
-        channels['novaGoal.goal'] = ('Delegate the whole desired outcome and relevant constraints alongside operation. '
+        channels['novaGoal.goal'] = ('Optional simultaneous edit alongside another operation. To make delegation itself the action use operation delegate with its delegation object. '
                                      'SenseNova chooses the method. Omit novaGoal while useful work continues. '
                                      'Revise it when the goal or evidence warrants a change.')
     if channels:
@@ -470,8 +477,32 @@ def correspondence(turns, projection):
         linked = {mid for msg in message_ids.values() if msg.get('from') in ('owner', 'coach')
                   for mid in msg.get('replyToMessageIds') or []}
         projection['reportedRoomSpeech'] = [r for r in speech if r is speech[-1] or r['messageId'] in linked]
-    # Only real human turns become native input. All metadata remain exact.
-    return humans, projection
+    # An actually answered older turn is source context, not a new
+    # conversational demand. Preserve its exact text and author/ID, rather
+    # than presenting the same task as a fresh user turn on every inference.
+    # New/unanswered or explicitly open/deferred conversation stays native.
+    turns_meta=projection.get("roomTurns") or {}
+    replies=turns_meta.get("replyReceipts") or {}
+    fresh={r.get("id") for r in projection.get("incomingMessages",[]) or [] if isinstance(r,dict)}
+    fresh.update(r.get("id") for r in turns_meta.get("incomingAfterLastResidentMessage",[]) or [] if isinstance(r,dict))
+    open_threads={r.get("messageId") for r in turns_meta.get("threads",[]) or []
+                  if isinstance(r,dict) and r.get("state") in ("open","deferred")}
+    active_humans=[];retained=[]
+    for turn in humans:
+        header,_,body=turn["content"].partition("\n")
+        mid=header.split("#",1)[-1].split(" ",1)[0]
+        if not mid.isdecimal():
+            active_humans.append(turn);continue
+        ident=int(mid);linked=replies.get(str(ident),replies.get(ident))
+        source=message_ids.get(ident)
+        if not linked or not source or ident in fresh or ident in open_threads:
+            active_humans.append(turn);continue
+        source["contextLookupId"]="message:"+str(ident)
+        retained.append(dict(messageId=ident,author=source.get("from"),quotedInput=body,
+                             replyMessageIds=list(linked),
+                             meaning="Earlier actual input already answered in Room. The reply is not evidence of any requested activity being completed."))
+    if retained:projection["retainedRoomInput"]=retained
+    return active_humans, projection
 
 
 def decision_turns(turns, projection, observation):
@@ -543,7 +574,7 @@ def project(context, *, summary_only=False, position='last'):
         # Owner turns retain exact native roles and text. Foreground their
         # references ahead of the larger environment and history payload.
         front = {key: data.pop(key) for key in ('incomingMessages', 'roomTurns', 'roomCorrespondence',
-                                               'ownerRequests') if key in data}
+                                               'ownerRequests', 'retainedRoomInput') if key in data}
         data = {**front, **data}
     evidence = summary(context)  # original source metadata; projection never mutates it
     if data.get('crossDelegationHistory') and evidence.get('delegation'):

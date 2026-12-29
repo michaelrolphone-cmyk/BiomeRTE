@@ -30,6 +30,7 @@ def schema():
         "properties": {
             "goal": {"type": "string", "description": "Self-contained larger physical or Android outcome. Include relevant constraints. The worker cannot see your reply. Use optional objective for a meaningful intermediate result; leave method to the worker."},
             "guidance": {"type": "string", "description": "Context or correction for the next choice. Omit goal to retain it. Empty clears."},
+            "sourceMessageIds": {"type":"array","items":{"type":"integer","minimum":1},"description":"Optional actual Room input IDs that inform this undertaking; local source links only, not new permission or remote text."},
             **delegation.schema_fields(),
             "fieldPurpose": {"type": "string", "description": "Optional local context for text SenseNova may ask you to draft. No navigation or submission."},
             "audience": {"type": "string", "description": "Intended reader or destination for a requested draft, if known. Local only."},
@@ -207,7 +208,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
             return "Newer guidance is in effect. This proposal was superseded."
         # A slow lane reasoning from an obsolete outcome cannot silently
         # redirect work. Explicit switches of undertaking remain possible.
-        if (changed or any(k in update for k in ("guidance","fieldPurpose","audience",*delegation.FIELDS)) or update.get("state") == "active") and (
+        if (changed or any(k in update for k in ("guidance","fieldPurpose","audience","sourceMessageIds",*delegation.FIELDS)) or update.get("state") == "active") and (
                 observed.get("outcomes", 0) != g["outcomes"] or observed.get("inFlight") != g.get("inFlight")
                 or observed.get("concurrentOperations") != g.get("concurrentOperations")
                 or observed.get("evidenceVersion", 0) != g.get("evidenceVersion", 0)
@@ -262,6 +263,12 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
             new["guidance"] = advice
         else:
             new.pop("guidance", None)
+    if isinstance(update.get("sourceMessageIds"),list):
+        from resident_working_memory import source_events
+        sources=source_events(observation)
+        linked=[mid for mid in dict.fromkeys(i for i in update["sourceMessageIds"] if type(i) is int)
+                if mid in sources or mid in g.get("sourceMessageIds",[])]
+        if linked or not update["sourceMessageIds"]:new["sourceMessageIds"]=linked
     delegation.update(new,update,world)
     objective_changed=new.get("objective")!=g.get("objective")
     if objective_changed and g and not replacing and not changed:
@@ -290,7 +297,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     world.s.setdefault("residentMind", {})["novaGoal"] = new
     history.put(world.db, dict(kind="resident physical goal", thoughtId=ticket, at=now, goalId=new["id"],
                 goalRevision=new["revision"], intent=goal, originalIntent=new.get("originalIntent"),
-                intentionId=new.get("intentionId"), expectedEffect=new.get("expectedEffect"),
+                intentionId=new.get("intentionId"), expectedEffect=new.get("expectedEffect"), sourceMessageIds=new.get("sourceMessageIds"),
                 previousGoalId=g.get("id"), outcome=state, guidance=new.get("guidance"),
                 reason=new.get("reason"), editVersion=new["editVersion"], redirect=redirects,
                 **{k:new[k] for k in delegation.VIEW_FIELDS if k in new}))

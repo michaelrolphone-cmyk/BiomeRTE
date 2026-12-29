@@ -2191,6 +2191,7 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
         return qwen_general_reasoning(body,'deep'),guide,context,content
     observation=resident_context(observation)
     routing=observation.get('sensorimotorRouting') or resident_sensorimotor.route(service)
+    routing=resident_sensorimotor.describe_delegated(routing,observation['available'])
     observation['sensorimotorRouting']=routing
     actions=dict(resident_sensorimotor.offered(observation['available'],routing),think=[],context_lookup=[])
     if observation.get('thinkingDepth')=='deep' or observation.get('learningPass'):
@@ -3215,7 +3216,12 @@ def loop(service):
             intention=resident_working_memory.apply(mind,decision,observation,lane,ticket,now)
             attention=decision.pop('attention',None)
             focus_change=resident_spatial.apply(world.db,mind,attention,observation,ticket,now)
-            goal_change=resident_nova.apply(world,decision.pop('novaGoal',None),observation,ticket,now,intention,decision.get('intent'))
+            delegate_only=decision.get('action')=='delegate'
+            goal_edit=decision.pop('novaGoal',None)
+            if delegate_only and 'delegate' not in resident_sensorimotor.offered(observation.get('available',{}), observation.get('sensorimotorRouting')):
+                goal_change='Delegation was not available in the observed route.'
+            else:
+                goal_change=resident_nova.apply(world,goal_edit,observation,ticket,now,intention,decision.get('intent'))
             updates={}
             for field in ('goals','attentions'):
                 value=decision.pop(field,None)
@@ -3269,7 +3275,14 @@ def loop(service):
                 resident_sensorimotor.validate(decision.get('action'),observation.get('sensorimotorRouting'),
                     resident_sensorimotor.route(service,now),
                     appearance_changed=observation.get('_ownerAppearanceRevision',[0,None])!=resident_sensorimotor.appearance_revision(service))
-                if context_query:
+                if delegate_only:
+                    current=resident_nova.view(mind,now)
+                    accepted=goal_change in ('Physical goal active','Physical goal paused','Physical goal ended','Physical goal yielded','Physical goal unchanged')
+                    thought.update(result=('delegation unchanged' if goal_change=='Physical goal unchanged' else 'delegation accepted') if accepted else 'not executed',
+                        feedback=dict(status=goal_change or 'No delegation change issued',
+                                      **{k:current[k] for k in ('id','revision','state','objective') if k in current},
+                                      meaning='A local goal-edit receipt only. No direct body, Android or Room-message action was executed by this operation.'))
+                elif context_query:
                     reference=decision.get('target')
                     if isinstance(reference,str) and reference.startswith('detail:'):
                         import resident_prompt
@@ -3331,14 +3344,14 @@ def loop(service):
                     current=world.device.current(now) if world.device.live_observation() and (world.device.ui or {}).get('blocked')!='unavailable' else device
                     resident_sensorimotor.validate_android_observation(device,current,decision)
                     decision['view']=android.decision_view(device,current,decision,resident=True)
-                if not memory_only and not review_only and not media_query and not context_query and decision['action'] in ('text','read'):
+                if not delegate_only and not memory_only and not review_only and not media_query and not context_query and decision['action'] in ('text','read'):
                     # Separate correspondence transport; preserve the actual
                     # originating observation and all concurrent body state.
                     action=uuid.uuid4().hex
                     resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
                     receipt=world.resident_correspondence(decision,observation,now,operation=action,intention=intention,thought=ticket)
                     thought.update(operation=action,result='delivered' if receipt['ok'] else 'not executed',feedback=receipt)
-                elif not memory_only and not review_only and not media_query and not context_query:
+                elif not delegate_only and not memory_only and not review_only and not media_query and not context_query:
                     action=world.begin(decision,now,resident=True,observed_android=device)
                     resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
                     thought.update(operation=action,result='started')
