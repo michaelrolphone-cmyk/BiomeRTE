@@ -2,7 +2,28 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {panel} from '../web/textile_mesh.js';
 import {PRESETS} from '../web/textile_presets.js';
-import {constraints,stepCloth,setVariationalDevice} from '../web/textile_physics.js';
+import {constraints,stepCloth,stepClothAsync,setVariationalDevice} from '../web/textile_physics.js';
+
+test('a mixed local worker cannot commit an unverified or locally positive receipt',async()=>{
+ for(const report of [
+   {checked:true,netWorkResidualJ:-.01,unresolvedJ:1e-14},
+   {checked:true,netWorkResidualJ:-.01},
+   {checked:true,unresolvedJ:0,components:[{checked:true,unresolvedJ:1e-14}]},
+ ]){
+   const m=panel({id:'local',width:.04,length:.04,pitch:.02,material:PRESETS.cotton,center:[0,.5,0]});
+   const initial=m.p[0].clone(),events=[];
+   await assert.rejects(stepClothAsync([m],[],[],[],{
+     strictLocalWork:true,localPhysicalCandidate:async()=>({
+       adopt(){m.p[0].y+=.1;return report;},
+       rollback(){events.push('rollback');},
+       async finish(ok){events.push(ok);return true;},
+     }),
+     validateEndpoint(){assert.fail('An unqualified receipt reached the physical endpoint');},
+   }),/Unresolved cloth energy/);
+   assert.deepEqual(m.p[0],initial);
+   assert.deepEqual(events,['rollback',false]);
+ }
+});
 
 test('checked whole-native rejection retries native policy without JS substep replay',()=>{
  for(const coupled of [false,true]){

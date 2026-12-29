@@ -1193,7 +1193,10 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    error.detail={ids:meshes.map(m=>m.id),from:i/count,to:(i+1)/count,depth,retries:report.retries};
    throw error;
  }
- if(checkWork&&shells.length===1&&meshes[0].requireClearance&&!elastic.length&&!physicalContact&&
+ // A strict failure can stop before the end of the requested interval.
+ // Do not project this prefix as though it were the final endpoint.
+ const partial=strictLocalWork&&report.unresolvedJ>0;
+ if(!partial&&checkWork&&shells.length===1&&meshes[0].requireClearance&&!elastic.length&&!physicalContact&&
     !shapes.some(o=>o.segment&&(!o.segment.a.equals(o.segment.oldA)||!o.segment.b.equals(o.segment.oldB)))){
    const closure=yield* closeEndpoint(shells[0],shapes,dt,shouldYield);
    const end=total();
@@ -1206,7 +1209,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
          restore(shells[0],'outer');
          try{
            const next=yield* integrate(meshes,shapes,seams,handles,
-             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
+             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,strictLocalWork,profile,trace,shouldYield,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
              track,{depth:0,rebalance:true});
            next.restartedFrom={gain:end-initialEnergy,depth,substeps:report.substeps,passes:passes*factor};
            next.retries+=report.retries+1;
@@ -1245,7 +1248,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      for(const s of shells)restore(s,'outer');
      try{
        const next=yield* integrate(meshes,shapes,seams,handles,
-         {dt,passes:passes*scale,gravity,adaptive,preferIterations,profile,trace,shouldYield,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},track,{depth:initialDepthLimit+2});
+         {dt,passes:passes*scale,gravity,adaptive,preferIterations,strictLocalWork,profile,trace,shouldYield,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},track,{depth:initialDepthLimit+2});
        const revised=total()-initialEnergy-next.workBoundJ;
        if(revised<=1e-8&&next.unresolvedJ<=1e-8){
          next.driftRetry={gain,revised,originalSubsteps:old,passes:passes*scale};
@@ -1269,10 +1272,10 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
  const balanceTolerance=Math.max(1e-8,Math.sqrt(Number.EPSILON)*
    (Math.abs(initialEnergy)+Math.abs(energy)+Math.abs(report.workBoundJ)));
  report.netWorkResidualJ=gain;report.workToleranceJ=balanceTolerance;
- if(checkWork&&(gain>balanceTolerance||(strictLocalWork&&report.unresolvedJ>0))){
+ if(checkWork&&(gain>balanceTolerance||partial)){
    const error=new RangeError('Unresolved cloth energy');
    error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain,workBoundJ:report.workBoundJ,
-     workToleranceJ:balanceTolerance,unresolvedJ:report.unresolvedJ,retries:report.retries,partial:strictLocalWork&&report.unresolvedJ>0};
+     workToleranceJ:balanceTolerance,unresolvedJ:report.unresolvedJ,retries:report.retries,partial};
    // The saved temporal depth is only a convergence hint. Reattempt with
    // a fresh spatial/temporal resolution from the exact prior checkpoint.
    // A static overlap insertion is not measured external work and must
@@ -1413,7 +1416,19 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
    // shared transaction. A failed endpoint restores history and contacts.
    const checkEndpoint=report=>{
      const start=profile&&performance.now();
-     try{options.validateEndpoint?.(report);}
+     try{
+       // A retained local worker may predate the strict flag. Reject
+       // incomplete or positive work receipts before committing its state.
+       if(options.strictLocalWork){
+         const failed=report.components?.find(r=>!r.checked||r.unresolvedJ!==0)??report;
+         if(!failed.checked||failed.unresolvedJ!==0){
+           const error=new RangeError('Unresolved cloth energy');
+           error.detail={ids:failed.ids??meshes.map(m=>m.id),gain:failed.netWorkResidualJ,unresolvedJ:failed.unresolvedJ};
+           throw error;
+         }
+       }
+       options.validateEndpoint?.(report);
+     }
      finally{if(profile)profile.endpointMs+=performance.now()-start;}
    };
    const validated=report=>{
