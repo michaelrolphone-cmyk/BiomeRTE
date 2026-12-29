@@ -16,7 +16,7 @@ def main():
     parser.add_argument("--binary", type=Path, help="Use an existing matching portable helper")
     parser.add_argument("--count", type=int, default=8)
     parser.add_argument("--spacing", type=float, nargs="+", default=[.06, .22, .28])
-    parser.add_argument("--cases", nargs="+", choices=["passive", "moving", "grip", "construction"])
+    parser.add_argument("--cases", nargs="+", choices=["passive", "moving", "grip", "release", "construction"])
     args = parser.parse_args()
     env = {k: v for k, v in os.environ.items() if not k.startswith("TEXTILE_")}
     env.update(TEXTILE_GPU_DEVICE="portable", TEXTILE_GPU_PROTOCOL="variational-v2",

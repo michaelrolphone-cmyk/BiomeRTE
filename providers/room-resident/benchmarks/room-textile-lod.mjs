@@ -1,5 +1,6 @@
 // Compare identical starts at the same accepted material time. No rendering,
 // acquisition, live action, or acceptance of a replacement for a failed step.
+import {intervalSummary} from './accepted-profile.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {cpus} from 'node:os';
@@ -66,19 +67,23 @@ function fixture(kind){
  // upward velocity increment. Grip drives one off-grid four-site support.
  if(kind==='moving')for(const p of sheet.prev)p.y-=.12*sheet.mesh.stepSeconds;
  const uv=[.49,.43],at=sheet.at(uv);
- if(kind==='grip')assert(sheet.grab(uv,at));
+ if(kind==='grip'||kind==='release')assert(sheet.grab(uv,at));
  return i=>{
+   // Release only the applied constraint. Carry forward the accepted velocity
+   // and memory just as a real opening of the pinch does.
+   if(kind==='release'&&i===1)sheet.grip=null;
    const hand=at.clone();hand.y+=.002*(i+1)/subdivision;
    const {mesh,handles}=sheet.prepare(shapes,hand);
    return {meshes:[mesh],shapes,seams:[],handles,finish:r=>sheet.finish(r),
-     attention:{points:kind==='grip'?[{kind:'touch',p:at.toArray()},{kind:'intent',p:hand.toArray()}]:[]}};
+     attention:{points:sheet.grip?[{kind:'touch',p:at.toArray()},{kind:'intent',p:hand.toArray()}]:[]}};
  };
 }
 function vector(meshes){
  return meshes.flatMap(m=>m.p.flatMap(p=>p.toArray()));
 }
 function trial(kind,policy,reference){
- const next=fixture(kind),stats={},profiles={},rows=[],before={...device?.stats},stages=device?.profile()?.nativeHost?.stages;
+ const next=fixture(kind),stats={},profiles={},rows=[],before={...device?.stats};
+ device?.profile(); // the native read resets the window
  let initialMass,accepted=0;
  const sums={warmMs:0,peakPositionErrorM:0,peakSolidDeficitM:0,peakGripErrorM:0,peakStrain:0,peakMassErrorKg:0,
    peakTransferErrorNs:0,properCrossings:0,coplanarOverlaps:0,netWorkResidualJ:0};
@@ -91,7 +96,8 @@ function trial(kind,policy,reference){
    const elapsed=performance.now()-start;
    const ok=!!(r.checked&&r.accepted!==false&&!r.reconstructed&&!r.rejected);
    const detail=meshes.map(m=>roomTextileResolution(m));
-   rows.push({seq,stroke,ms:elapsed,accepted:ok,faces:detail.map((d,i)=>d?.faces??meshes[i].faces.length),
+   rows.push({seq,stroke,ms:elapsed,accepted:ok,seconds:ok?interval:0,host:device?.profile()?.nativeHost,
+     handles:handles.length,unresolvedJ:r.unresolvedJ,faces:detail.map((d,i)=>d?.faces??meshes[i].faces.length),
      source:meshes.map(m=>m.faces.length),fallback:r.physicalLOD?.retries??[],reason:r.reason,...(!ok&&{rejection:{gainJ:r.gain,retryGainJ:r.retryGain,
        toleranceJ:r.workToleranceJ,initialEnergyJ:r.initialEnergy,unresolvedJ:r.unresolvedJ,retries:r.retries}})});
    if(i){
@@ -135,12 +141,16 @@ function trial(kind,policy,reference){
  }
  const native={};
  for(const [k,v] of Object.entries(device?.stats??{}))if(typeof v==='number')native[k]=v-(before[k]??0);
- for(const [k,s] of Object.entries(device?.profile()?.nativeHost?.stages??{}))native[k+'ExclusiveMs']=s.exclusiveMs-stages[k].exclusiveMs;
+ for(const row of rows)for(const [k,s] of Object.entries(row.host?.stages??{})){
+   const key=k+'ExclusiveMs';
+   native[key]=(native[key]??0)+s.exclusiveMs;
+ }
+ const profile=intervalSummary(rows);
  const warm=rows.slice(1).map(r=>r.ms).sort((a,b)=>a-b);
  return {kind,policy,accepted,warmAccepted:Math.max(0,accepted-1),acceptedSeconds:accepted*interval,
    warmAcceptedPerS:sums.warmMs?1000*(accepted-1)/sums.warmMs:null,
    warmMedianMs:warm[Math.ceil(warm.length/2)-1]??null,matched:Math.min(reference.length,accepted),
-   ...sums,warmStages:stats,warmProfile:profiles,nativeIncludingCold:native,rows};
+   ...sums,profile,warmStages:stats,warmProfile:profiles,nativeIncludingCold:native,rows};
 }
 const results=[];
 for(const kind of cases){
