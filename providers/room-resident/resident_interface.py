@@ -266,11 +266,22 @@ def schema(available,observation):
         'description':'Optional interpretation of an actual owner activity request, or a correction/null for a source previously mistaken as a request. A greeting, question seeking a conversational answer, or remark is a conversation turn, not an activity assignment. Omit this field if unchanged or irrelevant. Information only; it does not constrain your chosen operation.',
         'properties':{'messageId':{'type':['integer','null']},'request':{'type':['string','null']}},
         'required':['messageId','request']}
-    # Order matters to incremental constrained decoders. Let the model
-    # choose a direct operation (including delegation) before an optional simultaneous edit.
-    operation=common.pop('operation')
-    common={'operation':operation,'novaGoal':resident_nova.schema(),**common,**cognitive}
-    result=obj(common,[*required,'operation'])
+    # A direct delegate already expresses its complete edit. Separate the
+    # response alternatives before decoding so another, incompatible goal
+    # cannot be offered as a sibling. Other operations retain the existing
+    # optional companion edit and every shared cognitive field.
+    common.pop('operation')
+    shared={**common,**cognitive}
+    primary=[v for v in variants if v['properties']['action']['enum']==['delegate']]
+    ordinary=[v for v in variants if v not in primary]
+    def envelope(operations,companion):
+        properties={'operation':{'oneOf':operations}}
+        if companion:properties['novaGoal']=resident_nova.schema()
+        return obj({**properties,**shared},[*required,'operation'])
+    branches=[]
+    if primary:branches.append(envelope(primary,False))
+    if ordinary or not primary:branches.append(envelope(ordinary,True))
+    result=branches[0] if len(branches)==1 else {'type':'object','oneOf':branches}
     if defs:result['$defs']=defs
     def refs(value):
         if isinstance(value,dict):
@@ -282,6 +293,17 @@ def schema(available,observation):
             for v in value:refs(v)
     refs(result)
     return result
+
+def decision_branches(spec):
+    # Both variants use the same ordered object contract. This also supports
+    # physical-only and legacy schemas without an outer alternatives array.
+    return spec.get('oneOf') or [spec]
+
+
+def operation_variants(spec):
+    return [variant for branch in decision_branches(spec)
+            for variant in branch['properties']['operation']['oneOf']]
+
 
 def decode(decision):
     # Adapt the typed transport back to the room's existing action contract.

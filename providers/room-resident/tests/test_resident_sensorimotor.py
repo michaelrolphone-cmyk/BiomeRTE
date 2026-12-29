@@ -90,11 +90,11 @@ class Routing(unittest.TestCase):
                 self.assertEqual(ctx["bodySense"],fallback["bodySense"])
                 self.assertEqual(set(ctx["capabilityEffects"]),set(resident_interface.capability_effects(ctx["available"])))
                 spec=on["response_format"]["json_schema"]["schema"]
-                variants=spec["properties"]["operation"]["oneOf"]
+                variants=resident_interface.operation_variants(spec)
                 actions={v for item in variants for v in item["properties"]["action"]["enum"]}
                 self.assertEqual(actions,set(ctx["available"]))
                 self.assertFalse(any(routing.sensorimotor(k) for k in actions))
-                self.assertIn("novaGoal",spec["properties"])
+                self.assertTrue(any("novaGoal" in branch["properties"] for branch in resident_interface.decision_branches(spec)))
                 self.assertIn("SenseNova is the sole",guide)
                 self.assertLess(len(json.dumps(on["response_format"])),len(json.dumps(off["response_format"])))
                 self.assertLess(len(json.dumps(ctx["available"])),len(json.dumps(fallback["available"])))

@@ -3,6 +3,7 @@ from copy import deepcopy
 import json,threading,time,unittest
 from unittest.mock import patch
 import brain
+import performance
 import resident_context_data as context_data
 import resident_grounding as grounding
 import resident_interface as interface
@@ -28,6 +29,44 @@ class DirectDelegation(unittest.TestCase):
         with self.assertRaises(ValueError):
             interface.decode({"operation":{"action":"delegate","delegation":goal},"novaGoal":{"goal":"Different"}})
         self.assertEqual(interface.decode({"operation":{"action":"think"},"novaGoal":goal})["novaGoal"],goal)
+
+    def test_mutually_exclusive_typed_delegation_preserves_all_valid_decisions(self):
+        import sensenova_manual as manual
+        offered={'delegate':[],'think':[],'room_message':[],'pose':['custom']}
+        goal={'goal':'Inspect the shelf','objective':'Observe objects','change':'replace'}
+        spec=interface.schema(offered,{})
+        branches=interface.decision_branches(spec)
+        self.assertEqual(len(branches),2)
+        self.assertEqual(set(a for v in interface.operation_variants(spec)
+                             for a in v['properties']['action']['enum']),set(offered))
+        primary=next(b for b in branches if 'novaGoal' not in b['properties'])
+        companion=next(b for b in branches if 'novaGoal' in b['properties'])
+        self.assertEqual(set(primary['properties'])-{'operation'},
+                         set(companion['properties'])-{'operation','novaGoal'})
+        self.assertEqual(primary['required'],companion['required'])
+        self.assertEqual(list(companion['properties'])[:2],['operation','novaGoal'])
+        self.assertEqual(list(primary['properties'])[:1],['operation'])
+        def valid(decision):
+            manual._validate(decision,spec,spec.get('$defs',{}))
+            return interface.decode(decision)
+        for state in ('active','paused','ended'):
+            edit=dict(goal,state=state)
+            self.assertEqual(valid({'operation':{'action':'delegate','delegation':edit},
+                                    'intent':'Review options'})['novaGoal'],edit)
+            self.assertEqual(valid({'operation':{'action':'think'},'novaGoal':edit})['novaGoal'],edit)
+        self.assertEqual(valid({'operation':{'action':'delegate','delegation':goal}})['novaGoal'],
+                         dict(goal,state='active'))
+        self.assertEqual(valid({'operation':{'action':'room_message','text':'An update'},
+                                'novaGoal':dict(goal,change='revise')})['novaGoal']['change'],'revise')
+        self.assertNotIn('novaGoal',valid({'operation':{'action':'think'}}))
+        valid({'operation':{'action':'pose','target':'custom','joints':[{'joint':next(iter(performance.JOINT_SCHEMA['properties'])),'angles':[1.5]}]}})
+        for candidate in (dict(goal,goal='A different undertaking'),goal):
+            with self.assertRaises(ValueError):
+                valid({'operation':{'action':'delegate','delegation':goal},'novaGoal':candidate})
+        with self.assertRaises(ValueError):valid({'operation':{'action':'delegate'}})
+        # Single-operation routers keep their native capability shape.
+        self.assertIn('novaGoal',interface.schema({'think':[]},{})['properties'])
+        self.assertNotIn('novaGoal',interface.schema({'delegate':[]},{})['properties'])
 
     def test_replied_input_retained_once_in_observed_context(self):
         old=context_data.room_message({"id":1,"from":"owner","text":"Find a new watering pot.","time":1})

@@ -123,8 +123,9 @@ class MotorContinuity(unittest.TestCase):
             self.assertEqual(view["latest"]["operation"], op)
             self.assertIn("Omit novaGoal", guide)
             schema = body["response_format"]["json_schema"]["schema"]
-            self.assertNotIn("novaGoal",schema["required"])
-            keys = list(schema["properties"])
+            companion=next(b for b in resident_interface.decision_branches(schema) if "novaGoal" in b["properties"])
+            self.assertNotIn("novaGoal",companion["required"])
+            keys = list(companion["properties"])
             self.assertLess(keys.index("operation"),keys.index("novaGoal"))
 
     def test_past_result_has_temporal_context_after_a_question(self):
