@@ -42,7 +42,7 @@ class LocalPhysicalSessions:
         self.enabled=enabled;self.devices=devices;self.latest=None
         self.lock=threading.RLock()
         self.session=self.key=None;self.pending_timing=None;self.render_parent=None;self.pending_render=None
-        self.closed=False
+        self.closed=False;self.expired_identity=None
 
     def payload_limit(self):
         memory=self.memory_bytes() if callable(self.memory_bytes) else self.memory_bytes
@@ -98,6 +98,7 @@ class LocalPhysicalSessions:
 
     def call(self,q,valid):
         with self.lock:
+            proposal_identity=None
             try:
                 if self.closed:raise SessionUnavailable("Colocated physical service closed")
                 key=q.get("session")
@@ -114,6 +115,13 @@ class LocalPhysicalSessions:
                     effort=q.get("effortSeconds",seconds)
                     if type(effort) not in (int,float) or not math.isfinite(effort) or effort<=0:raise NativePhysicalRejected("Physical convergence effort exhausted",{"convergenceExhausted":True,"acceptedSeconds":0,"retainedParent":True})
                     deadline=time.monotonic()+min(seconds,effort)
+                    # Exclude transport-only frame IDs. Bind rejected effort to
+                    # the exact accepted parent, owner revision and physical input.
+                    inputs={k:v for k,v in q["input"].items() if k!="bodyFrame"}
+                    parent=digest(wire(q["asset"])) if fresh else q.get("previousHash")
+                    proposal_identity=(fresh,parent,digest(wire([q.get("owner"),inputs])))
+                    if self.expired_identity==proposal_identity:
+                        raise NativePhysicalRejected("Identical unresolved physical proposal; await changed input",{"convergenceExhausted":True,"acceptedSeconds":0,"retainedParent":True,"identicalRetry":True})
                     if not self.enabled():raise SessionUnavailable("Colocated physical mode unavailable")
                     if "asset" in q:
                         if q.get("previousHash") is not None or not isinstance(q["asset"],dict) or not q["asset"].get("localPhysical"):
@@ -196,6 +204,7 @@ class LocalPhysicalSessions:
                     if self.key==q.get("session"):self._close()
                     self.observed("owner-superseded",str(stale)[:240])
                     return {"mode":"superseded","reason":str(stale)[:240]}
+                if e.detail.get("convergenceExhausted") and proposal_identity is not None:self.expired_identity=proposal_identity
                 self._close()
                 timing=dict(acceptedSeconds=0,proposalMs=(time.perf_counter()-proposal_started)*1000) if q.get("kind")=="local-physical-propose" else dict(acceptedSeconds=0)
                 self.observed("numerical-rejected",str(e)[:240],numerical=e.numerical,timing=timing,detail=e.detail)
