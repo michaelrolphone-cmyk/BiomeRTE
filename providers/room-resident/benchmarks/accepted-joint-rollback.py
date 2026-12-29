@@ -71,7 +71,8 @@ def diagnose(stderr):
     msg=stderr.decode(errors="replace") if isinstance(stderr,bytes) else stderr or ""
     fault=re.search(r"(?m)^(\w*Error)(?: \[([^\]]+)\])?:",msg)
     location=re.search(r"(?:accepted-joint-rollback|body|ivory-cloud|host_checkpoint|textile_local_trial)\.m?js:(\d+):(\d+)",msg)
-    return dict(fault=fault.group(1) if fault else None,fixtureLine=location.group(1) if location else None)
+    category=next((label for label in ("qualification nonfinite scalar","qualification nonfinite typed array","qualification cyclic record","qualification unsupported type","qualification unsupported record","qualification unsupported array view","Invalid string length","Maximum call stack size exceeded","Passive retry input drift","Actual new physical input was suppressed","Exact body rollback failed","Expected actual candidate rejection") if label in msg),None)
+    return dict(fault=fault.group(1) if fault else None,fixtureLine=location.group(1) if location else None,category=category)
 def execute(root):
     started=time.monotonic()
     try:
