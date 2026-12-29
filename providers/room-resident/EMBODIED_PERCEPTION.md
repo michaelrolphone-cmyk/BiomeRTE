@@ -20,6 +20,12 @@ On 29 December 2026 at 06:45:38 Boise time the [read-only Mac sample](benchmarks
 
 Repeat with `python3 benchmarks/embodied_live.py --checkpoints-only --seconds 10 --interval 1`. The probe opens SQLite read-only without an owner token, browser, or gallery requests. The original query retained the first row, any changes, and the final row. This reproduction retains every sample.
 
+### Installed owner HTTP path
+
+The [Mac owner API probe](benchmarks/results/embodied-mac-owner-20261229.json) ran at 06:52:55 Boise time through the local Docker host alias. Authentication remained on the Mac. The installed page hash was `84dad9c588cd7b6b834022714280b6038e99133a63b5607f2a34fa6b98e702ff`. Its bundle lacked the new eye-source header. The service reported independent presentation enabled and a native proposal pending. The two Android screenshots were captured 5.949 seconds apart. Over the same interval the eye still reported body clock `572837.3471136093`, quilt sequence `177357` and pending material. Its old accepted timestamp matched the quilt receipt, so it cannot date the eye pixels. The touch status was awaiting an actual rig observation.
+
+The probe used two successive independent viewers. Each sent three distinct room camera requests with `waitForFrame`, pausing 250 ms between responses. All six returned HTTP 200 with 17 bytes and zero matching JPEGs. The median 680.86 ms was time to a response, not frame latency. No shutter was issued against an unverified image. The cloud browser separately encountered an owner sign-in page.
+
 ## Linux browser replay on 29 December 2026
 
 [Eye and owner receipts](benchmarks/results/embodied-delivery-linux-20261229.json) · [Garment and control receipts](benchmarks/results/embodied-wardrobe-linux-20261229.json)
@@ -61,7 +67,17 @@ node --test tests/{observer*,retained-capture-source,accepted-capture-boundary,c
 
 117 Python tests passed including browser capture, TLS reconnect and Blender Cycles. 77 JavaScript tests passed with three private portrait checks skipped. Three additional queue tests passed only with Mac mflux installation and model lookup mocked. Two WebRTC tests and one ring-light notification decision test failed on both the integrated branch and the preceding `60844b4` tree. A separate peer connection gathered zero ICE candidates in 2.5 seconds. The fallback test saw 37 JPEG paints and zero blank samples. The decision test expected unmount before read. Its policy belongs to cognition.
 
-The [repeat on c73bb2e](benchmarks/results/embodied-repeat-linux-20261229.json) after the concurrent cognition and physics changes passed all nine camera checks. Idle and walking readback medians were 158.75 and 258.57 ms. All 20 held observations kept the original source. All three shutters survived reload. Fourteen owner frames used one clock in 7.934 seconds. The integrated regression suite then contained 119 passing Python tests. Including the checkpoint-only probe, all 120 Python tests in the command above passed.
+The [repeat on c73bb2e](benchmarks/results/embodied-repeat-linux-20261229.json) after the concurrent cognition and physics changes passed all nine camera checks. Idle and walking readback medians were 158.75 and 258.57 ms. All 20 held observations kept the original source. All three shutters survived reload. Fourteen owner frames used one clock in 7.934 seconds. The integrated regression suite then contained 119 passing Python tests. Including the checkpoint-only probe, all 120 Python tests in the command above passed. Running that suite with `test_resident_delegation` after integrating `a421b39` gave 124 passes.
+
+### Cold display recovery
+
+The [cold-start test](benchmarks/results/embodied-cold-linux-20261229.json) unloaded the display browser page, cleared its volatile eye cache and opened a new session with the pose producer silent. The fresh display loaded the retained archive in 2,881.29 ms. Source ID, archive digest, eye matrix and original acceptance time matched. The new JPEG was marked retained. Comparing decoded 360 × 640 RGB samples gave a mean absolute difference of 0.000437 and maximum difference of 2 on the 0–255 channel scale. No physical contact or new acceptance was created.
+
+## Compatibility check
+
+The PR also retains a [tested compatibility commit](https://github.com/michaelrolphone-cmyk/BiomeRTE/commit/d6d89c7039a6325c851d3f89986c201378a3a33d) based on the repository's `feb2433` line. It preserves the physical implementation from that line. Applying only the new transport there left an older SenseNova reader that lost the bound eye and body during two hosted-consumer tests. The qualified tree includes the existing integrated `sensenova_manual.py` and the handset test's current request-order assertion. The older assertion assumed that the final multimodal message was a string. The same selection passed 100 Python and 77 JavaScript tests with three enrolled tests skipped. Its [separate browser replay](benchmarks/results/embodied-compat-linux-20261229.json) verified 21 retained readbacks, four drag responses and three exact durable requests. No solver or Qwen change was made to obtain this result.
+
+A longer Mac request to check installed source hashes and hold each angle for four seconds lost its controller connection before returning results. The active files have not been matched to this compatibility commit. Neither the compatibility tree nor the PR head can be treated as installed.
 
 ## Mac qualification remaining
 

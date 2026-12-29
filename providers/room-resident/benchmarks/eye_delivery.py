@@ -7,6 +7,7 @@ remain live and owner captures are confined to a temporary database.
 import argparse
 import contextlib
 import json
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -18,6 +19,7 @@ from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
+from PIL import Image
 import server
 import world
 from copy import deepcopy
@@ -175,6 +177,41 @@ def measure():
         assert r.eye_material['receivedAt']==rows[-1]['receivedAt']
         assert not getattr(r.world,'articulation_observation',None)
         assert not r.world.s.get('fabricHold') and not r.world.s['activity']
+        # Lose the entire presentation process and volatile eye cache while
+        # the producer is silent. Only the immutable archive can repopulate it.
+        def rgb(data):
+            with Image.open(io.BytesIO(data)) as im:
+                assert im.mode=='RGB' and im.size==(360,640)
+                return im.tobytes()
+        before=rgb(r.eye)
+        c.session=child
+        c.call('Page.navigate',url='about:blank')
+        with r.world.lock:
+            r.eye,r.eye_material,r.eye_at,r.eye_revision=None,None,0,None
+            r.presentation_session='c'*32
+            r.presentation_diagnostics.begin(r.presentation_session)
+        with r.renderer_progress.request():
+            start=time.monotonic()
+            tab('#presentation='+'d'*32+'&resident=1&localPresentationSession='+r.presentation_session+'&render=')
+            while not r.eye:
+                detail=r.presentation_diagnostics.snapshot()
+                if time.monotonic()-start>25 or 'cold-source-unavailable' in detail.get('child',{}):
+                    raise RuntimeError(detail)
+                time.sleep(.02)
+            reply=embodied_live.read(httpd.server_port,r.keys['owner'],'camera.jpg?lens=eyes')
+            assert reply['retained'] and reply['digestMatched'] and reply['sourceId']==rows[-1]['sourceId']
+            assert reply['sourceDigest']==rows[-1]['sourceDigest'] and reply['acceptedAt']==rows[-1]['acceptedAt']
+            assert r.eye_material['camera']['matrix']==ref['matrix']
+            assert not getattr(r.world,'articulation_observation',None)
+            elapsedMs=round((time.monotonic()-start)*1000,2)
+            # Shader warmup and JPEG rounding can vary across contexts.
+            # Record decoded differences separately from exact identity.
+            after=rgb(r.eye)
+            delta=[abs(x-y) for x,y in zip(before,after)]
+            report['coldRecovery']=dict(elapsedMs=elapsedMs,meanChannelDelta=sum(delta)/len(delta),
+                maxChannelDelta=max(delta),
+                originalSource=True,cameraMatched=True,receivedAt=reply['receivedAt'],
+                originalAcceptedAt=reply['acceptedAt'],retained=reply['retained'],pixelDigest=reply['pixelDigest'])
         return report
 
 
