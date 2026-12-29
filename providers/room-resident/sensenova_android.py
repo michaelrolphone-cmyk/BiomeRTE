@@ -343,6 +343,15 @@ def _window(snapshot):
         if key in ui:result[key]=deepcopy(ui[key])
     if "foregroundAppIdentity" in result:
         result["appIdentityMeaning"]="Actual focused package and measured PackageManager label. On-screen branding may be content from another service; it is not app identity."
+    if ui.get("package")==pc.ROOM:
+        # Same genuine Room screenshot; classify its source without exporting
+        # correspondence text, local message IDs or action bindings.
+        result["displaySource"]="local Room correspondence"
+        result["displayMeaning"]="Visible Room speech and interface text are not external-app observations or execution receipts."
+        fingerprints=ui.get("roomVisibleTextFingerprints") or []
+        if fingerprints:
+            result["observedNonEditableTextRegions"]=[row["bounds"] for row in fingerprints]
+            result["textRegionMeaning"]="Measured text regions, not native controls; may include application chrome."
     focus=ui.get("focusWindow")
     if focus:
         result["focusWindow"]=focus
@@ -610,6 +619,8 @@ def validate_input(service,operation,snapshot,now):
             raise ValueError("Android local visual evidence unavailable")
         elif not same_view and not named:
             raise ValueError("Android interaction view or coordinate mapping changed before visual input")
+    elif "editorBinding" in operation.get("input",{}):
+        pc.validate_bound_edit(ui,operation["target"],operation["input"])
     elif not (same_mapping and same_view) and not named and operation["target"] not in ("home","recent","back","open","store","browse","install"):
         raise ValueError("Android interaction view changed before input")
     if operation.get("control") and not named:raise ValueError("Named Android control changed before input")

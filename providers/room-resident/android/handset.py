@@ -87,6 +87,30 @@ def hierarchy_root(xml):
     return ET.fromstring(xml[start:end+len(b"</hierarchy>")])
 
 
+def credential_input_type(value):
+    """Android InputType class/variation, independent of typed characters."""
+    try: mode=int(value)
+    except (TypeError,ValueError):return False
+    cls,variation=mode&15,mode&240
+    return (cls==1 and variation in (128,144,224)) or (cls==2 and variation==16)
+
+
+def credential_field(a, ident, description, raw):
+    if credential_input_type(a.get("input-type")):return True
+    # Credential label evidence must describe the field, not contain a
+    # word anywhere in its text, resource name, or duplicated draft.
+    showing=a.get("showing-hint",a.get("showing-hint-text",""))
+    def credential_label(label):
+        return bool(SECRET_FIELD.fullmatch(label.strip()) or AUTH_PROMPT.fullmatch(label.strip()))
+    hints=(ident.replace("_"," "),a.get("hint",""),a.get("hint-text",""),
+           description if description!=raw or showing=="true" else "")
+    if any(credential_label(label) for label in hints):return True
+    if showing=="true":return credential_label(raw)
+    # Legacy hierarchies omit the hint bit. Only an exact field label (not
+    # words in a sentence) is plausible placeholder evidence.
+    return showing!="false" and credential_label(raw)
+
+
 def hierarchy(xml, width, height, *, root=None):
     """Only labels and visible hit points leave the bridge, never the raw hierarchy."""
     root=hierarchy_root(xml) if root is None else root
@@ -112,10 +136,10 @@ def hierarchy(xml, width, height, *, root=None):
         visible=a.get("visible-to-user")!="false"
         if a.get("password")=="true" or visible and (
                 authentication(a.get("package","")+"/"+a.get("class",""))
-                or edit and SECRET_FIELD.search(detail) or SECRET_VALUE.search(detail)):
+                or edit and credential_field(a,ident,description,raw) or SECRET_VALUE.search(detail)):
             return [],True
         if visible:
-            auth_prompt|=bool(AUTH_PROMPT.search(detail))
+            auth_prompt|=bool(AUTH_PROMPT.fullmatch((hint or description or raw).strip())) and (not edit or a.get("showing-hint",a.get("showing-hint-text",""))!="false")
             editable_visible|=edit
             account_choice|="choose an account" in detail.lower()
             account_identity|=bool(ACCOUNT_IDENTITY.search(detail))
@@ -237,6 +261,29 @@ def window_evidence(root,component):
     return result
 
 
+def room_text_fingerprints(root,width,height):
+    """Exact visible non-editable Room text from already paired accessibility.
+    Only fingerprints and measured regions leave this method; they are not controls.
+    """
+    rows=[];seen=set()
+    for node in root.iter("node"):
+        a=node.attrib
+        if (a.get("package")!=APP or a.get("visible-to-user")!="true" or a.get("password")=="true"
+                or a.get("editable")=="true" or a.get("class","").endswith("EditText")):continue
+        text=" ".join(a.get("text","").split())
+        bounds=re.fullmatch(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]",a.get("bounds",""))
+        if not text or not bounds:continue
+        l,t,r,b=map(int,bounds.groups())
+        l,t,r,b=max(0,l),max(0,t),min(width,r),min(height,b)
+        if r<=l or b<=t:continue
+        region=[round(1000*l/width),round(1000*t/height),round(1000*r/width),round(1000*b/height)]
+        digest=hashlib.sha256(text.encode("utf-8")).hexdigest()
+        key=(digest,*region)
+        if key not in seen:
+            seen.add(key);rows.append(dict(sha256=digest,bounds=region))
+    return rows
+
+
 def observation(adb, component, png, *, capture=None):
     package = component.partition("/")[0]
     metadata={}
@@ -252,6 +299,7 @@ def observation(adb, component, png, *, capture=None):
     if not (0 < width <= 16384 and 0 < height <= 16384):
         raise Declined("Invalid display size")
     nodes, sensitive, blocked, focus_window = [], False, "", None
+    room_text=[]
     if package != APP or (capture and b'password="true"' in capture[3]) or capture:
         try:
             xml = capture[3] if capture else adb("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty", timeout=8)
@@ -264,6 +312,8 @@ def observation(adb, component, png, *, capture=None):
                 sensitive=True;nodes=[]
                 blocked={"authentication":"authentication","unverified-visible-window":"unavailable","unverified-focused-window":"unavailable"}.get(protection,"private")
             elif sensitive:blocked="private"
+            elif package==APP and capture and (focus_window or {}).get("package")==APP:
+                room_text=room_text_fingerprints(root,width,height)
         except (ValueError, ET.ParseError, RuntimeError, OSError, subprocess.TimeoutExpired):
             # Do not disclose a raw screen whose privacy/focus cannot be verified.
             sensitive=True;blocked="unavailable";nodes=[]
@@ -272,13 +322,15 @@ def observation(adb, component, png, *, capture=None):
         surface_fields.extend([focus_window["windowId"],focus_window["windowType"],focus_window["kind"]])
         if "rotation" in focus_window:surface_fields.append(focus_window["rotation"])
     surface=hashlib.sha256(json.dumps(surface_fields).encode()).hexdigest()
-    stamp=json.dumps([surface,nodes,sensitive,blocked],separators=(",",":"))
+    stamp=json.dumps([surface,nodes,sensitive,blocked]+([room_text] if room_text and not sensitive and not blocked else []),separators=(",",":"))
     result=dict(package=package,width=width,height=height,nodes=nodes,sensitive=sensitive,
                 canReplace=not sensitive and package != APP and supports_replace(adb),
                 surface=surface,blocked=blocked,view=hashlib.sha256(stamp.encode()).hexdigest(),**metadata)
     if focus_window:
         result["focusWindow"]=focus_window
         result["nativeComponent"]=component
+    if room_text and not sensitive and not blocked:
+        result["roomVisibleTextFingerprints"]=room_text
     return result
 
 
@@ -310,7 +362,10 @@ def position(args, suffix, state):
 def validate(cmd, state):
     if cmd.get("action") != "phone" or not isinstance(cmd.get("input", {}), dict):
         raise Declined("Invalid phone request")
-    if cmd.get("view") != state["view"]:
+    if "editorBinding" in cmd.get("input",{}):
+        try:validate_bound_edit(state,cmd.get("target"),cmd["input"])
+        except ValueError as error:raise Declined(str(error)) from error
+    elif cmd.get("view") != state["view"]:
         raise Declined("Screen changed, inspect it again")
     if state["sensitive"] and cmd.get("target") not in ("back", "home"):
         raise Declined("Private or unavailable screen, owner input needed")
@@ -333,16 +388,20 @@ def verify_window(adb,state,component,*,command=None,evidence=None):
         check=interaction.verify(proof,fresh,capture[4],command.get("target"),command.get("input"))
         if evidence is not None:evidence.update(check)
         if check["status"]!="verified":raise Declined(check["reason"])
+    elif "editorBinding" in (command or {}).get("input",{}):
+        fresh.update(device=state.get("device"),physical=state.get("physical"))
+        try:validate_bound_edit(fresh,command["target"],command["input"])
+        except ValueError as error:raise Declined(str(error)) from error
     else:
         for field in ("surface","view","focusWindow","sensitive","blocked"):
             if fresh.get(field)!=state.get(field):raise Declined("Android focused window changed")
     return component
 
 
-def same_foreground(adb, state):
+def same_foreground(adb, state, *, command=None):
     if state.get("focusWindow"):
         if state.get("sensitive"):raise Declined("Private Android window")
-        return verify_window(adb,state,state["nativeComponent"])
+        return verify_window(adb,state,state["nativeComponent"],command=command)
     component = focus(adb)
     if (component.partition("/")[0] != state["package"] or authentication(component)
             or hashlib.sha256(json.dumps([component, state["width"], state["height"]]).encode()).hexdigest()
@@ -451,7 +510,7 @@ def perform(adb, cmd, state):
                 and state["package"]!=APP and getattr(getattr(adb,"__self__",None),"mode",None)=="play"):
             if stream is None:
                 raise Declined("Exact editor entry awaits a fresh Android capture")
-            component=same_foreground(adb,state)
+            component=same_foreground(adb,state,command=cmd if bound else None)
             if target=="replace" and (not state.get("canReplace") or fields[0].get("editorState")!="text"):
                 raise Declined("Replacement needs a verified nonempty editor")
             if bound:

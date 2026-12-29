@@ -5,7 +5,7 @@ import math
 import re
 import uuid
 from urllib.parse import urlsplit
-from android.text_input import clean_text, editor_metadata, observed_editor, bound_edit, validate_bound_edit
+from android.text_input import clean_text, editor_metadata, observed_editor, bound_edit, validate_bound_edit, same_editor
 from android import interaction_proof as interaction
 
 ROOM = 'org.biomerte.room'
@@ -601,6 +601,18 @@ def observation(data):
         result['rotation']=rotation
         if focus is not None:result['focusWindow']['rotation']=rotation
     _app_metadata(data,result)
+    if name==ROOM and not sensitive and not blocked and (result.get('focusWindow') or {}).get('package')==ROOM and result.get('captureState')=='current':
+        raw=data.get('roomVisibleTextFingerprints')
+        if isinstance(raw,list):
+            rows=[]
+            for row in raw:
+                if not isinstance(row,dict):continue
+                digest,bounds=row.get('sha256'),row.get('bounds')
+                if (isinstance(digest,str) and re.fullmatch('[a-f0-9]{64}',digest) and isinstance(bounds,list)
+                        and len(bounds)==4 and all(type(v) is int and 0<=v<=1000 for v in bounds)
+                        and bounds[0]<bounds[2] and bounds[1]<bounds[3]):
+                    rows.append(dict(sha256=digest,bounds=list(bounds)))
+            if rows:result['roomVisibleTextFingerprints']=rows
     return result
 
 
@@ -1133,7 +1145,9 @@ def rebind(action, ui, frame=None):
     if 'editorBinding' in (action.get('input') or {}):
         try:
             validate_bound_edit(ui,action['target'],action['input'])
-            return action.get('view')==ui['view'] and action['target'] in targets(ui)
+            if action['target'] not in targets(ui):return False
+            action['view']=ui['view']
+            return True
         except ValueError:
             return False
     if action.get('interactionProof'):
@@ -1268,6 +1282,7 @@ class Handset:
                 ui.update(stale=True,blocked='unavailable',sensitive=True,nodes=[],package='',captureState='unavailable')
                 ui.pop('focusWindow',None)
                 ui.pop('foregroundAppIdentity',None);ui.pop('resumedAppIdentity',None)
+                ui.pop('roomVisibleTextFingerprints',None)
             return ui
 
     def public(self, now):

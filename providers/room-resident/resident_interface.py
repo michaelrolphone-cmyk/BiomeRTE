@@ -147,7 +147,7 @@ def schema(available,observation):
             add(action,fields={'delegation':resident_nova.schema()},required=['delegation'])
         elif action=='context_lookup':
             add(action, fields={'target':dict(type='string', pattern='^[a-z]+:[^<>]+$',
-                description='Exact local record reference or catalog:message:0 or catalog:memory:0. Use real IDs only.')},
+                description='Exact local record reference, catalog:message:0 or catalog:memory:0, or a supplied goal history reference. Use real IDs only.')},
                 required=['target'])
         elif action=='media_status':
             add(action,(),dynamic_target=True)

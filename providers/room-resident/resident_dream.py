@@ -157,7 +157,8 @@ def nova_context(world, worker=None, compute=None, *, since=None):
     recent = resident_nova._results(world.s.get('residentMind') or {})
     if recent:
         summary['latest'] = dict(_outcome(recent[-1]), goalId=g['id'])
-    summary['review'] = {k:g[k] for k in ('reportedThrough','lastReportAt') if k in g}
+    summary['review'] = resident_nova.review_coverage(g)
+    if 'lastReportAt' in g:summary['review']['lastReportAt']=g['lastReportAt']
     visible = next((r for r in reversed(recent) if r.get('operation') and
                     r.get('confidence') != 'not executed'), None)
     if visible:

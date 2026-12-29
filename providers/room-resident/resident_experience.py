@@ -22,6 +22,7 @@ def initialize(db,state,path=None):
     # A deep page previously rescanned and decoded the entire journal once
     # per selected operation while holding the world lock.
     db.execute(f'CREATE INDEX IF NOT EXISTS resident_review_episode ON {TABLE}({EPISODE_SQL},seq)')
+    db.execute(f"CREATE INDEX IF NOT EXISTS resident_review_goal ON {TABLE}(json_extract(body,'$.goalId'),seq)")
     db.execute('CREATE TABLE IF NOT EXISTS resident_experience_skill_links(note_id INTEGER,event_id INTEGER,PRIMARY KEY(note_id,event_id))')
     db.execute('CREATE INDEX IF NOT EXISTS resident_skill_by_event ON resident_experience_skill_links(event_id,note_id)')
     if existed:return
@@ -271,6 +272,24 @@ def review(db,cursor,byte_budget):
         if rows and used+size>byte_budget:break
         rows.append(dict(json.loads(text),id=seq));used+=size
     return dict(after=cursor,through=rows[-1]['id'] if rows else cursor,latest=latest,events=rows)
+
+def goal_page(db, goal_id, after, byte_budget):
+    """Page actual goal history by journal sequence; never invent old ordinals."""
+    rows=[];used=0;more=False
+    for seq,raw in db.execute("SELECT seq,body FROM "+TABLE+" WHERE json_extract(body,'$.goalId')=? AND seq>? ORDER BY seq",(goal_id,after)):
+        event=json.loads(raw)
+        item={k:event[k] for k in ("kind","goalRevision","ordinal","status","action","target","executed","confidence","goalOutcome","observationSource","at","operation") if k in event}
+        item.update(eventId=seq,reference="experience:"+str(seq))
+        size=len(encode(item).encode("utf-8"))
+        if rows and used+size>byte_budget:
+            more=True;break
+        rows.append(item);used+=size
+    if not rows and not db.execute("SELECT 1 FROM "+TABLE+" WHERE json_extract(body,'$.goalId')=? LIMIT 1",(goal_id,)).fetchone():
+        return None
+    return dict(goalId=goal_id,after=after,events=rows,
+                next="goal:"+goal_id+":"+str(rows[-1]["eventId"]) if more else None,
+                meaning="Actual retained historical records, not current world state. Each experience reference retrieves its original evidence. Old records without ordinals remain unnumbered.")
+
 
 def paired_review(db,cursor,byte_budget):
     """Page chronological evidence without separating a decision from its receipts."""

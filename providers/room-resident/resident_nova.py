@@ -109,6 +109,49 @@ def _prior_result(row):
     return result
 
 
+def _coverage(g):
+    # Legacy reportedThrough meant aggregate notification, not proof of
+    # individual outcome delivery. Do not retroactively invent evidence.
+    legacy=g.get("legacyAggregateThrough",g.get("reportedThrough",0) if "aggregateReportedThrough" not in g else 0)
+    aggregate=g.get("aggregateReportedThrough",legacy)
+    ranges=g.get("presentedOutcomeRanges",[])
+    contiguous=ranges[0][1] if ranges and ranges[0][0]==1 else 0
+    count=sum(b-a+1 for a,b in ranges)
+    return aggregate,ranges,contiguous,count,legacy
+
+
+def review_coverage(g):
+    aggregate,ranges,contiguous,count,legacy=_coverage(g)
+    result=dict(aggregateNoticeThrough=aggregate,detailPresentedThrough=contiguous,
+                detailPresentedRanges=deepcopy(ranges),detailPresentedCount=count,
+                unpresentedDetailCount=max(0,g.get("outcomes",0)-count),
+                meaning="Aggregate notice and individual outcome presentation are separate. These receipts do not establish model attention, understanding or success.")
+    if legacy:result["legacyAggregateThroughWithoutDetailReceipt"]=legacy
+    if g.get("id"):result["historyLookup"]="goal:"+g["id"]+":0"
+    return result
+
+
+def _review_receipt(goal):
+    review=goal.get("review") or {}
+    through=review.get("through")
+    if type(through) is not int or through<0:return None
+    ident=goal.get("id")
+    ordinals=sorted({row["ordinal"] for row in review.get("results",[]) if isinstance(row,dict)
+                        and row.get("goalId") in (None,ident)
+                        and type(row.get("ordinal")) is int and 0<row["ordinal"]<=through})
+    return dict(goalId=ident,goalRevision=goal.get("revision",0),through=through,presentedOrdinals=ordinals)
+
+
+def _merge_ranges(previous,ordinals):
+    combined=sorted([tuple(r) for r in previous]+[(n,n) for n in ordinals])
+    result=[]
+    for first,last in combined:
+        if result and first<=result[-1][1]+1:
+            result[-1][1]=max(result[-1][1],last)
+        else:result.append([first,last])
+    return result
+
+
 def view(mind, now, availability=None, device=None):
     g = mind.get("novaGoal") or {}
     result = dict(revision=g.get("revision", 0), worker=availability or "no worker observed",
@@ -123,7 +166,9 @@ def view(mind, now, availability=None, device=None):
               "guidance", "reason", "editVersion", "evidenceVersion", *delegation.VIEW_FIELDS):
         if k in g:
             result[k] = deepcopy(g[k])
-    pending = g["outcomes"] - g["reportedThrough"]
+    aggregate,_,_,_,_=_coverage(g)
+    pending = g["outcomes"] - aggregate
+    if g.get("outcomes"):result["reviewCoverage"]=review_coverage(g)
     due = pending and (pending >= g["reviewEvery"] or now-g["lastReportAt"] >= g["reviewSeconds"]
                        or g["state"] != "active")
     rows = _results(mind, device)
@@ -167,13 +212,14 @@ def view(mind, now, availability=None, device=None):
         elif last.get("confidence") == "input accepted":
             result["lastAttempt"] = "Input accepted. Assess observed effects separately from the desired result."
     if due:
-        batch = [r for r in rows if r["ordinal"] > g["reportedThrough"]]
+        batch = [r for r in rows if r["ordinal"] > aggregate]
         if any(r is result.get("lastOperation") for r in batch):
             result.pop("lastOperation")
         result["review"] = dict(through=g["outcomes"], newOutcomes=pending, results=batch,
                                 earlierInHistory=pending-len(batch),
-                                meaning="Compare actual changes with your aim. You may reconsider it. "
-                                        "All operations remain in experience history.")
+                                historyLookup="goal:"+g["id"]+":0",
+                                meaning="Aggregate notice through this outcome; only listed details are presented. "
+                                        "Earlier or omitted details remain locally recallable. Compare actual changes if useful.")
         result.pop("latest", None)
     return result
 
@@ -184,12 +230,28 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     observed = observation.get("novaGoal") or {}
     same = (observed.get("revision", 0) == g.get("revision", 0)
             and observed.get("id") == g.get("id"))
-    if g and same and observed.get("review"):
-        through = observed["review"]["through"]
-        if g["reportedThrough"] < through <= g["outcomes"]:
-            g.update(reportedThrough=through, lastReportAt=now)
-            history.put(world.db, dict(kind="physical review presented", thoughtId=ticket, at=now,
-                        goalId=g["id"], goalRevision=g["revision"], through=through))
+    if g and "aggregateReportedThrough" not in g:
+        # Upgrade legacy aggregate-only watermark without declaring any
+        # historical detail presented or changing the resident's goal.
+        aggregate,_,_,_,legacy=_coverage(g)
+        g.update(aggregateReportedThrough=aggregate,reportedThrough=0,
+                 presentedOutcomeRanges=[],legacyAggregateThrough=legacy)
+    receipt=observation.get("transportNovaReview",_review_receipt(observed))
+    if (g and same and receipt and receipt.get("goalId")==g["id"] and
+            receipt.get("goalRevision")==g["revision"] and
+            type(receipt.get("through")) is int and 0<=receipt["through"]<=g["outcomes"]):
+        aggregate,previous,_,_,legacy=_coverage(g)
+        ordinals=[n for n in receipt.get("presentedOrdinals",[]) if type(n) is int and 0<n<=receipt["through"]]
+        merged=_merge_ranges(previous,ordinals)
+        new_aggregate=max(aggregate,receipt["through"])
+        if new_aggregate!=aggregate or merged!=previous:
+            detail_through=merged[0][1] if merged and merged[0][0]==1 else 0
+            g.update(aggregateReportedThrough=new_aggregate,reportedThrough=detail_through,
+                     presentedOutcomeRanges=merged,legacyAggregateThrough=legacy,lastReportAt=now)
+            history.put(world.db,dict(kind="physical review presented",thoughtId=ticket,at=now,
+                goalId=g["id"],goalRevision=g["revision"],through=detail_through,
+                aggregateThrough=new_aggregate,presentedOrdinals=sorted(set(ordinals)),
+                coverage=review_coverage(g)))
     if not isinstance(update, dict) or not update:
         return None
     if not same:
@@ -202,7 +264,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     changed = goal != g.get("goal")
     continuing = (update.get("change") == "revise" or
                   (intention and intention == g.get("intentionId") and update.get("change") != "replace"))
-    replacing = not g or (changed and not continuing)
+    replacing = not g or update.get("change") == "replace" or (changed and not continuing)
     if g and update.get("state") not in ("paused", "ended"):
         if observed.get("editVersion", 0) != g.get("editVersion", 0):
             return "Newer guidance is in effect. This proposal was superseded."
@@ -221,7 +283,8 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     if not replacing and state == "active" and observed.get("state") != g.get("state") and "state" in update:
         return "Physical status changed since observation. The current status is available."
     new = dict(g) if not replacing else dict(id=uuid.uuid4().hex, outcomes=0, recent=[],
-            reportedThrough=0, lastReportAt=now, reviewEvery=REVIEW_EVERY, reviewSeconds=REVIEW_SECONDS)
+            reportedThrough=0, aggregateReportedThrough=0, presentedOutcomeRanges=[], legacyAggregateThrough=0,
+            lastReportAt=now, reviewEvery=REVIEW_EVERY, reviewSeconds=REVIEW_SECONDS)
     new.update(goal=goal, state=state)
     if changed and g and not replacing:
         new["priorWork"] = {k:g[k] for k in ("id", "revision", "goal", "state", "objective") if k in g}
@@ -286,7 +349,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     else:
         new.pop("reason", None)
     # Advice affects the next perception, without invalidating a selection.
-    redirects = changed or objective_changed or state != g.get("state")
+    redirects = replacing or changed or objective_changed or state != g.get("state")
     new.update(revision=g.get("revision", 0)+int(redirects),
                editVersion=g.get("editVersion", 0)+1, thoughtId=ticket, updated=now)
     if not redirects:
@@ -322,6 +385,7 @@ def _record(g, row):
     # The full trace lives in the indexed experience journal. Keep only a
     # compact rolling excerpt in the state serialized on every world tick.
     del g["recent"][:-8]
+    return excerpt["ordinal"]
 
 
 def started(world, activity, origin, now):
@@ -405,7 +469,7 @@ def completed(world, activity, event):
         compact["interactionValidation"] = summary(compact["interactionValidation"])
     resident_progress.record(mind, compact)
     if g["id"] == origin["goalId"]:
-        _record(g, row)
+        event["ordinal"]=_record(g, row)
     elif (g.get("priorWork") or {}).get("id") == origin["goalId"]:
         g["priorWork"]["latest"] = _prior_result(compact)
 
@@ -430,7 +494,7 @@ def _notice(world, g, origin, status, now, operation=None, placement=None, *, ou
         from android.interaction_proof import summary
         compact["interactionValidation"] = summary(compact["interactionValidation"])
     resident_progress.record_selection(world.s["residentMind"], compact)
-    _record(g, row)
+    row["ordinal"]=_record(g, row)
     history.put(world.db, dict(row, kind="physical selection", source="resident SenseNova", **origin))
     world.persist()
 

@@ -2053,7 +2053,7 @@ def resident_context(observation):
         o['android']={k:ui[k] for k in ('package','apps','catalog','device','online','blocked','canCompose','canReplace','sensitive','result',
                                         'observedAt','observationAgeSeconds','capturedAt','frameSequence','stale','width','height','rotation',
                                         'captureState','captureReason','appIdentities','appIdentitiesObservedAt',
-                                        'foregroundAppIdentity','resumedAppIdentity') if k in ui}
+                                        'foregroundAppIdentity','resumedAppIdentity','roomVisibleTextFingerprints') if k in ui}
         if ui.get('focusWindow') and not (ui.get('sensitive') or ui.get('blocked')):
             o['android']['focusWindow']=ui['focusWindow']
         o['android']['nodes']=[{k:n[k] for k in ('label','x','y','editable','focused','clickable','selected','checked','hint','bounds','editorState','textUnits','showingHint') if k in n}

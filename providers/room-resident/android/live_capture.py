@@ -281,7 +281,12 @@ class Capture:
         deadline=time.monotonic()+5 if operation_id is not None else None
         stamp,data=self.editor_frame(time.monotonic(),deadline)
         actual,before,identity=self.editor_details(data,component)
-        if actual!=field:
+        if operation_id is not None:
+            keys=("editorId","inputType","multiline","maxTextLength","editorState","showingHint","textUnits","label","hint")
+            if any(actual.get(k)!=field.get(k) for k in keys):
+                raise handset.Declined("Editor changed before text entry")
+            field=actual
+        elif actual!=field:
             raise handset.Declined("Editor changed before text entry")
         expected=text if replace else before+text
         if operation_id is not None and (not field.get("editorId") or expected==before):
