@@ -167,9 +167,57 @@ function readings(meshes,seams,dt){
   return {...totals,totalJ,peakStrain,normalForceN};
 }
 
+// A witness belongs to its exact private static endpoint. It may supply
+// the next projection's active pairs or a repeated read only while every
+// retained particle endpoint, topology and contact configuration matches.
+// A new geometry/history or a changed object identity simply re-audits.
+// This is private still reconstruction; no state crosses shutters.
+const staticAuditCustody=new WeakMap();
+function vectorSnapshot(points){
+  const out=new Float64Array(points.length*3);
+  for(let i=0;i<points.length;i++){const v=points[i];out[3*i]=v.x;out[3*i+1]=v.y;out[3*i+2]=v.z;}
+  return out;
+}
+function sameVectors(points,values){
+  return points.length*3===values.length&&points.every((v,i)=>v.x===values[3*i]&&v.y===values[3*i+1]&&v.z===values[3*i+2]);
+}
+function faceSnapshot(faces){
+  const out=new Uint32Array(faces.length*3);
+  for(let i=0;i<faces.length;i++)out.set(faces[i],3*i);
+  return out;
+}
+function sameFaces(faces,values){
+  return faces.length*3===values.length&&faces.every((f,i)=>f[0]===values[3*i]&&f[1]===values[3*i+1]&&f[2]===values[3*i+2]);
+}
+const materialKey=m=>JSON.stringify([m.material,m.fit??null,m.stepSeconds??null,m.revision??null]);
+// Static projection changes only p/prev and contact bookkeeping; authored
+// charts, seams, fixed skin and rigid shapes are private immutable inputs.
+// Retain identity even for these unchanged reference objects, so custody
+// cannot accidentally be used for a different topology or camera.
+export function captureAuditBoundary(meshes,skin,shapes,seams,dt){
+  return {skin,skinRevision:skin.sweepRevision,shapes,seams,dt,rows:meshes.map(m=>({
+    m,faces:m.faces,faceIndices:faceSnapshot(m.faces),uv:m.uv,charts:m.faceCharts,
+    chartCount:m.faceCharts?.size,root:m.root,key:materialKey(m),
+    p:vectorSnapshot(m.p),prev:vectorSnapshot(m.prev)
+  }))};
+}
+export function captureAuditBoundaryMatches(boundary,meshes,skin,shapes,seams,dt){
+  return !!boundary&&boundary.skin===skin&&boundary.skinRevision===skin.sweepRevision&&boundary.shapes===shapes&&
+    boundary.seams===seams&&boundary.dt===dt&&boundary.rows.length===meshes.length&&boundary.rows.every((r,i)=>{
+      const m=meshes[i];
+      return r.m===m&&r.faces===m.faces&&sameFaces(m.faces,r.faceIndices)&&r.uv===m.uv&&r.charts===m.faceCharts&&
+        r.chartCount===m.faceCharts?.size&&r.root===m.root&&r.key===materialKey(m)&&sameVectors(m.p,r.p)&&sameVectors(m.prev,r.prev);
+    });
+}
+function auditPairReuse(q,meshes,skin,shapes,seams,dt){
+  const cached=staticAuditCustody.get(q);
+  return cached&&captureAuditBoundaryMatches(cached.boundary,meshes,skin,shapes,seams,dt)?cached:null;
+}
+
 // Diagnostic mode only. A final bad witness invalidates the whole result.
 // Never push vertices around after a checked material solve.
-function audit(meshes,skin,triangles,shapes,seams,dt){
+function audit(meshes,skin,triangles,shapes,seams,dt,stats){
+  const began=performance.now();if(stats)stats.audits++;
   const {body,self,between}=auditOutfit(meshes,seams,triangles);
   let maximumM=0,violations=0,uncertain=0;
   const check=depth=>{
@@ -183,11 +231,14 @@ function audit(meshes,skin,triangles,shapes,seams,dt){
   }
   // Use the proposed geometry at both endpoints for a static gap query.
   // Keep the actual incoming velocity in the material solve and readings.
-  const old=meshes.map(m=>m.prev);
+  const old=meshes.map(m=>m.prev);let softPairs;
   try{
     for(const m of meshes)m.prev=m.p;
     const trial={seamAdjacency:placementSeams(meshes,seams).adjacency};
-    collect(softContacts(meshes,constraints,dt,null,trial,null,true));
+    const soft=softContacts(meshes,constraints,dt,null,trial,null,true);
+    collect(soft);
+    // No point locations or witness weights leave this private cache.
+    softPairs=soft.witnesses.filter(w=>w.depth>1e-8).map(w=>[w.a,w.b]);
     collect(kinematicSurfaceContacts(meshes,constraints,skin,dt,{collectOnly:true}));
     const probe=vector();
     for(const m of meshes){
@@ -199,14 +250,17 @@ function audit(meshes,skin,triangles,shapes,seams,dt){
       }
     }
   }finally{meshes.forEach((m,i)=>{m.prev=old[i];});}
-  return {body,self,between,violations,maximumM,uncertain};
+  const result={body,self,between,violations,maximumM,uncertain};
+  staticAuditCustody.set(result,{boundary:captureAuditBoundary(meshes,skin,shapes,seams,dt),softPairs});
+  if(stats)stats.auditMs+=performance.now()-began;
+  return result;
 }
 
 // The frozen body cannot supply work by moving. A nominal thickness
 // residual is a placement inconsistency, not a 1/dt contact impulse.
 // Move the two stored velocity endpoints together in this PRIVATE scene,
 // without integrating time, committing strain history or claiming force.
-export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,handles,dt,initial){
+export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,handles,dt,initial,stats=null){
   const original=meshes.map(m=>({p:copy(m.p),prev:copy(m.prev),contacts:structuredClone(m.contacts),contactNodes:structuredClone(m.contactNodes),estimate:structuredClone(m.contactEstimate)}));
   const joins=placementSeams(meshes,seams),shells=meshes.map(constraints),links=joins.links;
   const held=handles.map(h=>({h,a:binding(meshes,h)}));
@@ -269,11 +323,14 @@ export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,h
   }
   // Only existing geometric witnesses and the existing contact projection
   // kernels determine placement. No synthetic pins or virtual body motion.
-  function project(){
+  function project(q){
+    const cached=auditPairReuse(q,meshes,skin,shapes,seams,dt);
     for(const m of meshes)m.prev=m.p;
-    const trial={seamAdjacency:joins.adjacency};
-    const soft=softContacts(meshes,constraints,dt,null,trial,null,true),active=new Set();
-    for(const w of soft.witnesses)if(w.depth>1e-8){join(w.a,w.b);if(index.has(w.a))active.add(w.a);if(index.has(w.b))active.add(w.b);}
+    const trial={seamAdjacency:joins.adjacency},active=new Set();
+    const pairs=cached?cached.softPairs:softContacts(meshes,constraints,dt,null,trial,null,true).witnesses
+      .filter(w=>w.depth>1e-8).map(w=>[w.a,w.b]);
+    if(cached&&stats)stats.softAuditsReused++;
+    for(const [a,b] of pairs){join(a,b);if(index.has(a))active.add(a);if(index.has(b))active.add(b);}
     // Do not keep changing a different article after its true endpoint
     // already satisfies the existing physical gap criterion.
     if(active.size)softContacts(meshes.filter(m=>active.has(m)),constraints,dt,null,trial);
@@ -320,12 +377,12 @@ export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,h
   function projectToClear(q){
     if(!rawClear(q))return null;
     while(!clear(q)&&iterations<96){
-      const prior=positions();project();iterations++;
-      const next=audit(meshes,skin,triangles,shapes,seams,dt);
+      const prior=positions();project(q);iterations++;
+      const next=audit(meshes,skin,triangles,shapes,seams,dt,stats);
       if(rawClear(next)&&better(next,q)){q=next;continue;}
       const proposed=positions(),move=movement(prior,proposed);let progress=false;
       for(let f=.5;move*f>Number.EPSILON;f*=.5){
-        blend(prior,proposed,f);const trial=audit(meshes,skin,triangles,shapes,seams,dt);
+        blend(prior,proposed,f);const trial=audit(meshes,skin,triangles,shapes,seams,dt,stats);
         if(rawClear(trial)&&better(trial,q)){q=trial;progress=true;break;}
       }
       if(!progress){set(prior);return null;}
@@ -341,6 +398,7 @@ export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,h
   // that cost honestly, then seek a passive feasible endpoint per actual
   // contact-connected component with the original shell metric.
   const placement=structuredClone(current);
+  if(stats)stats.energyStageStartedAtAudit=stats.audits;
   for(let pass=0;pass<96;pass++){
     const offenders=current.components.filter(r=>r.deltaJ>r.toleranceJ);
     if(!offenders.length)return {...current,placement};
@@ -350,12 +408,13 @@ export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,h
       const prior=positions(),old=e,oldQ=q,oldLedger=current;
       let accepted=false;
       for(const method of ["gradient","shell"])for(let horizon=H;horizon>Number.EPSILON&&!accepted&&iterations<96;horizon*=.5){
+        if(stats)stats.energyAttempts++;
         set(prior);relax(selected,horizon,method);
         const proposed=positions(),move=movement(prior,proposed);
         if(move<=Number.EPSILON)break;
         for(let f=1;move*f>Number.EPSILON;f*=.5){
           blend(prior,proposed,f);
-          const trial=audit(meshes,skin,triangles,shapes,seams,dt);
+          const trial=audit(meshes,skin,triangles,shapes,seams,dt,stats);
           const checked=projectToClear(trial);
           if(!checked)continue;
           const after=completeEnergy(),result=ledger(after,checked,iterations);
@@ -380,7 +439,7 @@ export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,h
 }
 
 export function refineCaptureMaterial({body,room,state}){
-  const start=performance.now(),report={status:'unresolved'};
+  const start=performance.now(),stats={audits:0,auditMs:0,softAuditsReused:0,wholeAuditsReused:0,energyAttempts:0},report={status:'unresolved',auditStats:stats};
   try{
     const {sim,matrix}=body.captureSimulation?.()??{},wardrobe=sim?.wardrobeTextiles;
     const sheet=room.quiltPhysics.sheet,shop=room.textiles.shop;
@@ -423,12 +482,16 @@ export function refineCaptureMaterial({body,room,state}){
       acceptedFaces:physicalFaces.reduce((sum,v)=>sum+v.accepted,0),
       authoredFaces:physicalFaces.reduce((sum,v)=>sum+v.authored,0),
       adaptiveArticles:articles.filter(a=>a.binding).length});
-    const sample=()=>({...readings(meshes,seams,dt),contact:audit(meshes,skin.world,triangles,shapes,seams,dt)});
+    const sample=previous=>{
+      const cached=previous&&auditPairReuse(previous,meshes,skin.world,shapes,seams,dt);
+      if(cached)stats.wholeAuditsReused++;
+      return {...readings(meshes,seams,dt),contact:cached?previous:audit(meshes,skin.world,triangles,shapes,seams,dt,stats)};
+    };
     report.before=sample();
     if(report.before.contact.violations){
-      report.reconstruction=reconstructCaptureClearance(meshes,skin.world,triangles,shapes,seams,handles,dt,report.before.contact);
+      report.reconstruction=reconstructCaptureClearance(meshes,skin.world,triangles,shapes,seams,handles,dt,report.before.contact,stats);
       requireCapture(report.reconstruction.status==='resolved','Unresolved static capture contact or energy');
-      report.reconstructed=sample();
+      report.reconstructed=sample(report.reconstruction.contact);
     }
     const solveAt=performance.now();
     // A shutter has no prescribed extra time. Select an independently
@@ -438,7 +501,9 @@ export function refineCaptureMaterial({body,room,state}){
     const staticProof=report.reconstruction;
     const staticExposure=staticProof?.status==='resolved'&&staticProof.staticAttachments.checked;
     if(staticExposure){
-      report.after=sample();
+      // No material, topology, force or time changes between these two
+      // readings. Reuse the exact verified reconstructed endpoint.
+      report.after=report.reconstructed;stats.wholeAuditsReused++;
       const q=report.after.contact;
       requireCapture(!q.body&&!q.self&&!q.between&&!q.violations&&!q.uncertain,'Unresolved static exposure contact');
       Object.assign(report,{method:'zero-time-reconstruction',checked:true,maximumRefinementStepSeconds:dt,dt:0,
@@ -492,6 +557,7 @@ export function refineCaptureMaterial({body,room,state}){
     Object.defineProperties(report,{articles:{value:posed},skin:{value:skin.local}});
     report.status='resolved';
   }catch(error){report.reason=String(error.message??error);}
+  if(stats.energyStageStartedAtAudit!==undefined)stats.energyAudits=stats.audits-stats.energyStageStartedAtAudit;
   report.elapsedMs=performance.now()-start;
   return report;
 }

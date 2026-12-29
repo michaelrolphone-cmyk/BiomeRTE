@@ -98,7 +98,7 @@ def admit(plan,frames,path,ordinal,frame,raster=None,*,retained=False,stamp_path
     # payloads, contact points, error traces or paths in a public receipt.
     def metrics(values):
         result={k:v for k,v in values.items() if _number(v) or isinstance(v,bool)}
-        for k in ('before','after','contact','metrics','reconstruction','placement','staticAttachments'):
+        for k in ('before','after','contact','metrics','reconstruction','placement','staticAttachments','auditStats'):
             if isinstance(values.get(k),dict):result[k]=metrics(values[k])
         for key,allowed in (
             ('status',('resolved','unresolved','retained-source')),
