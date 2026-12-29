@@ -68,3 +68,53 @@ class DurableOwnerQueue(unittest.TestCase):
         with self.w.db:views.request(self.w.db,req,retained_required=True)
         changed=deepcopy(req);changed['view']['matrix'][12]+=.1
         with self.assertRaisesRegex(ValueError,'conflict'):views.request(self.w.db,changed,retained_required=True)
+
+
+    def test_actual_distinct_material_sources_retain_old_shutter_across_ack_and_restart(self):
+        import os,subprocess
+        provider=Path(__file__).resolve().parents[1]
+        subprocess.run(['node','--test','tests/accepted-capture-boundary.test.mjs'],cwd=provider,check=True,
+                       env={**os.environ,'ROOM_CAPTURE_AB_TEST_DIR':str(self.data)},capture_output=True)
+        docs=[json.loads((self.data/f'source-{i}.json').read_text()) for i in range(2)]
+        self.assertEqual(docs[0]['state']['clock'],docs[1]['state']['clock'])
+        self.assertNotEqual(docs[0]['state']['quiltSurface']['seq'],docs[1]['state']['quiltSurface']['seq'])
+        self.w.s={'roomRevision':'neutral'}
+        source=[]
+        def add(i):
+            doc=docs[i];source.append(scenes.save_retained(self.w,self.data,gzip.compress(json.dumps(doc,separators=(',',':')).encode())))
+            with self.w.db:scenes.capture_delivered(self.w.db,'viewer',source[i]['id'])
+        add(0)
+        def request(i,s,view):
+            return dict(id=f'{i+100:032x}',lens='room',width=32,height=48,sourceId=source[s]['id'],sourceClock=source[s]['clock'],view=view)
+        first=request(1,0,docs[0]['testView'])
+        second=request(2,0,docs[0]['testView2'])
+        with self.w.db:views.request(self.w.db,first,retained_required=True)
+        self.assertEqual(views.pending_source(self.w.db),first['id'])
+        add(1)
+        third=request(3,1,docs[1]['testView'])
+        with self.w.db:
+            # Earlier/current ACK cannot erase a newer in-flight delivery.
+            scenes.acknowledge_delivery(self.w.db,'viewer',source[0]['id'],set())
+            # B painted while second A shutter POST has not been delivered.
+            scenes.acknowledge_delivery(self.w.db,'viewer',source[1]['id'],{source[0]['id']})
+        scenes.prune_retained(self.w,self.data,set())
+        self.assertTrue(all(scenes._path(self.data,x['digest']).is_file() for x in source))
+        # Browser refresh after B ACK; its exact A request is retried by ID.
+        self.w.db.close();db=sqlite3.connect(self.data/'room.sqlite');db.row_factory=sqlite3.Row
+        self.addCleanup(db.close);self.w.db=db
+        for req in (first,second,third,second,third):
+            with db:self.assertEqual(views.request(db,req,retained_required=True)['status'],'queued')
+        self.assertEqual(db.execute('SELECT count(*) FROM owner_view_captures').fetchone()[0],3)
+        digests=[]
+        for req,i in ((first,0),(second,0),(third,1)):
+            r=scenes.bind_retained(self.w,self.data,req,source[i])
+            self.assertEqual(scenes.bind_retained(self.w,self.data,req,source[i]),r)
+            frozen=json.loads(scenes.read_snapshot(self.data,r['digest']))
+            self.assertEqual(frozen['physical'],docs[i]['physical'])
+            self.assertEqual(frozen['state']['quiltSurface']['seq'],docs[i]['state']['quiltSurface']['seq'])
+            self.assertEqual(frozen['camera']['matrix'],req['view']['matrix'])
+            digests.append(r['digest'])
+        self.assertEqual(len(set(digests)),3)
+        with db:scenes.acknowledge_delivery(db,'viewer',source[1]['id'],set())
+        scenes.prune_retained(self.w,self.data,set())
+        self.assertTrue(scenes._path(self.data,source[0]['digest']).is_file(),'durable request ref protects A after pending ACK clears')

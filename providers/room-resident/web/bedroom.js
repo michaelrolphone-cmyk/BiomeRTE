@@ -1,4 +1,3 @@
-import {roomTextileResolution} from './room_textile_lod.js';
 import {immediate,runScene} from './textile_async.js';
 // Dimensions are metres. Local furniture coordinates face +Z. Keep contact points
 // in sync with the resident rig and navigation model when moving interaction props.
@@ -1302,11 +1301,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     readings(){
       if(writing)return [];
       const sheet=quiltPhysics.sheet,shop=textiles.shop;
-      const reading=(mesh,report)=>{
-        const r=textileReading(mesh,report?.accepted===false?report:undefined);
-        if(r)r.physicalLOD=roomTextileResolution(mesh);
-        return r;
-      };
+      const reading=(mesh,report)=>textileReading(mesh,report?.accepted===false?report:undefined);
       const quilt=sheet&&reading(sheet.mesh,sheet.integration);
       if(quilt){
         const asleep=!quiltPhysics.awake(),retained=asleep&&sheet.retainedSleep;
@@ -1317,7 +1312,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
         ...(shop?.meshes??[]).map(m=>reading(m,shop.observation.integration))].filter(Boolean);
     }
   };
-  let writing=false;
+  let writing=false,acceptedCaptureBoundary=null;
   function update(...args){
     if(writing)throw Error('Room transaction already in progress');
     return immediate(updateSteps(...args));
@@ -1326,7 +1321,15 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     if(writing)throw Error('Room transaction already in progress');
     writing=true;
     try{
-      return await runScene(due=>updateSteps(state,clock,body,authority,due,transport),present);
+      return await runScene(due=>updateSteps(state,clock,body,authority,due,transport),async event=>{
+        // The generator is suspended after a jointly checkpointable
+        // physical interval. This token expires before the next step.
+        const boundary=event?.acceptedBoundary&&event.checkpoint?Object.freeze({checkpoint:event.checkpoint}):null;
+        if(!boundary)return present?.(event);
+        acceptedCaptureBoundary=boundary;
+        try{return await present?.({...event,acceptedCaptureBoundary:boundary});}
+        finally{acceptedCaptureBoundary=null;}
+      });
     }catch(error){
       textiles.invalidate();quiltPhysics.invalidate();
       throw error;
@@ -1422,7 +1425,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     ceilingLight.shadow.dispose();
     mirrors.forEach(m=>m.dispose());
   }
-  return {root, get writing(){return writing;}, update, updateAsync, prepareCapture, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,textileSensors,withObserverShadows,
+  return {root, get writing(){return writing;}, get acceptedCaptureBoundary(){return acceptedCaptureBoundary;}, update, updateAsync, prepareCapture, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,textileSensors,withObserverShadows,
     object:id=>items.get(id)?.pivot,
      contactShapes:state=>collisionShapes(catalog,state.objects||{}, {},items)};
 }
@@ -1526,7 +1529,6 @@ function buildRing(parent,{part,cylinder,box,brass,pack}){
     diffuser.emissiveIntensity=2.8*power;
   };
 }
-
 
 // Read the same accepted solve as the body report. The durable workshop
 // packet is throttled and can otherwise lag the hand by several frames.

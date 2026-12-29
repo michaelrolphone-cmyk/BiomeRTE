@@ -148,15 +148,18 @@ function identity(state){
     'distance','objects','fabricHold','fabricOperation','textileOperation','grip','jointOffsets','nativeBodyPose'];
   return JSON.parse(JSON.stringify(fields(state,keys)));
 }
-function available(room,body){
-  requireState(!room.writing&&!body.writing,'in-flight solve');
+export function completedCaptureBoundary(room,body,boundary){
+  return !body.writing&&(!room.writing||!!boundary&&room.acceptedCaptureBoundary===boundary);
+}
+function available(room,body,boundary){
+  requireState(completedCaptureBoundary(room,body,boundary),'in-flight solve');
 }
 // Capture only: the source camera may omit the instanced fibre shader.
 // It has no physical nodes. The destination regenerates its atlas from the
 // exact solved ribbons. Ordinary host migrations still compare every node.
 const fibreInstance=o=>o.geometry?.isInstancedBufferGeometry&&o.geometry.attributes.guide24;
-function read({room,body,state,wall=performance.now()/1000,captureOnly=false}){
-  available(room,body);
+function read({room,body,state,wall=performance.now()/1000,captureOnly=false,acceptedCaptureBoundary=null}){
+  available(room,body,captureOnly?acceptedCaptureBoundary:null);
   const quilt=room.quiltPhysics.checkpoint(mesh);
   const textiles=room.textiles.checkpoint(mesh);
   requireState(quilt.sheet?quilt.seq>=(state.quiltSurface?.seq??0):!state.silk,'quilt boundary');
@@ -165,11 +168,21 @@ function read({room,body,state,wall=performance.now()/1000,captureOnly=false}){
   const exclude=captureOnly?fibreInstance:null;
   return {wall,quilt,textiles,body:body.checkpoint({mesh,exclude,native:sim=>native(sim,exclude)})};
 }
+// Older durable producers supply their row directly. The regular execution
+// checkpoint wraps the pattern beside the garment selection metadata.
+function wardrobePattern(body){
+  const w=body.native?.garments?.textiles;
+  return w?.format==='wardrobe-physical/1'?w:w?.pattern;
+}
 // Read the immutable drafting reference before enrolling the destination.
 // Only the rig uses it. It must never appear on a viewer or model channel.
 export function cutOrigin(snapshot,state){
   requireState(snapshot?.format===format&&same(snapshot.identity,identity(state)),'world boundary');
-  const raw=snapshot.payload.body.native?.garments?.textiles?.pattern?.cut;
+  const pattern=wardrobePattern(snapshot.payload.body);
+  // The durable format owns the original material charts and their full
+  // physical history. Bind those directly, without remeasuring this pose.
+  if(pattern?.format==='wardrobe-physical/1')return decode(pattern);
+  const raw=pattern?.cut;
   if(raw===undefined)return;
   const cut=decode(raw);
   requireState(cut?.points instanceof Float64Array&&cut.addresses instanceof Uint32Array&&
@@ -193,9 +206,10 @@ function apply({room,body,state,captureOnly=false},data,wall,undo){
 // Read back actual solver bindings, including the sources of velocity and
 // contact history. Exclude destination monotonic times and profile counters.
 export function verificationFields({body,quilt,textiles}){
-  const native=body.native?.native,articles=body.native?.garments?.textiles?.entries;
+  const native=body.native?.native,pattern=wardrobePattern(body);
+  const articles=pattern?.format==='wardrobe-physical/1'?pattern.entries:body.native?.garments?.textiles?.entries;
   return {pose:body.pose,tissue:native?.buffers,skin:native?.skin,nativeContact:native?.contact,
-    posed:native?.posed,material:articles?.map(a=>[a.mesh,a.factors,a.support,a.world,
+    posed:native?.posed,material:articles?.map(a=>[a.physical??a.mesh,a.factors,a.support,a.world,
       ...(a.adaptive?[a.links,a.adaptive]:[])]),
     quilt:quilt.sheet?.mesh,grip:quilt.sheet?.grip,viewerGrip:quilt.sheet?.viewerGrip,
     clock:quilt.sheet?[quilt.materialClock.attemptedSteps,quilt.materialClock.acceptedSteps]:null,
@@ -229,6 +243,8 @@ export async function restorePhysical(ctx,snapshot){
   try{
     apply(ctx,data,wall,undo);
     const current=encode(read(ctx));
+    if(ctx.captureOnly)requireState(same(wardrobePattern(current.body),
+      wardrobePattern(snapshot.payload.body)),'readback wardrobe pattern');
     if(ctx.captureOnly)requireState(same(current.body.native?.native?.fastening,snapshot.payload.body.native?.native?.fastening),
       'readback fastening');
     if(ctx.captureOnly)requireState(same(current.body.native?.locks,snapshot.payload.body.native?.locks),
