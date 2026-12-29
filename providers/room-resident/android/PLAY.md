@@ -91,10 +91,25 @@ The launcher's hardware-independent tests run with `python3 -m unittest discover
 
 ### Live display
 
-The Play supervisor builds RoomCapture.java with javac and SDK d8, then runs
-one UiAutomation session over the selected emulator's ADB pipe. The bridge
-retains only the newest JPEG and hierarchy pair. It sends checked pixels and
-controls together, clearing the viewer for unavailable or private surfaces.
-No extra network listener is needed. A stopped capture process falls back to
-checked snapshots until the next supervised bridge restart. Check the phone
-supervisor log for "Persistent Play capture started" or a fallback notice.
+The Play supervisor compiles RoomCapture.java with javac and SDK d8. One
+UiAutomation session pairs the focused accessibility tree with a screenshot
+and logical display size and rotation. The host drains this ADB pipe
+independently of commands. No new network listener is required.
+
+During a task handoff, the owner can see a stale indicator over the last
+public picture. Old controls are unavailable to the resident. Locked and
+private views clear the public canvas. The separate owner sign-in path
+above still requires the paused owner session. A receipt records input.
+Only a fresh correlated view can show the effect.
+
+If capture stops, the supervisor uses checked snapshots and retries the
+capture worker. A lost session can reconnect while the emulator continues
+to run. Check the supervisor log for `Persistent Play capture started`,
+`Play capture reset` or `Recovering Android service`. For [diagnostics and
+isolated tests](../ANDROID_CONTINUITY.md), preserve the existing Play
+profile, accounts and verification files.
+
+The next normal emulator startup selects half the logical host CPUs with
+a two-core floor and four-core ceiling. Guest RAM defaults to 3072 MiB.
+`ROOM_ANDROID_CORES` and `ROOM_ANDROID_MEMORY_MB` override these values in
+the supervisor environment. Neither setting changes a running guest.
