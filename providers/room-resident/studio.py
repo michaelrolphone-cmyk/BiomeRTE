@@ -416,7 +416,7 @@ def start_still_refinement(world,row,plan,now=None):
     started=time.time() if now is None else now
     budget=physical_budget_seconds()
     plan=dict(plan,stillRefinementStartedAt=started,stillRefinementDeadline=started+budget,
-              stillRefinementPreferRayAt=started+min(25.,budget))
+              stillRefinementPreferRayAt=started+min(20.,budget))
     with world.lock,world.db:
         changed=world.db.execute("UPDATE renders SET recipe=? WHERE id=? AND attempt=? AND status='rendering'",
             (json.dumps(plan,allow_nan=False,separators=(',',':')),row['id'],row['attempt']))
@@ -430,9 +430,9 @@ def refinement_expired(channel):
 
 
 def reserve_due(channel):
-    # The measured eight-sample ray pass plus setup took ~28–33s. Prefer
+    # The measured eight-sample ray pass plus setup took ~28–35s. Prefer
     # lighting the genuine retained shutter when the result is available
-    # after 25s. A cold restore may use the full 60s physical window.
+    # after 20s. A cold restore may use the full 60s physical window.
     prefer=channel.plan.get('stillRefinementPreferRayAt')
     return (prefer is not None and (time.time()>=prefer or time.monotonic()>=channel.refinement_preferred_until)
             and (channel.folder/'retained.bin').is_file() and (channel.folder/'retained.physical.json').is_file())
