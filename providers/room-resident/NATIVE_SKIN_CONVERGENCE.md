@@ -2,7 +2,7 @@
 
 PR [362](https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/362) · [exact source inventory](benchmarks/results/native-skin-inventory.json) · [prior M2 trial](ATTENTION_LOD.md)
 
-**The enrolled room has not demonstrated three accepted updates per second.** The M2 measurements below separate restored clothing from the small moving-surface control. The active resident was never used as a test driver. No live catalog was installed.
+**The three-per-second goal was missed.** One accepted 22.22 ms update took 936 s in the four-lane run and 1,226 s in the single-lane diagnostic run. Neither produced a completed warm interval by the first collection. The M2 measurements below separate restored clothing from the small moving-surface control. The active resident was never used as a test driver. No live catalog was installed.
 
 ## Which state was measured
 
@@ -21,7 +21,28 @@ This checkpoint protects 98.06% of shorts vertices. On 21,466 extending and 7,94
 
 ## Enrolled qualification boundary
 
-The first private attempt used 5cc8a81 on the durable browser with the binding patch, four CPU lanes and the 60 mm policy. More than ten minutes after the run started it had emitted only its policy record. A diagnostic run at 1df8905 used one lane on the identical backup. Concurrent low-priority diagnostics are excluded from speed comparisons. Production warm ms per acceptance and simulated seconds per wall second require a completed first interval followed by at least one measured warm interval. No warm receipt was available in this measurement window.
+The [enrolled M2 receipts](benchmarks/results/native-skin-enrolled-m2.json) come from two isolated runs of the same 60 mm request, each asking for three real updates from the same private backup. Both passed the first endpoint and advanced the material checkpoint by 1/45 second. The first update includes retry costs and excludes restore. The two low-priority processes overlapped. There was no completed match against the installed CPU catalog on the same frozen state. These rows cannot measure thread scaling or establish a speedup against the earlier rejected digest.
+
+| First physical update | 5cc8a81 · four threads | 1df8905 · one thread, energy trace |
+|---|---:|---:|
+| Wall seconds | 935.902 | 1,225.890 |
+| Simulated seconds per wall second, first only | 0.00002374 | 0.00001813 |
+| Unresolved J | 0 | 0 |
+| Body / self / interarticle crossings | 0 / 0 / 0 | 0 / 0 / 0 |
+| First rejected proposal, attempts / sweeps | 4,450 / 59,514 | 4,450 / 59,514 |
+| Skin solve in rejected proposal, seconds | 407.085 | 519.222 |
+| Skin preparation in rejected proposal, seconds | 14.519 | 22.654 |
+| Successful local proposal, attempts / sweeps | 1,307 / 16,686 | 1,307 / 16,686 |
+
+At collection on December 29 at 01:53:37 UTC both runs had only a policy and one accepted update recorded. Neither had returned its second interval. The one-thread replay had been running for about 64 minutes, including startup and recovery. Warm ms per acceptance and warm simulated seconds per wall second were **not measurable** from that partial window. No unfinished attempt was credited. Peak reported extension was 0.1860 for the upper garment and 0.7536 for the lower. The observed high strain requires separate fit review even though this endpoint passed the existing energy and crossing tests.
+
+### Where the time and energy went
+
+Across 15,921 logged trials up to collection, 15,832 ran on upper-garment charts (5,130–7,920 faces) and 89 on lower-garment charts (33,722–34,176 faces). This includes work on the incomplete next update. The 5,130-face top alone consumed 4,450 trials. Vertex protection on the shorts does not explain this retry volume. These face counts describe the actual changing charts. The idle support measurement above had no dynamic focus or current-motion demand.
+
+The top's first six-pass trial on the first 1/32 of the interval gained 33.264 J beyond work. Membrane energy increased 33.256 J. Face 482 alone increased 33.28 J, partly offset elsewhere, and all three of its vertices had skin contact ranks. Its peak stress component reached 345,567 N/m. The maximum hinge increment was 0.000238 J at hinge 779. Kinetic energy increased 0.00746 J, gravity changed by −0.0000231 J and skin work was bounded by 0.0000561 J. Skin reaction was 75.1 N. Seam and grip potential changes were zero in that trial. A welded seam can still carry membrane stress.
+
+Twelve passes left +29.574 J and 24 left +31.743 J. Halving the interval still left +26.566 J. These first retries used zero cached prefix sweeps. The maximum observed rejected-trial excursion reached +14.02 MJ on the same chart, with +6.48 MJ on face 197, again with three skin-ranked vertices. This is numerical divergence. These forces and energies are rejected internal states, never reported as accepted sensation. The evidence identifies an unstable local membrane response coincident with contact. It cannot distinguish a bad contraction from a particular projection or constraint ordering, or attribute the historic 177323 failure. The rejected skin stage alone took 42% of the entire one-thread update. The largest opportunity is to avoid repeatedly projecting the unstable chart.
 
 | Behavior | Checked here | Outstanding |
 |---|---|---|
@@ -32,6 +53,10 @@ The first private attempt used 5cc8a81 on the durable browser with the binding p
 | Execution hosts | Portable Linux and Mac, CPU scheduling equivalence | Device-resident CUDA parity and warm timing on an available host |
 
 Re-run with a private pre-action backup for each scenario. The driver samples the retained trajectory and rejects a mismatched digest, clock, epoch, action, numerical fallback or positive local residual. A resize requires its own physically accepted material state. Reusing the old state with a different fit would invalidate the comparison. Never interpret an exhausted trial or a UI refresh as progress.
+
+### Follow-up geometry check
+
+Inspection after the trace showed that the reduction caller supplied the accepted positions but the reducer ignored them. A collapse could satisfy the flat reference check while cutting across a crease. In 286186b, a contraction must preserve the orientation of each surviving draped face. It must also reconstruct the removed point within half the physical layer thickness in material coordinates. Interior diagonal flips check the draped orientation as well. This test uses the same physical distance scale as the history check and leaves the published chart and velocities intact on rejection. A flat chart still reduces, a displaced crease retains its site, and a reversing contraction must select a safe alternative. These regressions passed locally. **No M2 timing or cure of the measured instability is claimed for this later guard.**
 
 ## Native changes
 
@@ -107,10 +132,10 @@ python3 benchmarks/skin-release-profile.py --baseline-source "$ref"
 python3 benchmarks/native-skin-coherence.py
 node benchmarks/sewn-chart-query.mjs 96 5
 PYTHONPATH=.:tests python3 -m unittest test_native_coupled_retry test_native_skin_lod test_native_skin_islands test_native_spatial_retry test_native_retry_custody test_native_outer_receipt test_native_contact_sparse test_native_ordered_graph test_device_outer test_device_interval_guard test_textile_gpu_guard
-node --test --test-concurrency=2 tests/{body-tactile,body-tactile-spatial,physical-sleep,physical-attention,capture-contact,capture-material,native-contact-client,retained-capture-source,accepted-capture-boundary,sewn-chart-query,physical-lod,adaptive-checkpoint,adaptive-garment,native-outer-retry,paired-branch-contact,garment-contact,garment-metric,native-fitted-lower,wardrobe-textiles,wardrobe-fit-native,ivory-cloud,ivory-pattern,ivory-current-enrollment,cloud-shorts-pattern}.test.mjs
+node --test --test-concurrency=2 tests/{body-tactile,body-tactile-spatial,physical-sleep,physical-attention,sewn-drape-reduction,capture-contact,capture-material,native-contact-client,retained-capture-source,accepted-capture-boundary,sewn-chart-query,physical-lod,adaptive-checkpoint,adaptive-garment,native-outer-retry,paired-branch-contact,garment-contact,garment-metric,native-fitted-lower,wardrobe-textiles,wardrobe-fit-native,ivory-cloud,ivory-pattern,ivory-current-enrollment,cloud-shorts-pattern}.test.mjs
 ```
 
-Linux ran 121 passing JS checks with 15 skips and 29 passing Python checks with three platform skips. Separate island checks used one, two and four lanes. Enabling the new directional method globally changes the trajectory relative to the legacy JS scalar oracle in device-skin.mjs by 3.76e-7 m at its first mismatch. The raw executable keeps scalar descent by default. The local CPU launcher enables the directional retry with existing validation. Use TEXTILE_NATIVE_BLOCK_RETRY=0 to compare scalar descent, TEXTILE_NATIVE_REPLAY_PREFIX=1 to force complete restarts and ROOM_SKIN_COHERENCE=0 for serial traversal.
+Linux ran 123 passing JS checks with 15 skips and 29 passing Python checks with three platform skips. Separate island checks used one, two and four lanes. Enabling the new directional method globally changes the trajectory relative to the legacy JS scalar oracle in device-skin.mjs by 3.76e-7 m at its first mismatch. The raw executable keeps scalar descent by default. The local CPU launcher enables the directional retry with existing validation. Use TEXTILE_NATIVE_BLOCK_RETRY=0 to compare scalar descent, TEXTILE_NATIVE_REPLAY_PREFIX=1 to force complete restarts and ROOM_SKIN_COHERENCE=0 for serial traversal.
 
 ## Isolated M2 procedure
 
@@ -153,4 +178,4 @@ PYCODE
 )
 ```
 
-Use a separate diagnostic run with TEXTILE_NATIVE_HOST_PROFILE=1 and TEXTILE_NATIVE_ENERGY_TRACE=1, redirecting stderr to a private regular file. For a cumulative host row at each trial boundary, overlay native/textile_gpu/outer_interval.hpp from c97f8ca on the revised side before starting. The additional row includes open timing scopes since the last host report. Each stage lists calls, inclusive ms and exclusive ms. Subtract consecutive rows in the same window to obtain incremental costs. Each trial emits per-owner membrane, hinge, kinetic and gravity changes, peak element indices, reaction and work, seam and handle terms and line visits. A select record replaces the selection at its slot and invalidates later slots. Read the outer record before aggregating. Diagnostic traversal changes wall time. The nested host profile includes buffer allocation counts and bytes, excluding standard-library and driver allocations. The skin iteration counter is specific to signed CCD. For the latest catalog control in a full browser comparison, use its native directory with the corresponding compatible JS and Python bridge and rebuild the local catalog. Never install a test catalog over the running one.
+To include the later geometry check, also apply the diff from f4dd677 to 286186b for web/wardrobe_textiles.js with the same patch command. Keep the 1df8905 path for reproduction of the enrolled trace. Use a separate diagnostic run with TEXTILE_NATIVE_HOST_PROFILE=1 and TEXTILE_NATIVE_ENERGY_TRACE=1, redirecting stderr to a private regular file. For a cumulative host row at each trial boundary, overlay native/textile_gpu/outer_interval.hpp from c97f8ca on the revised side before starting. The additional row includes open timing scopes since the last host report. Each stage lists calls, inclusive ms and exclusive ms. Subtract consecutive rows in the same window to obtain incremental costs. Each trial emits per-owner membrane, hinge, kinetic and gravity changes, peak element indices, reaction and work, seam and handle terms and line visits. A select record replaces the selection at its slot and invalidates later slots. Read the outer record before aggregating. Diagnostic traversal changes wall time. The nested host profile includes buffer allocation counts and bytes, excluding standard-library and driver allocations. The skin iteration counter is specific to signed CCD. For the latest catalog control in a full browser comparison, use its native directory with the corresponding compatible JS and Python bridge and rebuild the local catalog. Never install a test catalog over the running one.

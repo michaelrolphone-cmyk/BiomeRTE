@@ -1,5 +1,5 @@
 {
-  "scope": "Files changed by this workstream only. Initial hashes at 1df8905. In-flight diagnostic and regression overlay uses the c97f8ca hashes below. Receipt files and this document are not part of the solver.",
+  "scope": "Numerical and benchmark paths for this workstream. Initial hashes at 1df8905. The diagnostic and geometric overlays are listed separately. The 1df8905 trace predates both changes.",
   "target": "feature/room-resident-v2",
   "pr": 362,
   "startingHead": "f435113acb344c32800552b1e6fd5ac8b0f1755d",
@@ -67,6 +67,14 @@
         "tests/test_native_coupled_retry.py",
         "tests/test_native_spatial_retry.py"
       ]
+    },
+    {
+      "sha": "286186b9d483197fbc191b5681ebbc7e37354bf2",
+      "parent": "f4dd6773e7b66bc341b8b1a29c91effa9f575e86",
+      "paths": [
+        "web/wardrobe_textiles.js",
+        "tests/sewn-drape-reduction.test.mjs"
+      ]
     }
   ],
   "finalFiles": {
@@ -103,5 +111,9 @@
     "tests/native_coupled_retry.mjs": "4c1eb162936dfb17e7306da3c064cd49c40ca1ac4addfea10bf8ee947499e5e6",
     "tests/test_native_coupled_retry.py": "120bf5f2236c4f9936844c76c203adc2baa22eff1c40c3f82dec28d5dc554d0c",
     "tests/test_native_spatial_retry.py": "7ac598033e2efcd856dae0bb0e7ab02fc6f31c715409e3a8c910de65f01ba35d"
+  },
+  "drapeOverlaySHA256": {
+    "web/wardrobe_textiles.js": "2fe0a7bb949f8a83da0909fde7365844633ac0ee28ec1730d49c948bb3221ade",
+    "tests/sewn-drape-reduction.test.mjs": "39c7c059d55ee7d5b5aedd6958d5b45a0c4325d4a0cd8b43c6dfb69b0e001987"
   }
 }
