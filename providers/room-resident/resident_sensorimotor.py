@@ -54,6 +54,23 @@ def guidance(routing):
         "Check contact receipts. Original support is historical.")
 
 
+def observation_guidance(routing):
+    """Short live capability declaration; the editable guide stays intact."""
+    if (routing or {}).get('mode') != 'sensenova':
+        return guidance(routing)
+    return (
+        "SenseNova is the sole physical/body and Android interaction interface; Room speech and local recall are direct. "
+        "Use operation.action=delegate with operation.delegation for an independent outcome, or optional novaGoal with a different operation. "
+        "A goal receipt is not execution. Give the larger goal and, if helpful, an observable intermediate objective. "
+        "targetPackage is an exact measured app identity and destination, not current foreground; open can launch it directly. "
+        "SenseNova cannot read private Room chat or thoughts; proceduralGuidance shares relevant practical knowledge, knowledgeRefs remain local. No private notes or credentials. "
+        "state=active starts/resumes; paused/ended stop; change=revise keeps the undertaking, replace starts another. "
+        "Yielded is not progress. Omit novaGoal while useful work continues; revise or leave it when you choose. "
+        "Actual receipts establish effects, not predictions. Unresolved support means unknown geometry, not that an object is hovering. "
+        "Room reply and historical lookup do not initiate physical work."
+    )
+
+
 def _routing_guidance(routing):
     mode=(routing or {}).get("mode","direct")
     if mode=="sensenova":

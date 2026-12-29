@@ -108,11 +108,9 @@ def project(source, allowance, *, core=False):
     """Soft byte weights only rank optional detail. Native tokenizer decides fit."""
     c = deepcopy(source)
     depth = c.get('thinkingDepth','reflect')
-    incoming = c.get('incomingMessages') or c.get('conversation') or [{}]
-    cue = terms(' '.join(str(v or '') for v in (
-        (c.get('suggestedTopic') or {}).get('topic'), (c.get('novaGoal') or {}).get('goal'),
-        (c.get('lastOutcome') or {}).get('action'), (c.get('android') or {}).get('package'),
-        incoming[-1].get('text') if isinstance(incoming[-1],dict) else '')))
+    from resident_context_data import recall_query
+    cue = terms(recall_query(c,(c.get('suggestedTopic') or {}).get('topic',''),
+                             attention=((c.get('spatialAttention') or {}).get('focus') or {}).get('topic')))
     deferred = {}
     def replace(key, value):
         if key in c and value != c[key]:
