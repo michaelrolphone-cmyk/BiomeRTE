@@ -13,6 +13,15 @@ export function lodPolicy(attention={},owner){
   const spacingM=Number.isFinite(p.spacingM)&&p.spacingM>0?p.spacingM:.06;
   return {mode,spacingM};
 }
+// The enrolled 177323 replay exhausted both the new chart and its dense
+// retry. Preserve the previous selection for worn articles until the
+// execution owner opts into the new path. Direct full requests win.
+export function wardrobePolicy(attention,owner){
+  const selected=lodPolicy(attention,owner);
+  if(selected.mode==='adaptive'&&attention?.policy?.mode!=='adaptive')
+    selected.mode='legacy';
+  return selected;
+}
 function sizes(articles){
   return articles.map(a=>({id:a.m.id,physicalFaces:a.m.faces.length,visualFaces:a.dense.faces.length,
     protectedNodes:a.lod?.required.size??0,physicalNodes:a.m.p.length,visualNodes:a.dense.p.length}));

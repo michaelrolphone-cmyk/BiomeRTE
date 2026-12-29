@@ -9,7 +9,7 @@ import {wardrobeSolver,worldSurfaces} from '../web/wardrobe_textiles.js';
 import {capturePhysical,restorePhysical} from '../web/host_checkpoint.js';
 import {localResolution,updateAcceptedDense,useFull,checkpointAdaptive,restoreAdaptive,
         installConstitutiveHistory} from '../web/adaptive_garment.js';
-import {crossingSites,protectedNodes,expandPatch,requestFullResolution,lodPolicy,inspectPhysicalLOD,
+import {wardrobePolicy,crossingSites,protectedNodes,expandPatch,requestFullResolution,lodPolicy,inspectPhysicalLOD,
         recordLOD} from '../web/physical_lod.js';
 
 const N=12,h=.016,dt=1/120,center=6*(N+1)+6,policy={mode:'adaptive',spacingM:.065};
@@ -279,4 +279,16 @@ test('physical and coupled witnesses target only the involved original article',
   ]);
   assert.deepEqual([...local.keys()],[b]);
   assert.deepEqual(local.get(b),new Set([5,4,3]));
+});
+
+test('unqualified worn charts require explicit adaptive mode and always honor full scopes',()=>{
+  const owner={},state={policy:{skinLOD:true}},on={policy:{mode:'adaptive',spacingM:.035}};
+  assert.equal(wardrobePolicy(undefined,owner).mode,'legacy');
+  assert.equal(wardrobePolicy(state,owner).mode,'legacy');
+  assert.equal(lodPolicy(state).mode,'adaptive');
+  assert.deepEqual(wardrobePolicy(on,owner),on.policy);
+  const done=requestFullResolution(owner);
+  for(const hint of [undefined,state,on])assert.equal(wardrobePolicy(hint,owner).mode,'full');
+  done();
+  assert.equal(wardrobePolicy(on,owner).mode,'adaptive');
 });
