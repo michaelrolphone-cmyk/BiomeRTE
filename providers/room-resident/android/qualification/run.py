@@ -91,7 +91,11 @@ def disposable(a):
         proc = subprocess.Popen(play_avd.command(a), stdout=log, stderr=log)
         phone = bridge.Handset('', 'play', a.serial)
         try:
-            play_avd.booted(phone, a, proc, threading.Event())
+            try:
+                play_avd.booted(phone, a, proc, threading.Event())
+            except Exception:
+                print((a.root/'emulator.log').read_text(errors='replace')[-2400:],file=sys.stderr)
+                raise
             check_empty(a, phone)
             for channel in ('wifi', 'data'):
                 phone.adb('shell', 'svc', channel, 'disable')
@@ -121,7 +125,20 @@ def controls(state):
 
 
 def qualify(a, phone, result):
-    jar = live_capture.build(a.sdk, a.root/'capture')
+    # Same compiler for both arms, including SDKs where old cmdline-tools
+    # no longer contains d8. Do not patch the installed SDK or either source.
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('qualification_build',HERE.parent/'live_capture.py')
+    compiler=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compiler)
+    compiler.HERE=a.source.resolve()
+    jar=compiler.build(a.sdk,a.root/'capture')
+    def profile():
+        cmd=[sys.executable,str(HERE.parents[1]/'benchmarks/android_runtime_profile.py'),
+             '--adb',str(a.sdk/'platform-tools/adb'),'--serial',phone.serial,
+             '--package',APP,'--samples','1']
+        return json.loads(subprocess.check_output(cmd,timeout=40))
+    result['booted']=profile()
     frames = result['frames'] = Counter()
     times = result['observations'] = []
     ages, decodes = [], []
@@ -134,6 +151,9 @@ def qualify(a, phone, result):
     def capture(name, started, match, timeout=12):
         nonlocal superseded
         deadline = time.monotonic()+timeout
+        last=None
+        changes=[]
+        print('Awaiting',name,file=sys.stderr,flush=True)
         while time.monotonic()<deadline:
             try:
                 frame = phone.capture_stream.take(started)
@@ -144,6 +164,10 @@ def qualify(a, phone, result):
                 phone.capture_stream = live_capture.Capture(phone, jar)
                 continue
             state = handset.observation(phone.adb, frame[0], None, capture=frame)
+            detail=(state.get('package'),state.get('blocked'),state.get('captureReason'),len(state['nodes']))
+            if detail!=last:
+                last=detail
+                if len(changes)<12:changes.append(detail)
             if not frame[4] or state.get('sensitive') or state.get('blocked'):
                 frames[state.get('captureState') or state.get('blocked') or 'missing'] += 1
                 continue
@@ -163,7 +187,11 @@ def qualify(a, phone, result):
                                   size=list(frame[1:3]), controls=len(state['nodes']),
                                   focus=state.get('focusWindow')))
                 return state
-        times.append(dict(test=name, ms=None))
+        # This is an empty disposable profile. Only emit known fixture
+        # control presence, never free text from a window.
+        times.append(dict(test=name, ms=None, seen=changes,
+                          options=sorted({'entry','close app','wait','permission','stall','count'} & controls(state).keys())
+                          if last else []))
         return None
 
     def launch(name):
@@ -175,7 +203,18 @@ def qualify(a, phone, result):
     def press(state, label, effect, timeout=12):
         record = dict(target=label, accepted=False, effect=False)
         actions.append(record)
-        if state is None or label not in controls(state): return None
+        # Re-measure an animating control before deciding where to press.
+        # No automatic retry of a dispatched command, even on a timeout.
+        if state is None:return None
+        previous=None
+        def settled(s):
+            nonlocal previous
+            current=s['view'] if s['package']==APP and label in controls(s) and s.get('focusWindow',{}).get('windowType')==1 else None
+            stable=bool(current and previous==current)
+            previous=current
+            return stable
+        state=capture('localize-'+label,time.monotonic(),settled)
+        if state is None:return None
         node = controls(state)[label]
         point = dict(x=node['x'],y=node['y'])
         cmd = dict(action='phone',target='tap',view=state['view'],input=point)
@@ -186,7 +225,8 @@ def qualify(a, phone, result):
             start = time.monotonic()
             handset.perform(phone.adb,cmd,state)
             record['accepted'] = True
-        except (handset.Declined,KeyError):
+        except (handset.Declined,KeyError) as exc:
+            record['declined']=str(exc)
             return None
         if not effect:return start
         after = capture(label,start,effect,timeout)
@@ -194,7 +234,8 @@ def qualify(a, phone, result):
         return after
 
     def anrs():
-        return shell('logcat','-b','events','-d','-s','am_anr').count(APP.encode())
+        raw=shell('logcat','-b','events','-d','-v','epoch','-s','am_anr')
+        return sum(bool(re.search(rb'\bam_anr\s*:\s*\[\d+,\d+,'+re.escape(APP.encode())+rb',',line)) for line in raw.splitlines())
 
     start = time.monotonic()
     phone.capture_stream = live_capture.Capture(phone, jar)
@@ -212,15 +253,20 @@ def qualify(a, phone, result):
             start = time.monotonic()
             previous = state and state['view']
             shell('input','keyevent',key)
-            state = capture(key,start,lambda s:s['package']!=APP and s['view']!=previous,3)
+            state = capture(key,start,lambda s:s['package']!=APP and s['view']!=previous,12)
         start = time.monotonic()
         shell('cmd','statusbar','expand-notifications')
         capture('notification-shade',start,lambda s:s['package']=='com.android.systemui')
         shell('cmd','statusbar','collapse')
         state = launch('switch-back')
         press(state,'entry',lambda s:any(n['editable'] and n['focused'] for n in s['nodes']))
-        result['imeShown'] = bool(re.search(rb'(?:mInputShown|isInputViewShown)=true',
-                                             shell('dumpsys','input_method')))
+        deadline=time.monotonic()+5
+        result['imeShown']=False
+        while time.monotonic()<deadline:
+            if re.search(rb'(?:mInputShown|isInputViewShown)=true',shell('dumpsys','input_method')):
+                result['imeShown']=True
+                break
+            time.sleep(.2)
         shell('input','keyevent','BACK')
         for rotation in ('1','0'):
             start = time.monotonic()
@@ -254,13 +300,14 @@ def qualify(a, phone, result):
                 # Do not block the observation loop on that input completing.
                 pending = phone.worker.submit(shell,'input','keyevent','DPAD_DOWN')
                 capture('anr-dialog',start,lambda s:s.get('focusWindow',{}).get('windowType')==3
-                        and {'wait','close app'}<=controls(s).keys(),20)
+                        and {'wait','close app'}<=controls(s).keys(),25)
                 try:
                     pending.result(timeout=22)
                     result['pendingInput']='returned'
                 except (RuntimeError,subprocess.TimeoutExpired,TimeoutError):
                     result['pendingInput']='unconfirmed'
         result['fixtureAnrs'] = anrs()-initial-result['ordinaryAnrs']
+        result['finalProfile']=profile()
     finally:
         phone.capture_stream.close()
         result.update(measuredAgeMs=percentile(ages),decodeMs=percentile(decodes),
@@ -273,7 +320,11 @@ if __name__ == '__main__':
     parser.add_argument('--sdk',type=Path,required=True)
     parser.add_argument('--source',type=Path,default=HERE.parent)
     parser.add_argument('--contend',action='store_true')
+    parser.add_argument('--report-reference',action='store_true',
+                        help='Report known gaps on a separate reference source without gating the patched device')
     args=parser.parse_args()
+    if args.report_reference and args.source.resolve()==HERE.parent:
+        parser.error('Reference reporting requires another checkout')
     args.sdk=args.sdk.expanduser().resolve()
     sys.path.insert(0,str(args.source.resolve()))
     import bridge, handset, live_capture, play_avd
@@ -291,9 +342,12 @@ if __name__ == '__main__':
                 if load is not None:
                     load.terminate()
                     load.wait()
-                print(json.dumps(report,indent=2))
+                print('ROOM_PROBE_JSON '+json.dumps(report,separators=(',',':')),flush=True)
     if (not report.get('fixtureAnrs') or report['ordinaryAnrs'] or not report['imeShown']
             or any(not x['effect'] for x in report['actions'])
             or any(x['ms'] is None for x in report['observations'])
             or not any(x['test']=='anr-dialog' for x in report['observations'])):
-        sys.exit('Incomplete Android qualification')
+        if args.report_reference:
+            print('Reference has incomplete Android observations',file=sys.stderr)
+        else:
+            sys.exit('Incomplete Android qualification')

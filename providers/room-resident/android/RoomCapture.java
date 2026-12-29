@@ -143,7 +143,13 @@ public final class RoomCapture {
         // Querying the active root first can block on an unresponsive app
         // behind the focused system window. Only use it as a checked fallback.
         Object selected=focused.isEmpty()?null:focused.get(0);
+        long queried=System.nanoTime();
         Object root=selected==null?null:call(selected,"getRoot");
+        // A timed out app root can consume an entire accessibility RPC.
+        // Re-enumerate focus on the next pass instead of waiting on the
+        // same blocked app again as a newly presented system window waits.
+        if(selected!=null&&root==null&&System.nanoTime()-queried>=500000000L)
+            throw new IOException("focused accessibility root timed out");
         if(root==null) {
             root=call(ui,"getRootInActiveWindow");
             if(root!=null&&selected==null){

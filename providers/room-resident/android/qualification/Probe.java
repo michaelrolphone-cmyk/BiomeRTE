@@ -24,7 +24,7 @@ public final class Probe extends Activity {
         root.addView(tap);
         Button permission = new Button(this);
         permission.setText("Permission");
-        permission.setOnClickListener(v -> requestPermissions(new String[]{"android.permission.CAMERA"}, 1));
+        permission.setOnClickListener(v -> requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1));
         root.addView(permission);
         Button stall = new Button(this);
         stall.setText("Stall");

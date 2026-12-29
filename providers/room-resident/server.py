@@ -1232,7 +1232,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,(HERE/'web'/'host_view.html').read_bytes(),'text/html; charset=utf-8')
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
-        if get and p in ('/adaptive_garment.js','/cloud-shorts-pattern.js','/capture_scene.js','/host_checkpoint.js','/host_runtime.js',
+        if get and p in ('/adaptive_garment.js','/cloud-shorts-pattern.js','/capture_scene.js','/capture_replay.js','/capture_material.js','/capture_contact.js','/host_checkpoint.js','/host_runtime.js',
                          '/ivory-cloud.js','/ivory-pattern.js','/outfit-audit.js','/pattern-sections.js','/sewn-pattern.js',
                          '/solved_geometry.js','/textile_attachment_geometry.js','/textile_kinematic_surface.js',
                          '/textile_occupancy.js','/app.js','/textile_remote_client.js','/textile_local_trial.js','/textile_async.js','/native_contact_client.js','/observer_rtc.js','/observer_scene.js','/compute_contact.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
@@ -1240,7 +1240,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])
-        if get and p in ('/physical_attention.js','/physical_lod.js','/room_textile_lod.js'):
+        if get and p in ('/physical_recovery.js','/physical_sleep.js','/physical_attention.js','/physical_lod.js','/room_textile_lod.js'):
             return self.file(HERE/'web',p[1:])
         auth=self.headers.get('Authorization','')
         role=next((k for k,key in service.keys.items() if hmac.compare_digest(auth.encode(),('Bearer '+key).encode())),None)
