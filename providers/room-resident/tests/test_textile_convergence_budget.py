@@ -32,6 +32,20 @@ class ConvergenceBudget(unittest.TestCase):
         self.assertTrue(candidate.channel.interrupted.is_set())
         self.assertTrue(candidate.channel.closed)
         self.assertLess(time.monotonic()-t,1)
+    def test_expired_exact_input_does_not_open_again(self):
+        candidate=Candidate();opened=[]
+        service=LocalPhysicalSessions(lambda a,b:(opened.append(1) or candidate),memory_bytes=1024)
+        q={"session":"s","kind":"local-physical-propose","previousBodyFrame":7,"previousHash":None,"asset":{"localPhysical":True},"input":{"dt":0.03,"bodyFrame":"one"},"owner":{"roomRevision":8}}
+        # Opening the fresh asset leaves the same current accepted parent.
+        candidate.state_hash=None
+        with patch.dict(os.environ,{"ROOM_INTERACTIVE_SOLVER_SECONDS":"0.05"}):
+            a=service.call(q,lambda q:True)
+            q={**q,"session":"new","input":{**q["input"],"bodyFrame":"two"}}
+            b=service.call(q,lambda q:True)
+        self.assertEqual(a["mode"],"numerical-rejected")
+        self.assertEqual(b["mode"],"numerical-rejected")
+        self.assertTrue(b["detail"]["identicalRetry"])
+        self.assertEqual(opened,[1])
     def test_success_before_deadline_remains_exact(self):
         service=LocalPhysicalSessions(lambda a,b:None)
         service.session=Candidate()
