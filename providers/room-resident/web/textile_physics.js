@@ -424,6 +424,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
    if(physicalContact&&physicalContactEachSweep){
      const pending=physicalContact(meshes,dt,{pass,final:pass===passes-1}),r=pending?.next?yield* pending:pending;
      workBoundJ+=typeof r==='number'?r:r?.workBoundJ??0;
+     if(track)for(const m of meshes)observe(track.get(m),m);
      if(pass===passes-1&&r?.feasible===false)contactFeasible=false;
    }
    if(profile)profile.contactMs+=performance.now()-beforeContacts;
@@ -432,6 +433,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
  if(physicalContact&&!physicalContactEachSweep){
    const pending=physicalContact(meshes,dt,{pass:passes-1,final:true}),r=pending?.next?yield* pending:pending;
    workBoundJ+=typeof r==='number'?r:r?.workBoundJ??0;
+   if(track)for(const m of meshes)observe(track.get(m),m);
    if(r?.feasible===false)contactFeasible=false;
  }
  for(const m of meshes){
@@ -915,7 +917,7 @@ function* closeEndpoint(shell,shapes,dt,shouldYield){
 // Optional accepted material endpoint receipts; unchanged integration.
 export const acceptedMaterialSubsteps=Symbol("acceptedMaterialSubsteps");
 export const acceptedFineHistory=Symbol("acceptedFineHistory");
-function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,shouldYield,physicalContact,physicalContactEachSweep=false,reconstruct=false,globalPhysicalQuery,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory=false},track,restart=false){
+function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,strictLocalWork=false,profile,trace,shouldYield,physicalContact,physicalContactEachSweep=false,reconstruct=false,globalPhysicalQuery,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory=false},track,restart=false){
  const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  const checkWork=adaptive;
  // Exhaust the usual subdivision budget before paying for four
@@ -1008,7 +1010,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    }
  }
  function* interval(from,to,level){
-   const h=(to-from)*dt,tolerance=1e-8*(to-from);
+   const h=(to-from)*dt,tolerance=strictLocalWork?0:1e-8*(to-from);
    const start=energy,historyStart=history.length;
    for(const shell of shells)checkpoint(shell,level);
    const trialShapes=interpolateCapsules(shapes,from,to);
@@ -1075,6 +1077,28 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    // Try additional spatial sweeps first on those workloads. Accept only
    // under the same work test, and retain time subdivision as fallback.
    let extra;
+   if(strictLocalWork&&best.gain>0){
+     // Mirror native strict endpoints. A later negative gain cannot
+     // cancel an unresolved local correction in this caller's receipt.
+     let last=best;
+     for(const factor of [2,4,8]){
+       if(factor===8&&best!==last)break;
+       rewind();report.iterationRetries++;
+       last=yield* trial(factor*passes);
+       if(last.gain<best.gain)best=last;
+       if(best.gain<=0)break;
+     }
+     if(best.gain>0){
+       rewind();
+       if(level===maxDepth){
+         if(Number.isFinite(best.gain))report.unresolvedJ+=best.gain;
+         return false;
+       }
+       report.retries++;
+       const middle=(from+to)/2;
+       return (yield* interval(from,middle,level+1))&&(yield* interval(middle,to,level+1));
+     }
+   }
    if(preferIterations&&best.gain>tolerance&&level<maxDepth){
      rewind();report.iterationRetries++;
      extra=yield* trial(2*passes);
@@ -1154,7 +1178,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      colliders&&!colliders.unsupported;
    if(supported){
      const start=profile&&performance.now(),trials=variationalDevice.stats.attempts,sweeps=variationalDevice.stats.nativeOuterSweeps??0;
-     const candidate=variationalDevice.solveOuter(m,elastic,dt,passes,gravity,layered,colliders.boxes,colliders.capsules,skin,depth,maxDepth,preferIterations,initialEnergy,compactFines[0]??null,!!track);
+     const candidate=variationalDevice.solveOuter(m,elastic,dt,passes,gravity,layered,colliders.boxes,colliders.capsules,skin,depth,maxDepth,preferIterations,initialEnergy,compactFines[0]??null,!!track,strictLocalWork);
      if(profile){profile.deviceTrialMs+=performance.now()-start;profile.trials+=variationalDevice.stats.attempts-trials;profile.sweeps+=(variationalDevice.stats.nativeOuterSweeps??0)-sweeps;}
      if(candidate?.numericalOuterRejected)nativeRejection=candidate.report;
      else if(candidate){
@@ -1175,7 +1199,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    const colliders=meshes.map(m=>intervalBoxes(m,shapes,elastic,dt,gravity,true));
    if((!physicalContact||skins.every(Boolean))&&colliders.every(c=>c&&!c.unsupported)){
      const start=profile&&performance.now(),trials=variationalDevice.stats.attempts,sweeps=variationalDevice.stats.nativeOuterSweeps??0;
-     const candidate=variationalDevice.solveCoupledOuter(meshes,elastic,dt,passes,gravity,colliders,skins,depth,maxDepth,preferIterations,initialEnergy,compactFines,!!track);
+     const candidate=variationalDevice.solveCoupledOuter(meshes,elastic,dt,passes,gravity,colliders,skins,depth,maxDepth,preferIterations,initialEnergy,compactFines,!!track,strictLocalWork);
      if(profile){profile.deviceTrialMs+=performance.now()-start;profile.trials+=variationalDevice.stats.attempts-trials;profile.sweeps+=(variationalDevice.stats.nativeOuterSweeps??0)-sweeps;}
      if(candidate?.numericalOuterRejected)nativeRejection=candidate.report;
      else if(candidate){
@@ -1195,19 +1219,25 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
  // execution. Its worker has already restored the exact original state.
  // Apply the existing whole-interval recovery policy in the same native
  // session, not a redundant JS-per-substep replay of the rejected tree.
+ if(nativeOuter&&strictLocalWork&&report.unresolvedJ>0){
+   // Older workers ignore the optional header bit. Keep their failed
+   // candidate out of the accepted state even across a mixed deployment.
+   variationalDevice.settle(false);
+   nativeRejection={...report,netWorkResidualJ:energy-initialEnergy-report.workBoundJ};
+ }
  if(nativeRejection){
    const {netWorkResidualJ:gain,workBoundJ,workToleranceJ,unresolvedJ,retries,iterationRetries,substeps}=nativeRejection;
    const error=new RangeError('Unresolved cloth energy');
-   error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain,workBoundJ,workToleranceJ,unresolvedJ,retries,nativeOuterRejected:true};
+   error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain,workBoundJ,workToleranceJ,unresolvedJ,retries,partial:!!nativeRejection.partial,nativeOuterRejected:true};
    if(!restart){
      const prior={depth,gain,retries,substeps};
-     for(const factor of [1,2,4]){
-       if(factor===1&&!depth&&substeps<2**maxDepth)continue;
+     for(const factor of strictLocalWork?[2,4,1]:[1,2,4]){
+       if(factor===1&&!depth&&substeps<2**maxDepth&&!nativeRejection.partial)continue;
        for(const shell of shells)restore(shell,'outer');
        for(const link of driven)link.h.goal.copy(link.source.origin);
        try{
          const next=yield* integrate(meshes,shapes,seams,handles,
-           {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,reconstruct,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
+           {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,strictLocalWork,reconstruct,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
            track,factor===1?true:{depth:0,rebalance:true});
          next.restartedFrom=prior;
          next.retries+=retries+1;next.iterationRetries+=iterationRetries;
@@ -1224,6 +1254,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
  }
  const count=2**depth;
  if(!nativeOuter)for(let i=0;i<count;i++)if(!(yield* interval(i/count,(i+1)/count,depth))){
+   if(strictLocalWork&&report.unresolvedJ>0)break;
    const error=new RangeError('Nonfinite cloth state');
    error.detail={ids:meshes.map(m=>m.id),from:i/count,to:(i+1)/count,depth,retries:report.retries};
    throw error;
@@ -1241,7 +1272,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
          restore(shells[0],'outer');
          try{
            const next=yield* integrate(meshes,shapes,seams,handles,
-             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
+             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,strictLocalWork,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
              track,{depth:0,rebalance:true});
            next.restartedFrom={gain:end-initialEnergy,depth,substeps:report.substeps,passes:passes*factor};
            next.retries+=report.retries+1;
@@ -1280,9 +1311,9 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      for(const s of shells)restore(s,'outer');
      try{
        const next=yield* integrate(meshes,shapes,seams,handles,
-         {dt,passes:passes*scale,gravity,adaptive,preferIterations,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},track,{depth:initialDepthLimit+2});
+         {dt,passes:passes*scale,gravity,adaptive,preferIterations,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,strictLocalWork,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},track,{depth:initialDepthLimit+2});
        const revised=total()-initialEnergy-next.workBoundJ;
-       if(revised<=1e-8&&next.unresolvedJ<=1e-8){
+       if(revised<=1e-8&&next.unresolvedJ<=(strictLocalWork?0:1e-8)){
          next.driftRetry={gain,revised,originalSubsteps:old,passes:passes*scale};
          next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
          return next;
@@ -1304,22 +1335,22 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
  const balanceTolerance=Math.max(1e-8,Math.sqrt(Number.EPSILON)*
    (Math.abs(initialEnergy)+Math.abs(energy)+Math.abs(report.workBoundJ)));
  report.netWorkResidualJ=gain;report.workToleranceJ=balanceTolerance;
- if(checkWork&&gain>balanceTolerance){
+ if(checkWork&&(gain>balanceTolerance||(strictLocalWork&&report.unresolvedJ>0))){
    const error=new RangeError('Unresolved cloth energy');
    error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain,workBoundJ:report.workBoundJ,
-     workToleranceJ:balanceTolerance,unresolvedJ:report.unresolvedJ,retries:report.retries};
+     workToleranceJ:balanceTolerance,unresolvedJ:report.unresolvedJ,retries:report.retries,partial:strictLocalWork&&report.unresolvedJ>0};
    // The saved temporal depth is only a convergence hint. Reattempt with
    // a fresh spatial/temporal resolution from the exact prior checkpoint.
    // A static overlap insertion is not measured external work and must
    // be reconstructed explicitly rather than credited as energy.
    if(!restart){
      const prior={depth,gain,retries:report.retries,substeps:report.substeps};
-     for(const factor of [1,2,4]){
-       if(factor===1&&!depth&&report.substeps<2**maxDepth)continue;
+     for(const factor of strictLocalWork?[2,4,1]:[1,2,4]){
+       if(factor===1&&!depth&&report.substeps<2**maxDepth&&!error.detail.partial)continue;
        for(const s of shells)restore(s,'outer');
        try{
          const next=yield* integrate(meshes,shapes,seams,handles,
-           {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,reconstruct,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
+           {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,strictLocalWork,reconstruct,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
            track,factor===1?true:{depth:0,rebalance:true});
          next.restartedFrom=prior;
          next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
@@ -1343,7 +1374,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    if(nativeOuter&&captured.some(m=>!fine.has(m.id))){
      for(const shell of shells)restore(shell,'outer');
      variationalDevice.settle(false);
-     const compactRetry=yield* integrate(meshes,shapes,seams,handles,{dt,passes,gravity,adaptive,preferIterations,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,reconstruct,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory:false},track,restart);
+     const compactRetry=yield* integrate(meshes,shapes,seams,handles,{dt,passes,gravity,adaptive,preferIterations,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,strictLocalWork,reconstruct,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory:false},track,restart);
      return compactRetry;
    }
    if(fine.size)report[acceptedFineHistory]=fine;

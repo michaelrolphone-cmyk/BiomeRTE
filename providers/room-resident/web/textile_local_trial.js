@@ -81,7 +81,7 @@ function physicalInput(shapes,handles,options,bodyFrame,surface,f,parent){
  const colliders=shapes.map(shape=>{const d=deviceOccupancy(shape);return d?encodeOccupancy(d):describeCollider(shape);});
  if(colliders.some(x=>!x))throw Error('Nondeclarative local physical collider');
  const h=handles.map(({owner,goal,origin,forceEstimateN,slipM,strain,...rest})=>({...rest,...(goal?{goal:signed(goal)}:{}),...(origin?{origin:signed(origin)}:{})}));
- const settings={dt:options.dt??H,...Object.fromEntries(['passes','gravity','adaptive','preferIterations'].filter(k=>options[k]!==undefined).map(k=>[k,options[k]]))};
+ const settings={dt:options.dt??H,...Object.fromEntries(['passes','gravity','adaptive','preferIterations','strictLocalWork'].filter(k=>options[k]!==undefined).map(k=>[k,options[k]]))};
  return {bodyFrame,...settings,shapes:colliders,handles:h,localPhysical:{version:1,
    skin:surface,
    crossClock:options.crossClock??null,physicalContactEachSweep:!!options.physicalContactEachSweep,compact:!!options.compactDeviceFineHistory,

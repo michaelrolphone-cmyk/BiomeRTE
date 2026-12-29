@@ -184,7 +184,7 @@ struct CoupledWorker {
 #endif
      }
      for(U i=0;i<count;i++)pieces[i]->projectExternal(scenes[i],headers[i],pass,false);
-     for(U i=0;i<count;i++){auto& w=*pieces[i];if(w.skinProtocol&&(w.skinEvery||pass+1==h.passes))w.solveSkin(h.dt);}
+     for(U i=0;i<count;i++){auto& w=*pieces[i];if(w.skinProtocol&&(w.skinEvery||pass+1==h.passes)){w.solveSkin(h.dt);w.observeEnvelope(scenes[i]);}}
 #ifdef BIOME_METAL
      if(batch)batch->finish();
 #endif

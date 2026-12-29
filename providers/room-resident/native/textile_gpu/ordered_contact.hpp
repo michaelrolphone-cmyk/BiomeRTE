@@ -61,9 +61,38 @@ HD static double closingRate(Vec n,const Vec* travel,U split){
  double a=n.dot(travel[0]),b=n.dot(travel[1]),c=n.dot(travel[2]),d=n.dot(travel[3]);
  return split==1?maxd(maxd(b,c),d)-a:maxd(c,d)-mind(a,b);
 }
-HD static bool swept(const Vec* old,const Vec* travel,U split,U first,U second,double skin,Vec& n,double*w,double&toi,int orientation=-1,const double* material=nullptr){
- constexpr double tol=1e-8;double t=0;
- for(U iter=0;;iter++){
+#ifdef ROOM_PORTABLE_SKIN_LOD
+// A separating witness stores only the immutable first CCD sample. It
+// replaces a closest-point evaluation, never the decision to reject a pair.
+// The other variant stores the original weights for a time-zero contact.
+struct SkinWitness {
+ Vec normal;
+ union {double weights[4];double clearance;};
+ enum Kind : unsigned char {Unknown,Contact,Separated} kind;
+ void remember(Vec n,double distance){
+   normal=n;clearance=distance;kind=Separated;
+ }
+ bool advance(const Vec* travel,U split,double& t)const{
+   double rate=closingRate(normal,travel,split);
+   if(rate<=0||clearance>rate)return false;
+   t=clearance/rate;
+   return true;
+ }
+};
+#endif
+HD static bool swept(const Vec* old,const Vec* travel,U split,U first,U second,double skin,Vec& n,double*w,double&toi,int orientation=-1,const double* material=nullptr
+#ifdef ROOM_PORTABLE_SKIN_LOD
+ ,SkinWitness* witness=nullptr
+#endif
+){
+ constexpr double tol=1e-8;double t=0;U iter=0;
+#ifdef ROOM_PORTABLE_SKIN_LOD
+ if(witness&&witness->kind==SkinWitness::Separated){
+   if(!witness->advance(travel,split,t))return false;
+   iter=1;
+ }
+#endif
+ for(;;iter++){
    Vec now[4];for(U i=0;i<4;i++)now[i]=old[i]+travel[i]*t;
    n=split==1?closestFace(now,w):closestEdges(now,w);double gap=sqrt(n.sq());
    if(gap>1e-12)n=n*(1/gap);
@@ -75,6 +104,9 @@ HD static bool swept(const Vec* old,const Vec* travel,U split,U first,U second,d
      if((orientation<0?first>second:orientation!=0)!=(sign>0))n=n*(-1);
    }
    if(gap<=skin+tol){toi=t;return true;}
+#ifdef ROOM_PORTABLE_SKIN_LOD
+   if(witness&&!iter&&isFinite(gap))witness->remember(n,gap-skin);
+#endif
    double rate=closingRate(n,travel,split);
    if(rate<=0||gap-skin>(1-t)*rate)return false;
    if(iter>=47){toi=-1;return true;}

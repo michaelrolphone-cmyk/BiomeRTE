@@ -382,7 +382,7 @@ function proposal(q){
  if(input.handles!==undefined)handleState=input.handles;
  const h=handles(handleState),s=measure('colliders',()=>shapes(shapeState)),dt=finite(input.dt??H);
  if(dt<=0)fail('Invalid accepted timestep');
- const options={dt,...Object.fromEntries(['passes','gravity','adaptive','preferIterations'].filter(k=>input[k]!==undefined).map(k=>[k,input[k]])),...measure('skinAndFine',()=>localOptions(input))};
+ const options={dt,...Object.fromEntries(['passes','gravity','adaptive','preferIterations','strictLocalWork'].filter(k=>input[k]!==undefined).map(k=>[k,input[k]])),...measure('skinAndFine',()=>localOptions(input))};
  const prior=localFine&&accelerator?{...accelerator.stats}:null;
  const t=performance.now(),partition=input.localPhysical?.crossClock;
  let report;
