@@ -644,6 +644,7 @@ class PhotoJobs(Jobs):
                 if job["status"] in ACTIVE and (job.get("requestedPhotoBackend","local"),job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("requestedCheckpointStep"),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),job.get("scenePrompt",DEFAULT_SCENE_PROMPT if variant in ("rendered","result") else None),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8),job.get("importedLoras",[]),job.get("trainedAdapterWeight",1.),job.get("adapterStack"),bool(job.get("autoPipeline")))==(backend,source_id,variant,lora,checkpoint_train,checkpoint_now,requested,prompt_text,include_trigger,scene_prompt,use_controls,depth_strength,pose_strength,selection,trained_weight,stack,bool(spec.get("autoPipeline",False))):return job
             item=roll.items(db,source_id)
             if not item or item["kind"]!="photo":raise ValueError("Choose a camera-roll photo")
+            source_physical={}
             if variant=="raw":
                 if not roll.variants(db,item)['raw']:raise ValueError("Raw shutter preview unavailable")
                 row=db.execute("SELECT image FROM photos WHERE id=?",(source_id,)).fetchone()
@@ -659,7 +660,9 @@ class PhotoJobs(Jobs):
                     recording=json.loads(db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0])
                     if "capturePhysical" in recording or "physicalReceipt" in recording:
                         from capture_proof import validate_result
-                        proof=validate_result(recording)
+                        proof=validate_result(recording,allow_retained_still=True)
+                        if proof['status']=='incomplete':
+                            source_physical=dict(sourcePhysicalStatus='incomplete',sourcePhysicalReason=proof['reason'])
                         if proof["frames"][0]["sha256"]!=hashlib.sha256(original).hexdigest():
                             raise ValueError("Rendered photograph differs from its verified physical exposure")
             with Image.open(io.BytesIO(original)) as image:
@@ -693,7 +696,7 @@ class PhotoJobs(Jobs):
                                 if hint.size!=(item["width"],item["height"]):raise ValueError("Control map dimensions mismatch")
                                 hint.verify()
                             (path/name).write_bytes(content)
-                now=time.time();job=dict(**({"manualStackMode":spec["manualStackMode"],"manualStackRows":spec.get("adapterStack")} if "manualStackMode" in spec else {}),id=key,kind="transform",sourceCaptureId=source_id,sourceVariant=variant,
+                now=time.time();job=dict(**source_physical,**({"manualStackMode":spec["manualStackMode"],"manualStackRows":spec.get("adapterStack")} if "manualStackMode" in spec else {}),id=key,kind="transform",sourceCaptureId=source_id,sourceVariant=variant,
                     sourceWidth=original_size[0],sourceHeight=original_size[1],lens=item["lens"],
                     width=width,height=height,seed=42,steps=9,strength=.45,totalSteps=5,stepsCompleted=0,
                     model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,importedLoras=selection,trainedAdapterWeight=trained_weight,adapterStack=stack,autoPipeline=bool(spec.get("autoPipeline",False)),trigger=trigger,triggerPrefix=trigger if include_trigger else "",useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,describeScene=(variant in ("rendered","result")),created=now,updated=now,status="queued",
@@ -899,6 +902,8 @@ def publish(jobs,job):
     recorded_job=job
     with contextlib.suppress(OSError,ValueError,KeyError,TypeError):recorded_job=jobs.read(key) or job
     if "inferenceMs" in recorded_job:recipe["inferenceMs"]=recorded_job["inferenceMs"]
+    for field in ("sourcePhysicalStatus","sourcePhysicalReason"):
+        if field in recorded_job:recipe[field]=recorded_job[field]
     recipe["inferenceProvenance"]=provenance.freeze(jobs.data,key,recipe,recorded_job)
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         # The new post-processed image is an ordinary new camera-roll

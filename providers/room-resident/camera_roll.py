@@ -103,11 +103,11 @@ def enqueue(db, uid, when, recipe):
 
 def describe(row):
     plan=json.loads(row['recipe'])
-    physical={'physicalStatus':'unresolved'} if plan.get('physicalStatus')=='unresolved' else {}
+    physical={'physicalStatus':'unresolved'} if plan.get('physicalStatus')=='unresolved' else ({'physicalStatus':'incomplete'} if plan.get('physicalReceipt',{}).get('status')=='incomplete' else {})
     if 'capturePhysical' in plan:
         source=plan['capturePhysical']
         state=('unresolved' if row['status']=='failed' or source.get('status')=='unresolved'
-               else 'resolved' if plan.get('physicalReceipt',{}).get('status')=='resolved'
+               else plan['physicalReceipt']['status'] if plan.get('physicalReceipt',{}).get('status') in ('resolved','incomplete')
                else row['status'])
         physical=dict(physicalStatus=state,acceptedExposures=source.get('accepted',0),
                       leadingFrames=source.get('leadingFrames',0))
@@ -117,7 +117,7 @@ def describe(row):
                  **({'renderSamples':plan['samples']} if plan.get('samples') else {}),
                  **({'subjectLightScale':plan['subjectLightScale']} if 'subjectLightScale' in plan else {}),
                  **({'hairOpticsProfile':plan['hairOpticsProfile']} if 'hairOpticsProfile' in plan else {}),
-                **{key:plan[key] for key in ('physicalReceipt','inferenceMs','variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','trainedAdapterWeight','adapterStack','appearanceAdapterStack','appearancePrimaryModel','appearanceCheckpointTrain','appearanceCheckpointSteps','triggerPrefix','appearanceTriggerPrefix','appearanceGenerationPrompt','checkpointTrain','checkpointSteps','generationPrompt','sceneDescription','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineQueued','autoPipelineError','pipelineFinal','rawDeleted','renderedDeleted','videoBackend','actualVideoBackend','actualPhotoBackend','executionBackend','remoteGPU','remoteFailure','remoteDurationSeconds','remoteLeaseSeconds','remoteComputeCostEstimate','remoteLeaseReleased','rayBackend','rayReceipt','raySourceJob','referenceReceipt','referenceInferenceVerified','referenceMotion','anchorInferenceVerified','productionVideo','appearanceSeedReceipt','appearanceKeyframes','keyframeReceipt','keyframeInferenceVerified') if key in plan},
+                **{key:plan[key] for key in ('physicalReceipt','sourcePhysicalStatus','sourcePhysicalReason','inferenceMs','variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','trainedAdapterWeight','adapterStack','appearanceAdapterStack','appearancePrimaryModel','appearanceCheckpointTrain','appearanceCheckpointSteps','triggerPrefix','appearanceTriggerPrefix','appearanceGenerationPrompt','checkpointTrain','checkpointSteps','generationPrompt','sceneDescription','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineQueued','autoPipelineError','pipelineFinal','rawDeleted','renderedDeleted','videoBackend','actualVideoBackend','actualPhotoBackend','executionBackend','remoteGPU','remoteFailure','remoteDurationSeconds','remoteLeaseSeconds','remoteComputeCostEstimate','remoteLeaseReleased','rayBackend','rayReceipt','raySourceJob','referenceReceipt','referenceInferenceVerified','referenceMotion','anchorInferenceVerified','productionVideo','appearanceSeedReceipt','appearanceKeyframes','keyframeReceipt','keyframeInferenceVerified') if key in plan},
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
 
 

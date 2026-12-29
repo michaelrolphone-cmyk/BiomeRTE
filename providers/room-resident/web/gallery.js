@@ -34,6 +34,12 @@ export function exposureDetail(item,variant){
   if(variant==='raw')return item.physicalStatus?'Original shutter · unrefined':'';
   const parts=[];
   const receipt=item.physicalReceipt;
+  if(item.sourcePhysicalStatus==='incomplete')parts.push('Source ray used exact shutter geometry · refinement incomplete');
+  if(receipt?.status==='incomplete'){
+    parts.push(receipt.reason==='deadline'?'Physical refinement timed out · exact shutter geometry':'Physical refinement incomplete · exact shutter geometry');
+    if(Number.isFinite(receipt.refinementBudgetMs))parts.push('Physics budget '+(receipt.refinementBudgetMs/1000).toFixed(0)+' s');
+    if(Number.isFinite(receipt.renderMs))parts.push('Rays '+(receipt.renderMs/1000).toFixed(2)+' s');
+  }
   if(receipt?.status==='resolved'&&receipt.frames?.length){
     parts.push(item.kind==='video'?receipt.frames.length+' refined keyframes':'Physically refined');
     const held=receipt.frames.filter(row=>row.reused).length;

@@ -420,7 +420,7 @@ export function projectReflections(points,camera,mirrors,width,height){
   return result;
 }
 
-export async function createStudio(job,load,{nativeContact=null}={}){
+export async function createStudio(job,load,{nativeContact=null,retainStill=null}={}){
   if(!Number.isSafeInteger(job.frames)||job.frames<1||!Number.isFinite(job.fps)||job.fps<=0 ||
      !(job.capturePhysical&&job.variant==='view-capture'?['room','follow','eyes','phone']:['front','rear']).includes(job.lens)||!Number.isFinite(job.state?.clock))throw Error('Invalid shutter');
   job=structuredClone(job);
@@ -463,7 +463,8 @@ export async function createStudio(job,load,{nativeContact=null}={}){
         if(replay&&job.rawReplay&&index<job.rawStart){next++;return new Blob([]);}
         let focus,proof;
         if(replay){
-          const exposure=await replay(index);
+          const fallback=!!(retainStill&&job.stillRefinementDeadline&&job.kind==='photo'&&job.frames===1&&!job.rawReplay&&index===0);
+          const exposure=await replay(index,{retainedOnly:fallback});
           const shot=exposure.camera;
           proof=exposure.proof;
           // Preserve the original matrix bit for bit. A decomposition and
@@ -481,7 +482,21 @@ export async function createStudio(job,load,{nativeContact=null}={}){
         }
         scene.updateMatrixWorld(true);
         camera.aspect=aspect;camera.updateProjectionMatrix();
-        const cutaway=replay&&['room','follow'].includes(job.lens)?observerCutawayMask(room.root,body,camera):[];
+        let cutaway=replay&&['room','follow'].includes(job.lens)?observerCutawayMask(room.root,body,camera):[];
+        if(proof?.status==='incomplete'&&retainStill){
+          let retainedCast;
+          withObserverCutaway(cutaway,()=>{retainedCast={...inventory(scene,body,room),video:false}});
+          const points=job.controlData?body.posePoints():null;
+          const pose=points?projectPose(points,camera,job.width,job.height):null;
+          const reflections=points?projectReflections(points,camera,retainedCast.parts.filter(p=>p.mesh.isReflector).map(p=>p.mesh),job.width,job.height):null;
+          // Server durably verifies the exact fallback before a synchronous
+          // nonlinear solve can monopolize this private browser.
+          await retainStill(await encode(0,camera,focus,retainedCast,job.lens,pose,reflections,proof));
+          const exposure=await replay(index);
+          proof=exposure.proof;
+          scene.updateMatrixWorld(true);
+          cutaway=['room','follow'].includes(job.lens)?observerCutawayMask(room.root,body,camera):[];
+        }
         if(!cast){
           withObserverCutaway(cutaway,()=>{cast={...inventory(scene,body,room),video:job.frames>1}});
         }
