@@ -84,6 +84,29 @@ def fixtures(depth):
     return packets
 
 
+def retained_correspondence(turns, view):
+    """Recover only exact, attributable Room speech that survived on this wire."""
+    from resident_context_data import wire_correspondence
+    rows = {}
+    for key in ('incomingMessages', 'conversation', 'inputEvents', 'ownerInputHistory', 'roomTurnMessages'):
+        for msg in view.get(key) or []:
+            if isinstance(msg, dict) and msg.get('channel') == 'room' and type(msg.get('id')) is int:
+                rows.setdefault(msg['id'], []).append(msg)
+    quoted = []
+    for speech in view.get('reportedRoomSpeech') or []:
+        mid, body = speech.get('messageId'), speech.get('quotedPastSpeech')
+        sources = rows.get(mid) if type(mid) is int else None
+        if (not sources or speech.get('author') != 'resident' or not isinstance(body, str)
+                or any(r.get('from') != 'resident' or r.get('author','resident') != 'resident'
+                       for r in sources)):
+            raise ValueError('Cannot attribute retained speech to its original Room turn')
+        quoted.append(dict(sources[0], text=body))
+    # The screen never supplies missing message bodies. Reuse live formatting
+    # and projection without adding an assistant completion to the request.
+    old_turns, _ = wire_correspondence(dict(conversation=quoted))
+    return grounding.correspondence([*turns, *old_turns], view)
+
+
 def candidate(request):
     """Replay only the admitted wire. Never reconstruct omitted material."""
     b = deepcopy(request)
@@ -104,6 +127,7 @@ def candidate(request):
     if 'fieldRequest' in view or any('deviceEvidenceReference' in row for row in
             ((view.get('novaGoal') or {}).get('review') or {}).get('results',[])):
         raise ValueError('Expected an earlier, non-indexed trial')
+    turns, view = retained_correspondence(turns, view)
     replace(grounding.index_receipts(grounding.project(view)))
     if isinstance(content, list):
         observation['content'] = [content[0], *grounding.labelled_parts(content[1:])]

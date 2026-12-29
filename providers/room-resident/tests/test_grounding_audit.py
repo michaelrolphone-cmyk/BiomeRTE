@@ -63,6 +63,17 @@ class GroundingAudit(unittest.TestCase):
         self.assertEqual(result['calls'], [])
         self.assertIsNone(result['timeline'])
 
+    def test_minimal_effort_and_recorded_penalties(self):
+        raw = self.call(6594, 1000, 5, {})[0]
+        req = json.loads(gzip.decompress(raw))
+        req.update(reasoning_effort='minimal', repeat_penalty=1.08, frequency_penalty=0)
+        self.db.execute('UPDATE model_calls SET request=? WHERE id=6594', (json.dumps(req),))
+        sampling = self.report()['calls'][0]['sampling']
+        self.assertEqual(sampling['effort'], 'minimal')
+        self.assertEqual(sampling['repeat_penalty'], 1.08)
+        self.assertEqual(sampling['frequency_penalty'], 0)
+        self.assertIsNone(sampling['repetition_penalty'])
+
     def test_receipts_are_separate_from_model_output_and_same_goal_concurrency(self):
         self.call(6592, 999, 2000, {})
         goal = dict(id='private goal', state='active', outcomes=0, expectedEffect='private prediction')

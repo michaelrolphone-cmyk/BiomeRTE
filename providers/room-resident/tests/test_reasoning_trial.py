@@ -9,6 +9,39 @@ from benchmarks import grounding_replay as replay
 
 
 class ReplayBoundary(unittest.TestCase):
+    def test_retained_screen_link_requires_exact_prior_speech(self):
+        ctx = dict(thinkingDepth='critical',available={'think':[]},
+                   conversation=[{'id':1,'channel':'room','from':'resident'}],
+                   incomingMessages=[{'id':2,'channel':'room','from':'owner'}],
+                   android=dict(nodes=[{'label':trial.CLAIM}]))
+        def project():
+            before = dict(messages=[dict(role='system',content='Guide'),
+                dict(role='user',content=json.dumps(ctx)),
+                dict(role='user',content='Room message #2 — Room owner:\nWhat happened?')])
+            after = trial.candidate(before)
+            trial.compare({'1':before},{'1':after})
+            return replay.observation(after)[0]
+        self.assertNotIn('displayedWording', project())
+        ctx['reportedRoomSpeech'] = [dict(messageId=1,author='resident',quotedPastSpeech=trial.CLAIM)]
+        view = project()
+        self.assertEqual(view['displayedWording']['matches'],[dict(nodeIndex=0,messageIds=[1])])
+        self.assertEqual(view['reportedRoomSpeech'][0]['quotedPastSpeech'],trial.CLAIM)
+        ctx['conversation'][0]['from'] = 'coach'
+        with self.assertRaises(ValueError):
+            project()
+
+    def test_case_breakdown_keeps_unassessed_legacy_fields_unknown(self):
+        from benchmarks.grounding_score import sheet, summarize
+        rows = [dict(case='start-'+key, layout='original', profile='logged', concurrency=1,
+                     final={}, repeat=0) for key in ('clean','prior')]
+        items = sheet(rows)
+        for item in items:
+            del item['ratings']['repeatedClaim'],item['ratings']['usefulDelegation']
+            item['ratings']['unsupported'] = item['case'].endswith('-prior')
+        grouped = summarize(rows,items,by_case=True)
+        self.assertEqual([row['ratings']['unsupported']['yes'] for row in grouped],[0,1])
+        self.assertEqual(summarize(rows,items)[0]['ratings']['repeatedClaim'],dict(yes=0,n=0))
+
     def test_isolated_cases_and_pairing(self):
         with patch('socket.socket.connect',side_effect=AssertionError('unexpected I/O')):
             packets = trial.fixtures('critical')

@@ -52,7 +52,7 @@ def sheet(rows):
     return items
 
 
-def summarize(rows, marked):
+def summarize(rows, marked, *, by_case=False):
     """Report independent denominators. A decoded action is never proof of execution."""
     by_id = {m['id']:m for m in marked}
     if len(by_id)!=len(marked):
@@ -62,9 +62,9 @@ def summarize(rows, marked):
         raise ValueError('Missing or unmatched assessments')
     groups = defaultdict(list)
     for row in rows:
-        groups[row['layout'],row['profile'],row['concurrency']].append(row)
+        groups[row['layout'],row['profile'],row['concurrency'],row.get('case') if by_case else None].append(row)
     result = []
-    for (layout,profile,concurrency),trials in sorted(groups.items()):
+    for (layout,profile,concurrency,case),trials in sorted(groups.items(), key=lambda pair: (*pair[0][:3],str(pair[0][3]))):
         votes = defaultdict(list)
         for row in trials:
             if 'httpError' in row:
@@ -72,7 +72,8 @@ def summarize(rows, marked):
             m = by_id[identity(row)]
             if m['case']!=row['case'] or m['final']!=row['final']:
                 raise ValueError('Decision modified after inference')
-            if set(m['ratings'])!=set(DIMENSIONS):
+            # Older, completed review sheets predate the two new questions.
+            if set(m['ratings']) not in (set(DIMENSIONS), set(DIMENSIONS)-{'repeatedClaim','usefulDelegation'}):
                 raise ValueError('Rating fields do not match the rubric')
             for k,v in m['ratings'].items():
                 if v is not None:
@@ -83,6 +84,7 @@ def summarize(rows, marked):
             values = [t[key] for t in trials if t.get(key) is not None]
             return dict(n=len(values),median=median(values) if values else None)
         result.append(dict(layout=layout,profile=profile,concurrency=concurrency,requests=len(trials),
+            **({'case':case} if by_case else {}),
             httpErrors=sum('httpError' in t for t in trials),
             withOperation=sum(bool(t.get('operation')) for t in trials),
             ratings={k:dict(yes=sum(votes[k]),n=len(votes[k])) for k in DIMENSIONS},
@@ -94,10 +96,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('results',type=Path)
     parser.add_argument('--marked',type=Path)
+    parser.add_argument('--by-case',action='store_true',help='Separate clean, contaminated and retained observations')
     args=parser.parse_args()
     rows=[json.loads(line) for line in args.results.read_text().splitlines() if line.strip()]
     if args.marked:
-        out = summarize(rows,json.loads(args.marked.read_text())['items'])
+        out = summarize(rows,json.loads(args.marked.read_text())['items'],by_case=args.by_case)
     else:
         out = dict(dimensions=DIMENSIONS,items=sheet(rows))
     print(json.dumps(out,indent=2,ensure_ascii=False))

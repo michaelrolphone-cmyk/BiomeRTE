@@ -271,8 +271,9 @@ def audit(path, first=6593, last=6601):
                 model=_enum(req.get('model'), 'huihui-qwen3.5-9b-abliterated'),
                 reconsidered=bool(met.get('reconsideration')), freshEvidence='freshEvidence' in ctx,
                 requestSha256=_digest(raw), responseSha256=_digest(reply), positions=_positions(messages, ctx),
-                sampling=dict(effort=_enum(req.get('reasoning_effort'), 'none low medium high'),
-                    **{k: _number(req.get(k)) for k in ('temperature', 'top_p', 'top_k', 'min_p', 'presence_penalty', 'seed')}),
+                sampling=dict(effort=_enum(req.get('reasoning_effort'), 'none minimal low medium high'),
+                    **{k: _number(req.get(k)) for k in ('temperature', 'top_p', 'top_k', 'min_p',
+                       'presence_penalty', 'frequency_penalty', 'repeat_penalty', 'repetition_penalty', 'seed')}),
                 usage=usage, snapshot=_snapshot(ctx, goal, package, operation), final=_proposal(req, resp, ctx, db, tables),
                 overlaps=overlapping, sameGoalDuringHttp=[], _start=at, _end=end, _thought=thought(met.get('thoughtId'))))
         ledger = _timeline(db, tables, calls, goal, operation, package, thought) if calls and 'resident_experience_events' in tables else None
