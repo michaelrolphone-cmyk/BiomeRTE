@@ -6,7 +6,7 @@ No browser-supplied executable, device selector, lease or physical
 callback is authorized by this service.
 """
 from __future__ import annotations
-import json,pathlib,re,sys,threading,uuid,time,os,math
+import json,pathlib,re,sys,threading,uuid,time,os,math,gzip,stat,shutil
 from textile_session import SessionUnavailable,NativePhysicalRejected,Channel,Coordinator,wire,digest
 
 
@@ -35,9 +35,69 @@ def require_owner(q,valid,stage):
         raise PhysicalOwnerSuperseded("Physical owner superseded"+stage+(" ("+",".join(mismatch)+")" if mismatch else ""))
 
 
+class OneShotProposalCapture:
+    """Explicit local-only, one-shot physical diagnostic; no external route."""
+    def __init__(self, directory):self.directory=pathlib.Path(directory)
+    def capture(self,q,session,deadline,identity):
+        directory=self.directory
+        try:
+            info=directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:return
+            arm=directory/"capture-next-wardrobe.json"
+            fd=os.open(arm,os.O_RDONLY|os.O_NOFOLLOW)
+            try:
+                info=os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077 or info.st_size>1024:return
+                request=json.loads(os.read(fd,1024))
+            finally:os.close(fd)
+            token=request.get("token");expires=request.get("expiresAt")
+            if (set(request)!={"token","expiresAt"} or not isinstance(token,str) or not re.fullmatch(r"[a-f0-9]{32}",token)
+                or type(expires) not in (int,float) or not math.isfinite(expires) or expires<time.time()):return
+            if time.monotonic()>=deadline:return
+            # Local wardrobe caller holds its own context lock. Claim once
+            # before serialization; failed diagnostics never retry implicitly.
+            claim=directory/(token+".claimed")
+            if claim.exists():return
+            os.rename(arm,claim)
+        except (OSError,ValueError,TypeError,AttributeError):return
+        tmp=directory/(token+".tmp")
+        try:
+            checkpoint=session.checkpoint
+            if not isinstance(checkpoint,dict) or checkpoint.get("stateHash")!=session.state_hash:raise ValueError("Accepted parent identity missing")
+            value=dict(q["input"],previousBodyFrame=session.body_frame,geometry=False,checkpoint=True)
+            input_wire=wire(value).decode()
+            asset=session.asset
+            parent=checkpoint.get("stateBytes")
+            if not isinstance(asset,str) or not isinstance(parent,str):raise ValueError("Accepted parent unavailable")
+            # One proposal only, never exceed existing qualified local
+            # allocation or available disk even before compression.
+            size=len(asset.encode())+len(parent)+len(input_wire.encode())
+            if size>session.channel.limit or 2*size>shutil.disk_usage(directory).free:raise ValueError("Diagnostic exceeds existing allocation")
+            if digest(asset.encode())!=session.asset_hash:raise ValueError("Asset identity changed")
+            record=dict(schema=1,kind="wardrobe-native-proposal",capturedAt=time.time(),fresh="asset" in q,
+                kernel=session.kernel,assetHash=session.asset_hash,asset=asset,checkpoint=checkpoint,
+                previousHash=session.state_hash,previousBodyFrame=session.body_frame,seq=session.seq,
+                owner=q.get("owner"),input=input_wire,inputHash=digest(input_wire.encode()),
+                requestIdentity=identity,remainingSeconds=max(0,deadline-time.monotonic()))
+            fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+            try:
+                with os.fdopen(fd,"wb") as raw:
+                    with gzip.GzipFile(fileobj=raw,mode="wb",compresslevel=1,mtime=0) as gz:
+                        for chunk in json.JSONEncoder(separators=(",",":"),allow_nan=False).iterencode(record):gz.write(chunk.encode())
+                    raw.flush();os.fsync(raw.fileno())
+            except BaseException:
+                # fdopen owns fd, even if compression failed.
+                raise
+            os.replace(tmp,directory/(token+".json.gz"))
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):
+            try:tmp.unlink()
+            except OSError:pass
+            # Diagnostic failure must not alter numerical acceptance.
+            return
+
 class LocalPhysicalSessions:
-    def __init__(self, opener, *, memory_bytes=None, enabled=lambda:True, devices=lambda:("cuda","metal")):
-        self.opener=opener
+    def __init__(self, opener, *, memory_bytes=None, enabled=lambda:True, devices=lambda:("cuda","metal"),capture=None):
+        self.capture=capture;self.opener=opener
         self.memory_bytes=memory_bytes
         self.enabled=enabled;self.devices=devices;self.latest=None
         self.lock=threading.RLock()
@@ -137,6 +197,9 @@ class LocalPhysicalSessions:
                         self.session.resume_local_physical()
                         setup_ms=(time.perf_counter()-started)*1000
                     proposal_started=time.perf_counter()
+                    if self.capture:
+                        require_owner(q,valid," before diagnostic capture")
+                        self.capture.capture(q,self.session,deadline,proposal_identity)
                     project=q.get("rendererCodec")=="checked-render-state-v1"
                     result=self._while_owned(q,valid,lambda:self.session.propose_local(q["input"],renderer_projection=True) if project else self.session.propose_local(q["input"]),deadline=deadline)
                     proposal_ms=(time.perf_counter()-proposal_started)*1000
@@ -233,10 +296,10 @@ class PhysicalDomains:
     changed by another accepted solver. No cross-domain checkpoint reuse.
     """
     DOMAINS=("wardrobe","room","cross")
-    def __init__(self,opener,*,memory_bytes,enabled,devices,exclusive_device=False):
+    def __init__(self,opener,*,memory_bytes,enabled,devices,exclusive_device=False,diagnostic_dir=None):
         self.exclusive_device=exclusive_device
         self.lock=threading.RLock();self.latest=None;self.closed=False
-        self.domains={d:LocalPhysicalSessions(opener,memory_bytes=memory_bytes,enabled=enabled,devices=devices) for d in self.DOMAINS}
+        self.domains={d:LocalPhysicalSessions(opener,memory_bytes=memory_bytes,enabled=enabled,devices=devices,capture=OneShotProposalCapture(diagnostic_dir) if d=="wardrobe" and diagnostic_dir else None) for d in self.DOMAINS}
     @property
     def latest_by_domain(self):return {k:v.latest for k,v in self.domains.items() if v.latest is not None}
     def payload_limit(self):return self.domains["wardrobe"].payload_limit()

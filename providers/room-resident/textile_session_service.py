@@ -18,7 +18,8 @@ class TextileSessions:
         self.cpu_catalog=None;self.cpu_release_stamp=None
         self.physical=PhysicalDomains(self._physical_open,memory_bytes=self._physical_memory,
                                             enabled=lambda:self._cpu_enabled() or physical_preference(self.data)=="qualified",
-                                            devices=lambda:("portable",) if self._cpu_enabled() else ("cuda","metal"))
+                                            devices=lambda:("portable",) if self._cpu_enabled() else ("cuda","metal"),
+                                            diagnostic_dir=self.data/"physical-diagnostics")
     def _close(self):
         if self.session:self.session.close()
         self.session=None;self.key=None
