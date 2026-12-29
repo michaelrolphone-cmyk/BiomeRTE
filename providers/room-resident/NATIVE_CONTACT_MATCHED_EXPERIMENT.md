@@ -70,3 +70,7 @@ Minimal aggregate trace SHA-256:
 - skin normal: 4eb79d038db257001219f1ad29487f39b2e75199cf4535559b60678d91af2a15
 
 No real acceptance, no performance claim, no operational source change.
+
+## Reproduction
+
+Use the committed one-shot capture (8cf6cf34), with the owner's approval and one private local arm. Preserve the exact release manifest and binary before copying the provider into an isolated checkout. The private capture is not repository content. Run `benchmarks/replay-live-native-proposal.py --provider <isolated-provider> --capture <private-packet> --manifest <exact-baseline-manifest> --output <new-private-directory> --binary <exact-binary> --binary-sha256 <verified-sha> --mode baseline` and separately `--mode projected` or `--mode skin-normal` with the corresponding verified experimental binary. The driver verifies asset/input/parent hashes, restores the same body frame and history through the actual native worker, caps the entire attempt at 60 seconds, performs a detached endpoint clearance audit if a numerical candidate returns, and rejects it back to the exact parent. No durable commit or private content enters the repository. Remove the original private packet after the approved test; preserve aggregate receipts and exact code.
