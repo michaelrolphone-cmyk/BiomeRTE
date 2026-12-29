@@ -363,8 +363,13 @@ def reserve_due(channel):
     # lighting the genuine retained shutter when the result is available
     # after 20s. A cold restore may use the full 60s physical window.
     prefer=channel.plan.get('stillRefinementPreferRayAt')
-    return (prefer is not None and (time.time()>=prefer or time.monotonic()>=channel.refinement_preferred_until)
-            and (channel.folder/'retained.bin').is_file() and (channel.folder/'retained.physical.json').is_file())
+    if prefer is None or not (channel.folder/'retained.bin').is_file() or not (channel.folder/'retained.physical.json').is_file():return False
+    if time.time()>=prefer or time.monotonic()>=channel.refinement_preferred_until:return True
+    # Raw and rays already share an exact verified packet. Never spend the
+    # remaining preferred window on a second cold restore which cannot fit.
+    measured=channel.plan.get('retainedPreparation') or {}
+    restore_ms=measured.get('restoreMs')
+    return isinstance(restore_ms,(int,float)) and math.isfinite(restore_ms) and restore_ms>=1000*max(0.,prefer-time.time())
 
 
 def stop_still_producer(workers,channel):

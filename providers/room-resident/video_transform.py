@@ -1,5 +1,5 @@
 """Owner-requested comparison clips. Never modify recorded sources."""
-import base64, contextlib, io, json, os, shutil, sqlite3, subprocess, tempfile, time, zipfile
+import base64, contextlib, io, json, os, shutil, sqlite3, struct, subprocess, tempfile, time, zipfile
 from pathlib import Path
 import camera_roll as roll
 import capture_control
@@ -38,10 +38,28 @@ class RawFeed(studio.FrameFeed):
         if size<0 or size>studio.LIMIT:return self.reply(413)
         try:
             raw=self.rfile.read(size)
+            if len(raw)!=size:raise ValueError('Incomplete raw scene transfer')
             if s.index>=s.plan["rawStart"]:
                 from PIL import Image
                 import numpy as np
+                ray=None
+                if s.plan.get('retainOwnerRay'):
+                    if s.index!=0 or len(raw)<5:raise ValueError('Invalid retained still transfer')
+                    n=struct.unpack_from('<I',raw)[0]
+                    if n<5 or n>=len(raw)-4:raise ValueError('Incomplete retained still packet')
+                    ray,raw=raw[4:4+n],raw[4+n:]
                 d=json.loads(raw);i=s.index-s.plan["rawStart"]
+                if ray is not None:
+                    # This is the exact same restored scene and projection as
+                    # the raw raster, not a separately reconstructed model.
+                    retained=dict(s.plan,rawReplay=False)
+                    tmp=s.folder/'receiving-retained';stamp=s.folder/'retained.physical.json'
+                    try:
+                        with tmp.open('wb') as out:out.write(ray);out.flush();os.fsync(out.fileno())
+                        capture_proof.admit(retained,capture_proof.schedule(retained),tmp,0,0,
+                                            raster=d['geometry'],retained=True,stamp_path=stamp)
+                        tmp.replace(s.folder/'retained.bin');studio.fsync_directory(s.folder)
+                    finally:tmp.unlink(missing_ok=True)
                 if s.plan.get('preserveOwnerRaster'):
                     if i!=0 or s.plan['frames']!=1:raise ValueError('Owner raster must be a single frozen exposure')
                     target=s.folder/'owner-raster.json'
@@ -64,11 +82,15 @@ class RawFeed(studio.FrameFeed):
             s.failed.set()
             return self.reply(500,str(type(e).__name__).encode())
 
-def raw_frames(data,plan,folder,start,count,width,height,stopped,guides=True,*,preserve_owner_raster=False):
+def raw_frames(data,plan,folder,start,count,width,height,stopped,guides=True,*,preserve_owner_raster=False,retain_owner_ray=False):
     folder.mkdir(exist_ok=True)
     replay=dict(plan,width=width,height=height,controlData="union-v1" if guides else None,rawReplay=True,rawStart=start,rawEnd=start+count)
     replay["traceIndices"]=[]
     if preserve_owner_raster:replay['preserveOwnerRaster']=True
+    if retain_owner_ray:
+        if not preserve_owner_raster or start!=0 or count!=1 or not capture_proof.retained_allowed(plan):
+            raise ValueError('Retained ray is only for an exact owner still')
+        replay.update(retainOwnerRay=True,traceIndices=[0])
     chrome=studio.command("chromium",[os.getenv("CHROME"),studio.CHROME,shutil.which("google-chrome")])
     models=studio.capture_models(Path(data)/"models",plan.get("portraitDigest"))
     with studio.feed(folder,replay,models,handler=RawFeed,data=data) as channel, tempfile.TemporaryDirectory(dir=folder,ignore_cleanup_errors=True) as profile, (folder/"raw-replay.log").open("ab") as log:

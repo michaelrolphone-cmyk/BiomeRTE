@@ -136,7 +136,7 @@ def save_retained(world,data,compressed,*,current=None):
     return rec
 
 
-def bind_retained(world,data,request,source):
+def bind_retained(world,data,request,source,*,return_document=False):
     # The click already durably owns source ID and camera. Materialize a
     # small content-addressed envelope rather than duplicate its large
     # immutable physical packet. Retry produces the same digest.
@@ -162,7 +162,7 @@ def bind_retained(world,data,request,source):
             os.replace(tmp,path)
             world.db.execute('INSERT OR IGNORE INTO capture_boundaries VALUES(?,?,?)',(key,0,serialized))
     finally:Path(tmp).unlink(missing_ok=True)
-    return receipt
+    return (receipt,doc) if return_document else receipt
 
 
 def _path(data, digest):
