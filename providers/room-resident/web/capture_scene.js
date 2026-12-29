@@ -1,6 +1,6 @@
 // The live renderer only copies an accepted boundary. No solver call, pose
 // change, draw override or restore is permitted on this side of the shutter.
-import {capturePhysical} from './host_checkpoint.js';
+import {capturePhysical,completedCaptureBoundary} from './host_checkpoint.js';
 
 // Explicit scene-only projection, excluding the handset, resident memory,
 // credentials, conversations, transient UI state and inference settings.
@@ -14,8 +14,8 @@ const stateKeys=(`x z yaw distance posture phoneHeld ringPhoneMix closetOpen clo
  physicalEpoch physicalElapsed fabricHold fabricOperation textileOperation gripPhaseId physicalFrame
  physicalStop lipRig jointAngles phoneLocation pose releasedObjects heldObject heldObjects objectHolds directRoom captureKind lens constructedWardrobe wardrobeFit`).split(/\s+/);
 
-export function freezeScene({body,room,state,camera,requestId,lens,frame=0,capturedAt=Date.now()/1000,focus,recordingApi}){
-  if(body.writing||room.writing||state.physicalRecoveryPending||state.physicalRecoveryReconstructed)
+export function freezeScene({body,room,state,camera,requestId,lens,frame=0,capturedAt=Date.now()/1000,focus,recordingApi,acceptedCaptureBoundary=null}){
+  if(!completedCaptureBoundary(room,body,acceptedCaptureBoundary)||state.physicalRecoveryPending||state.physicalRecoveryReconstructed)
     throw Error('No completed physical boundary');
   camera.updateWorldMatrix(true,false);
   const sourceResolution=structuredClone(body.inspectPhysicalLOD?.()??null);
@@ -32,7 +32,7 @@ export function freezeScene({body,room,state,camera,requestId,lens,frame=0,captu
       state:{clock:copy.clock,actionId:copy.actionId,portraitDigest:copy.portraitDigest,roomRevision:copy.roomRevision}})});
   // capturePhysical serializes synchronously, before its returned promise
   // can yield to the next live solve. Never retain pointers to solver meshes.
-  return Promise.all([capturePhysical({body,room,state:copy,captureOnly:true}),marker]).then(([physical])=>({
+  return Promise.all([capturePhysical({body,room,state:copy,captureOnly:true,acceptedCaptureBoundary}),marker]).then(([physical])=>({
     version:1,requestId,frame,capturedAt,state:copy,camera:shot,physical,sourceResolution,...(uploadId?{uploadId}:{})
   }));
 }

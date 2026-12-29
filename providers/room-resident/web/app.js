@@ -1492,9 +1492,13 @@ async function observeRoom(){
   refreshRig=updateTexture=undefined;
   rig=s.silk?'Silk · Mac':'Mac · Live';
   const image=$('#observer'),world=$('#world');
-  // A per-document scheduling key, never an authorization credential.
-  const viewer=Array.from(crypto.getRandomValues(new Uint8Array(16)),
-    b=>b.toString(16).padStart(2,'0')).join('');
+  // Scheduling identity persists across a reload so acknowledged source
+  // deliveries can be retired without losing unresolved shutters.
+  let viewer;try{viewer=sessionStorage.getItem('room-observer-viewer')}catch{}
+  if(!/^[a-f0-9]{32}$/.test(viewer??'')){
+    viewer=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+    try{sessionStorage.setItem('room-observer-viewer',viewer)}catch{}
+  }
   $('#view').hidden=true;
   const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
   const fingers=new Map();
@@ -1518,32 +1522,9 @@ async function observeRoom(){
     if(preview)preview.canvas.hidden=true;
   }
   const viewHidden=()=>document.hidden||world.hidden;
-  function previewMotion(m){
-    if(retainedPose||m.presentation||s.independentView&&frame)return;
-    if(world.querySelector?.('#observer-video')?.hidden===false)return;
-    if(failed||typeof window==='undefined'||!window.WebGL2RenderingContext)return;
-    motion=m;
-    if(drawJob)return;
-    drawJob=requestAnimationFrame(()=>{
-      drawJob=undefined;
-      if(retainedPose||s.independentView&&frame||viewHidden()||!motion||motion.revision!==s.roomRevision||motion.lens!==lens)return;
-      try{
-        preview??=makeMotionPreview(world,image);
-        preview.draw(motion.motion,requestedPose());
-        if(frame)clearFrame(false);
-        previewRev=s.roomRevision;
-        if(preview.canvas.hidden){
-          preview.canvas.hidden=false;
-          sceneStatus('Motion preview');
-        }
-        clearTimeout(motionTimer);
-        motionTimer=setTimeout(waiting,3200);
-      }catch{
-        failed=true;
-        hideMotion();
-        if(!frame)sceneStatus('Waiting for a fresh frame…');
-      }
-    });
+  function previewMotion(){
+    // Motion previews do not carry accepted material provenance; the
+    // owner view retains its last source-backed scene instead.
   }
   function clearFrame(invalidate=true){
     shownCaptureSource=null;
@@ -1668,6 +1649,7 @@ async function observeRoom(){
     if(viewHidden())clearFrame();else waiting();
   });
   function present(next,decoded,id,view,requestedRevision,pose,cursor,accepted=undefined,captureSource=null){
+    if(!captureSource){URL.revokeObjectURL(next);if(!shownCaptureSource)sceneStatus('Waiting for a capture-ready accepted scene…');return;}
     hideMotion();
     const old=frame;
     frame=next;
@@ -1691,11 +1673,11 @@ async function observeRoom(){
     }
     if(old)URL.revokeObjectURL(old);
   }
-  const controls=()=>({viewer,lens,yaw,pitch,zoom,aspect:displayAspect(),...(panX||panY?{panX,panY}:{}),...(shownCaptureSource?{captureAck:shownCaptureSource.id}:{})});
-  if(typeof RTCPeerConnection!=='undefined'||typeof VideoDecoder!=='undefined')observerReceiver({
-    api,world,image,controls,state:()=>s,outfit:()=>renderedOutfit(s),
-    visible:()=>!viewHidden()&&!retainedPose,current:()=>({id:generation,view:texture,revision})
-  });
+  const controls=()=>({viewer,lens,yaw,pitch,zoom,aspect:displayAspect(),...(panX||panY?{panX,panY}:{}),...(shownCaptureSource?{captureAck:shownCaptureSource.id,capturePending:[...captureQueue.values()].map(v=>v.spec.sourceId).filter(Boolean)}:{})});
+  // The owner shutter is always available. Use the source-bearing
+  // observer stream for this view; decoded AVC/WebRTC frames currently
+  // do not identify their exact accepted scene and cannot safely replace it.
+  // Resident eye/phone streams and native sensor timing remain independent.
   let cooldown=0,socketRetry=0;
   async function connected(useWS){
     const abort=new AbortController();
@@ -2234,10 +2216,16 @@ async function mount(){
       room:{...orbitBase(cam,orbit),target:[0,1.08,-.25]},
       follow:{...orbitBase(close,follow),target:at.toArray(),position:position.toArray()}};
   }
-  async function retainAcceptedCapture(state,recovered=false){
+  async function retainAcceptedCapture(state,recovered=false,boundary=null){
     if(!source||presentation||!state.portraitDigest||drawn!==s)return null;
-    const quiltSeq=recovered?(state.quiltSurface?.seq??null):room.quiltPhysics.sequence;
+    const quiltSeq=state.silk?(recovered?(state.quiltSurface?.seq??null):room.quiltPhysics.sequence):null;
     const shopSeq=recovered?(state.textiles?.seq??null):(room.textiles.shop?.seq??null);
+    if(boundary){
+      if(room.acceptedCaptureBoundary!==boundary||!boundary.checkpoint)return null;
+      const q=boundary.checkpoint.quilt,shop=boundary.checkpoint.workshop?.state;
+      if(state.silk&&(q?.seq??state.quiltSurface?.seq)!==quiltSeq)return null;
+      if((shop?.seq??state.textiles?.seq??null)!==shopSeq)return null;
+    }
     const key=JSON.stringify([state.roomRevision,state.physicalEpoch,state.clock,state.portraitDigest,state.outfit,
       state.wardrobeFitScales,quiltSeq,shopSeq]);
     if(retainedCapture?.key===key)return retainedCapture.receipt;
@@ -2247,11 +2235,11 @@ async function mount(){
       // not the current unaccepted proposal. Require its exact readback.
       if(!state.physicalRecoveryRestored||!proof?.material?.checked||
          proof.checkpointDigest!==state.wardrobeCheckpointDigest||proof.frameClock!==state.clock)return null;
-    }else if(state.physicalRecoveryPending||state.physicalRecoveryReconstructed)return null;
+    }else if(!boundary&&(state.physicalRecoveryPending||state.physicalRecoveryReconstructed))return null;
     let privateRoom;
     try{
       const captureState={...state};
-      if(recovered){delete captureState.physicalRecoveryPending;delete captureState.physicalRecoveryReconstructed;delete captureState.physicalRecoveryRestored;}
+      if(recovered||boundary){delete captureState.physicalRecoveryPending;delete captureState.physicalRecoveryReconstructed;delete captureState.physicalRecoveryRestored;}
       const id=crypto.randomUUID().replaceAll('-',''),cameraBases=acceptedCameraBases(captureState);
       const focus=Math.max(phone.near,phone.getWorldPosition(new T.Vector3()).distanceTo(new T.Vector3(...cameraBases.eyePosition)));
       if(recovered){
@@ -2267,12 +2255,12 @@ async function mount(){
         if(captureState.silk&&privateRoom.quiltPhysics.sequence!==quiltSeq)throw Error('Durable quilt source identity changed');
         if(captureState.textiles&&privateRoom.textiles.shop?.seq!==shopSeq)throw Error('Durable workshop source identity changed');
       }else{
-        if(captureState.silk)captureState.quiltSurface=room.quiltPhysics.presentation();
-        if(captureState.textiles)captureState.textiles=room.textiles.presentAccepted();
+        if(captureState.silk)captureState.quiltSurface=boundary?(boundary.checkpoint.quilt??state.quiltSurface):room.quiltPhysics.presentation();
+        if(captureState.textiles)captureState.textiles=boundary?(boundary.checkpoint.workshop?.state??state.textiles):room.textiles.presentAccepted();
       }
-      const boundary=freezeScene({body,room:privateRoom??room,state:captureState,camera:phone,requestId:id,frame:0,
-        lens:'phone',focus,capturedAt:acceptedPoseAt||Date.now()/1000});
-      const doc=await boundary;doc.cameraBases=cameraBases;
+      const snapshot=freezeScene({body,room:privateRoom??room,state:captureState,camera:phone,requestId:id,frame:0,
+        lens:'phone',focus,capturedAt:boundary?Date.now()/1000:acceptedPoseAt||Date.now()/1000,acceptedCaptureBoundary:boundary});
+      const doc=await snapshot;doc.cameraBases=cameraBases;
       privateRoom?.dispose();privateRoom=null;
       const stream=new Blob([JSON.stringify(doc)]).stream().pipeThrough(new CompressionStream('gzip'));
       const bodyBytes=await new Response(stream).blob();
@@ -2401,7 +2389,7 @@ async function mount(){
         if(fresh.handset?.sensitive||fresh.handset?.view!==s.handset?.view)clearScreen();
       }).catch(()=>{}).finally(()=>{checking=null;});
     };
-    async function present({remotePending=false,acceptedBoundary=false,quilt,checkpoint,durableSnapshot=false}={}){
+    async function present({remotePending=false,acceptedBoundary=false,quilt,checkpoint,durableSnapshot=false,acceptedCaptureBoundary=null}={}){
       if(s!==owner||changed)throw new DOMException('Superseded world','AbortError');
       const now=performance.now();
       metrics.physicsYields=(metrics.physicsYields||0)+1;
@@ -2428,6 +2416,7 @@ async function mount(){
               if(!receipt?.accepted)throw new DOMException('Accepted material checkpoint superseded','AbortError');
             }
             if(workshop)durableShopSeq=workshop.state.seq;
+            if(acceptedCaptureBoundary)await retainAcceptedCapture(owner,false,acceptedCaptureBoundary);
           }
         }
       }
@@ -2441,11 +2430,11 @@ async function mount(){
         // This child reads new camera controls itself. Publish a detached
         // copy at the first yield and each accepted boundary, never a full
         // model clone for each pending retry of the same geometry.
-        if(s.portraitDigest&&(!localSession||publishedMaterial!==materialView))try{
+        if(receipt.captureSource&&s.portraitDigest&&(!localSession||publishedMaterial!==materialView))try{
           independent=output.publish(body,{...s,observer:view},JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,view?.id]),true,undefined,{...materialView,...receipt});
           publishedMaterial=materialView;
         }catch(e){output.stop();console.warn(e)}
-        if(view&&(!independent||durableSnapshot))uploads.push(observe(view,localSession?
+        if(receipt.captureSource&&view&&(!independent||durableSnapshot))uploads.push(observe(view,localSession?
           {poseAt:acceptedPoseAt,bodyClock:acceptedPoseClock,materialPending:true,captureSource:captureSourceFor(s,materialView)}:null));
       }
       if(!s.shutter&&!s.viewCapture){
@@ -2458,7 +2447,7 @@ async function mount(){
         await Promise.allSettled(uploads.filter(Boolean));
         // Establish the child's immutable first pose even if the owner
         // connects only after the first expensive material solve starts.
-        if(localSession)await output.waitForPose();
+        if(localSession&&captureSourceFor(s,materialView))await output.waitForPose();
       }
     }
     try{
@@ -2965,7 +2954,7 @@ async function mount(){
       }
       reportDermis(start);
       let independent=false;
-      if(s.portraitDigest)try{
+      if(captureSourceFor(s)&&s.portraitDigest)try{
         independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation(),poseAt:acceptedPoseAt,poseClock:acceptedPoseClock,pending:false,captureSource:captureSourceFor(s)});
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
@@ -2975,11 +2964,11 @@ async function mount(){
       if(shutter||s.videoFrame!=null)preserveExposure(s.actionId,s.videoFrame??0,s.lens);
       void renderWork('publishing','Accepted scene ready');
       await publishAcceptedFrames({
-        observer:!independent&&d?()=>observe(d):null,
+        observer:!independent&&d&&captureSourceFor(s)?()=>observe(d):null,
         phone:shutter||changed||start-lastPhone>=(active?240:850)?()=>camera('phone',start):null,
         eyes:changed||start-lastEye>1800?()=>camera('eyes',start):null,
       });
-      if(localSession)await output.waitForPose();
+      if(localSession&&captureSourceFor(s))await output.waitForPose();
       void sense(start);void senseQuilt();void senseTextiles();
       // Owner stills are prepared independently from their immutable
       // retained accepted sources, never from a later simulation frame.

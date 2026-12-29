@@ -54,10 +54,9 @@ try{
 # The isolated replay imports the same garment and contact modules as the
 # live renderer. This list contains no owner/admin scripts or API routes.
 REPLAY_ASSETS=frozenset("""
-    physical_attention.js physical_lod.js room_textile_lod.js
     film.js native_fitted_lower.js native_fitted_runtime.js native_paired_wardrobe.js physical_attention.js physical_lod.js room_textile_lod.js native_contact_client.js optics.js bedroom.js textile_mesh.js
     textile_physics.js textile_shell.js textile_contact.js textile_presets.js
-    textile_shop.js textile_view.js room_fabric.js room_fabric_rest.json
+    textile_shop.js textile_view.js physical_sleep.js room_fabric.js room_fabric_rest.json
     tool_contact.js college_inventory.js body.js articulation.js body_tactile.js
     compute_contact.js motion.js hands.js objects.json garments.js wardrobe_textiles.js
     portrait_hair.js hair_pigment.json view_capture.js adaptive_garment.js
