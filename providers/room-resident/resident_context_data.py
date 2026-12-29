@@ -111,6 +111,46 @@ def wire_correspondence(context):
     return [history[i] for i in sorted(history)],projection
 
 
+def recall_query(context, topic='', goal=None, requests=None, *, attention=None):
+    """Automatic relevance cue, not a chosen goal or an action policy.
+
+    Only actual incoming sources, the source of an open understood request,
+    explicit topic/attention and active desired work can contribute wording.
+    A yielded instruction and our previous speech remain recallable history,
+    not evidence informing an automatic search for the next operation.
+    """
+    from resident_working_memory import source_events
+    sources = source_events(context)
+    current = ((requests if requests is not None else context.get('ownerRequests')) or {}).get('current') or {}
+    ids = set(current.get('ids') or [])
+    fresh = {r.get('id') for r in context.get('incomingMessages') or [] if isinstance(r,dict)}
+    wanted = ids | fresh
+    actual = {}
+    for key in ('incomingMessages','inputEvents','ownerInputHistory','conversation','roomTurnMessages'):
+        for row in context.get(key) or []:
+            if not isinstance(row,dict) or row.get('id') not in wanted or row.get('id') not in sources:
+                continue
+            body = row.get('text')
+            if isinstance(body,str) and body.strip():
+                actual.setdefault(row['id'],body)
+    # Explicit retained native source may be present after wire correspondence.
+    for row in context.get('retainedRoomInput') or []:
+        if (isinstance(row,dict) and row.get('messageId') in ids
+                and row.get('author') in ('owner','coach') and isinstance(row.get('quotedInput'),str)):
+            actual.setdefault(row['messageId'],row['quotedInput'])
+    parts = [topic, attention, *[actual[mid] for mid in sorted(actual)]]
+    goal = goal if goal is not None else context.get('novaGoal') or {}
+    if goal.get('state') == 'active':
+        parts.extend((goal.get('goal'),goal.get('objective')))
+    ui = context.get('android') or {}
+    from resident_grounding import current_device
+    if current_device(ui):
+        parts.append(ui.get('package'))
+        label = (ui.get('foregroundAppIdentity') or {}).get('label')
+        if label:parts.append(label)
+    return ' '.join(dict.fromkeys(x.strip() for x in parts if isinstance(x,str) and x.strip()))
+
+
 def request_projection(view,depth):
     """Keep current request and raw source IDs, distinguish older model interpretations."""
     r=dict(view)

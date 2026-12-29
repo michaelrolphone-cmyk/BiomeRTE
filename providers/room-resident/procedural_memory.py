@@ -42,11 +42,16 @@ def describe(row):
     return result
 
 
-def context(state, query, budget):
-    # A partial item must not consume all space for the remaining choices.
+def context(state, query, budget, *, relevant_only=False):
+    # In an automatic language-model observation, do not pad a genuine
+    # query with unrelated popular motion priors. The explicit catalog and
+    # actual offered native motion actions retain their existing behavior.
+    book=state.get('motorSkills',{})
+    rows=(motor_catalog.recall(book,str(query),limit=12) if relevant_only and query
+          else [] if relevant_only else recall(state,query))
     result = []
     used = 0
-    for row in recall(state, query):
+    for row in rows:
         item = describe(row)
         cost = len(json.dumps(item,ensure_ascii=False).encode())
         if used + cost > budget:
@@ -57,6 +62,9 @@ def context(state, query, budget):
             used += cost
     if result:
         return dict(matches=result, meaning='Names and visual priors are hypotheses. A fitted movement is not proof of task success. You can recall by appending words to the context_lookup prefix "motion:", use review_experience to nameMotion or combineMotion (visual bodySkill plus simultaneous detailSkill), or choose an offered learned_motion via the current body route. Practice is optional.')
+    if relevant_only and book:
+        return dict(matches=[],catalogLookup='motion:',
+                    meaning='No indexed motion match for this cue. Use context_lookup motion:<words> or motion: to browse the existing catalog.')
 
 
 def lookup(state, words, budget):

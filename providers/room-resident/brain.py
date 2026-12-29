@@ -2132,17 +2132,17 @@ def resident_learning_context(world,context,topic,depth):
         room_screen=resident_grounding.room_screen_evidence(world.db,context.get('android'))
         if room_screen:context['roomScreenEvidence']=room_screen
         cue=resident_spatial.current_cue(context,topic,goal)
-        fresh=cue.get('query','') if isinstance(cue,dict) else cue
-        query=' '.join(str(v) for v in (fresh,topic,(context.get('lastOutcome') or {}).get('action'),
-            (context.get('android') or {}).get('package'),(mind.get('spatialAttention') or {}).get('topic')) if v).strip()
+        import resident_context_data, resident_working_memory
+        requests=resident_working_memory.request_view(mind,context)
+        query=resident_context_data.recall_query(context,topic,goal,requests,
+                 attention=(mind.get('spatialAttention') or {}).get('topic'))
         import procedural_memory
-        motions=procedural_memory.context(world.s,query,max(512,capacity//14))
+        motions=procedural_memory.context(world.s,query,max(512,capacity//14),relevant_only=True)
         if motions:
             context['proceduralMemory']=motions
             if context.get('available'):
                 procedural_memory.include_matches(world.s,context['available'],query)
-        import resident_delegation
-        learned=world.vault.learning_skills(resident_delegation.skill_query(query,goal))
+        learned=world.vault.learning_skills(query)
         if learned:
             context['learnedSkills']=[resident_experience.skill_sources(world.db,s) for s in learned]
         context['spatialAttention']=resident_spatial.view(world.db,mind,cue,byte_budget=max(512,capacity//12))
@@ -2221,11 +2221,12 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
     guide=resident_interface.render_system_prompt(template,depth,'phone' in actions,custom)
     if execution and execution['profile']['instruction']:
         guide+='\nOwner-defined lane instruction:\n'+execution['profile']['instruction']
-    route_guide=resident_sensorimotor.guidance(routing)
+    route_guide=resident_sensorimotor.observation_guidance(routing)
     if template==default_template:
         guide+='\n'+route_guide
     else:
-        # Keep the owner's literal template intact. Routing is live capability information.
+        # Keep the owner's literal template intact. Routing supplies only the
+        # concise current route and fields, not a second system essay.
         observation['sensorimotorRouting']=dict(routing, guidance=route_guide)
     content=[]
     if config.get('vision'):
@@ -2279,8 +2280,9 @@ def resident_wire(body,guide,context,content):
     from resident_wire_compact import compact
     import resident_grounding
     turns,projection=resident_grounding.correspondence(turns,projection)
-    text=json.dumps(compact(resident_grounding.index_receipts(resident_grounding.project(projection))),ensure_ascii=False,separators=(',',':'))
-    observation=dict(role='user',content=[dict(type='text',text=text),*resident_grounding.labelled_parts(content)] if content else text)
+    active=resident_grounding.index_receipts(resident_grounding.active_projection(projection))
+    text=json.dumps(compact(active),ensure_ascii=False,separators=(',',':'))
+    observation=dict(role='user',content=[dict(type='text',text=text),*resident_grounding.labelled_parts(content,active)] if content else text)
     body['messages']=[dict(role='system',content=guide),*resident_grounding.decision_turns(turns,projection,observation)]
     return body,context
 

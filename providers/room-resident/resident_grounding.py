@@ -570,13 +570,30 @@ def decision_turns(turns, projection, observation):
     return order(turns, projection, observation)
 
 
-def labelled_parts(content):
+def labelled_parts(content, context=None):
     """The native template concatenates adjacent text and image parts directly."""
     result = []
+    context=context or {}
+    ui=context.get('android') or {}
     for part in content:
         if part.get('type') == 'text' and part.get('text') == 'Android screen':
-            result.append(dict(part, text='\nAndroid screen, current display. Distinguish visible controls from '
-                               'messages, quoted descriptions and draft text.\n'))
+            label='Android screen, current display.'
+            if current_device(ui) and ui.get('package'):
+                identity=ui.get('foregroundAppIdentity') or {}
+                if identity.get('package')==ui['package'] and identity.get('label'):
+                    label+=f" Measured foreground: {identity['label']} ({ui['package']})."
+                else:label+=f" Measured foreground package: {ui['package']}."
+                evidence=context.get('roomScreenEvidence') or {}
+                if (evidence.get('package')==ui.get('package')
+                        and evidence.get('capturedAt')==ui.get('capturedAt')
+                        and evidence.get('frameSequence')==ui.get('frameSequence')):
+                    label+=' This is the local Room correspondence display.'
+                    authors=sorted({row['author'] for match in evidence.get('matches',[])
+                                    for row in match.get('matchingRoomMessages',[]) if row.get('author')})
+                    if authors:
+                        label+=' Matched visible messages are speech by '+', '.join(authors)+', not observations of another app.'
+            label+=' Distinguish visible controls from messages, quoted descriptions and draft text.'
+            result.append(dict(part,text='\n'+label+'\n'))
         else:
             result.append(part)
     return result
@@ -643,3 +660,59 @@ def project(context, *, summary_only=False, position='last'):
     if 'freshEvidence' in wire:
         wire['freshEvidence'] = wire.pop('freshEvidence')
     return wire
+
+def compact_active(data):
+    """Evidence-first ordinary waking wire, preserving local exact recall.
+
+    No action, state, observed controls, current-operation receipt or image
+    is changed. An older unrelated operation remains a historical fact, not
+    a fresh coordinate/foreground. Full record and parameters remain local.
+    """
+    if data.get('sleepWindow'):return data
+    data=deepcopy(data)
+    requests=data.get('ownerRequests') or {}
+    current=requests.get('current') or {}
+    # Keep the actual authored quote once; when a model interpretation is
+    # byte-identical, reference the source rather than repeat its words.
+    for row in data.get('retainedRoomInput') or []:
+        if (row.get('author')=='owner' and row.get('messageId') in (current.get('ids') or [])
+                and isinstance(row.get('quotedInput'),str) and current.get('goal')==row['quotedInput']):
+            current.pop('goal')
+            current['goalReference']='message:'+str(row['messageId'])
+            current['meaning']='Interpretation repeats the exact owner quotation in retainedRoomInput.'
+            break
+    history=data.get('crossDelegationHistory') or {}
+    if history:
+        last=history.get('lastOperation') or {}
+        if last.get('operation'):
+            report=_pick(last,'operation','goalId','goalRevision','at','action','target','status','executed',
+                         'confidence','effect','goalOutcome','observationSource')
+            device=last.get('deviceEvidence') or last.get('observedDeviceChange') or {}
+            if device:
+                effect=_pick(device,'status','changed','receiptAt','observedAt')
+                for key in ('before','after'):
+                    view=device.get(key) or {}
+                    if 'package' in view:effect[key]={'package':view['package']}
+                report['observedDeviceChange']=effect
+            physical=_pick(last.get('physical') or {},'movement','contact','gripState','evidence')
+            if physical:report['physical']=physical
+            report['contextLookupId']='operation:'+str(last['operation'])
+            history['lastOperation']=report
+        method=history.get('method')
+        if isinstance(method,dict):
+            history['method']=_pick(method,'action','target','operations','effects','accepted','differentForeground','spansGoals')
+            history['method']['meaning']='Counts from older work; not this goal’s results.'
+        data.setdefault('detailLookup',{})['novaGoal']='detail:novaGoal:0'
+    # Recent explicit lookup receipts and deep experience review are intact.
+    # Current measured facts and sources precede the previous intended goal,
+    # not the other way around. The current goal/review identity is unchanged.
+    order=('decisionEvidence','retainedRoomInput','incomingMessages','ownerRequests','roomTurns',
+           'roomCorrespondence','android','roomScreenEvidence','androidImageEvidence',
+           'ongoingAction','physicalWork','novaGoal','available','sensorimotorRouting','capabilityEffects',
+           'actionFeedback','activityContinuity','workingMemory','learnedSkills','proceduralMemory')
+    front={key:data.pop(key) for key in order if key in data}
+    return {**front,**data}
+
+
+def active_projection(context):
+    return compact_active(project(context))
