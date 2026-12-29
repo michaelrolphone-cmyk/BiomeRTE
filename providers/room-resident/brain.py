@@ -1,5 +1,6 @@
 """One grounded action per local inference. No tools, shell, remote inference or synthetic actor."""
 import base64
+import inference_observations
 from contextlib import nullcontext
 import json
 import math
@@ -10,7 +11,6 @@ import time
 
 from room_style import appearance_schema, ROOM_SCHEMA
 import performance
-import inference_observations
 import movement
 import phone_tasks as tasks
 import tiktok
@@ -3057,8 +3057,6 @@ def loop(service):
     capacity=resident_parallel_capacity(config)
     controller=quinn_local.Controller(service.data,config['model'],capacity)
     service.quinn_controller=controller
-    import resident_field_author
-    service.field_authors=queue.Queue()
     from thought_budget import SharedContext
     from mflux_jobs import local_image_work_pending
     from resident_priority import Priority,Yielded
@@ -3394,7 +3392,6 @@ def loop(service):
                     received=bool(g.get('incoming')) or bool((t.get('pendingSubmission') or {}).get('cleared') and (t.get('pendingSubmission') or {}).get('newLabel'))
                     if received:purpose.resident_intake(world.s);purpose.resident_feedback(world.s)
                     parallel=capacity
-                    if resident_field_author.admit_next(service):publish_threads()
                     launch=controller.plan(pending)
                 active_list=list(running.values())
                 changed=received or mind.get('parallelCapacity')!=parallel or mind.get('activeAttentions')!=active_list
