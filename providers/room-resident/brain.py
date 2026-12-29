@@ -1,5 +1,6 @@
 """One grounded action per local inference. No tools, shell, remote inference or synthetic actor."""
 import base64
+import inference_observations
 from contextlib import nullcontext
 import json
 import math
@@ -10,7 +11,6 @@ import time
 
 from room_style import appearance_schema, ROOM_SCHEMA
 import performance
-import inference_observations
 import movement
 import phone_tasks as tasks
 import tiktok
@@ -2050,11 +2050,7 @@ def resident_context(observation):
         o['placement']={k:v.get('on') for k,v in o['placement'].items() if v.get('on')!=v.get('original')}
     if o.get('android'):
         ui=o['android']
-        o['android']={k:ui[k] for k in ('package','apps','catalog','device','online','blocked','canCompose','canReplace','sensitive','result',
-                                        'observedAt','observationAgeSeconds','capturedAt','frameSequence','stale','width','height','rotation',
-                                        'captureState','captureReason') if k in ui}
-        if ui.get('focusWindow') and not (ui.get('sensitive') or ui.get('blocked')):
-            o['android']['focusWindow']=ui['focusWindow']
+        o['android']={k:ui[k] for k in ('package','apps','catalog','device','online','blocked','canCompose','canReplace','sensitive','result','observedAt','observationAgeSeconds') if k in ui}
         o['android']['nodes']=[{k:n[k] for k in ('label','x','y','editable','focused','clickable','selected','checked','hint','bounds','editorState','textUnits','showingHint') if k in n}
                                for n in (ui.get('nodes') or [])]
         o['androidEditor']=context_data.android_editor(ui)
