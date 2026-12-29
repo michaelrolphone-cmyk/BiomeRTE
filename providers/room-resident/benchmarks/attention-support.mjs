@@ -5,6 +5,7 @@ import {PRESETS} from '../web/textile_presets.js';
 import {assemblePattern} from '../web/sewn-pattern.js';
 import {decodePhysicalValue,installCheckpointMesh} from '../web/host_checkpoint.js';
 import {localResolution} from '../web/adaptive_garment.js';
+import {protectedNodes,expandPatch} from '../web/physical_lod.js';
 import {constraints} from '../web/textile_physics.js';
 const {pattern}=decodePhysicalValue(JSON.parse(readFileSync(0,'utf8')));
 const spacings=process.argv.slice(2).map(Number);
@@ -15,14 +16,22 @@ for(const e of pattern.entries){
   const dense=assemblePattern(e.draft,state.topology.id,PRESETS[e.material]);
   installCheckpointMesh(dense,state);
   const sites=new Set(Object.values(dense.contactNodes??{}).flatMap(s=>[...s]));
+  const protection={};
   for(const spacingM of spacings){
     const a={dense,m:dense,draft:e.draft,extra:new Map(),inv:constraints(dense).inv};
     const report={adaptive:[]},start=performance.now();
     const reduced=localResolution(a,{}, {mode:'adaptive',spacingM},sites,report);
     const ms=performance.now()-start;
+    if(!protection.sites){
+      const required=protectedNodes(dense,{},expandPatch(dense,sites),protection);
+      const seams=new Set(dense.joins.flatMap(s=>s.marks.flat()));
+      protection.seams={total:seams.size,additional:[...seams].filter(i=>!required.has(i)).length};
+      protection.contactsByOwner=Object.fromEntries(Object.entries(dense.contactNodes??{}).map(([id,s])=>[id,s.size]));
+    }
     console.log(JSON.stringify({kind:'accepted-support-only',slot:e.slot,spacingM,ms,reduced,
       denseFaces:dense.faces.length,denseNodes:dense.p.length,protected:a.lod.required.size,
-      faces:a.m.faces.length,retainedContacts:sites.size,positionErrorM:a.positionError,
+      faces:a.m.faces.length,retainedContacts:sites.size,protection,velocityAdded:a.lod.required.size-protection.required,
+      positionErrorM:a.positionError,
       previousErrorM:a.historyError,momentum:a.momentum,error:report.adaptive.at(-1)?.error}));
   }
 }

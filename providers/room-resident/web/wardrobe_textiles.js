@@ -374,6 +374,70 @@ export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSo
    protectedSites:[...protectedSites].map(i=>map.get(i)),target,achieved:sites.length};
 }
 
+// Search in authored face order. Bound groups of requested UV points using
+// the same rounded expressions as the final barycentric test. This retains
+// the first matching triangle, including ties along a crease or welded edge.
+// A periodic wrap is discontinuous, so those charts keep the direct scan.
+function chartHits(used,coords,triangles,periodU){
+ const found=new Map();
+ function visitPoint(i,t){
+   const coord=coords[i];
+   const x=chartDelta(coord[0],t.a[0],periodU),y=coord[1]-t.a[1];
+   const b=(x*t.v-y*t.u)/t.det,c=(t.x*y-t.y*x)/t.det,a=1-b-c;
+   const eps=32*Number.EPSILON*Math.max(1,Math.abs(a),Math.abs(b),Math.abs(c));
+   if(a<-eps||b<-eps||c<-eps)return false;
+   found.set(i,{hit:t,weights:[Math.max(0,a),Math.max(0,b),Math.max(0,c)]});
+   return true;
+ }
+ const leaf=12;
+ if(periodU||used.length<=leaf||triangles.length<=leaf){
+   for(const i of used)for(const t of triangles)if(t.det&&visitPoint(i,t))break;
+   return found;
+ }
+ function build(ids){
+   const node={x0:Infinity,x1:-Infinity,y0:Infinity,y1:-Infinity,open:ids.length};
+   for(const i of ids){
+     const p=coords[i];
+     node.x0=Math.min(node.x0,p[0]);node.x1=Math.max(node.x1,p[0]);
+     node.y0=Math.min(node.y0,p[1]);node.y1=Math.max(node.y1,p[1]);
+   }
+   if(ids.length<=leaf)node.ids=ids;
+   else{
+     const axis=node.x1-node.x0>=node.y1-node.y0?0:1,middle=ids.length>>1;
+     ids.sort((a,b)=>coords[a][axis]-coords[b][axis]);
+     node.left=build(ids.slice(0,middle));node.right=build(ids.slice(middle));
+   }
+   return node;
+ }
+ function visit(node,t){
+   if(!node.open)return;
+   const x0=node.x0-t.a[0],x1=node.x1-t.a[0],y0=node.y0-t.a[1],y1=node.y1-t.a[1];
+   // Products, differences and division by a fixed nonzero determinant
+   // are monotone. Evaluate opposite extrema of each weight independently.
+   const bx=t.v<0,by=t.u>0,cx=t.y>0,cy=t.x<0;
+   const b0=((bx?x1:x0)*t.v-(by?y1:y0)*t.u)/t.det;
+   const b1=((bx?x0:x1)*t.v-(by?y0:y1)*t.u)/t.det;
+   const c0=(t.x*(cy?y1:y0)-t.y*(cx?x1:x0))/t.det;
+   const c1=(t.x*(cy?y0:y1)-t.y*(cx?x0:x1))/t.det;
+   const b=Math.max(b0,b1),c=Math.max(c0,c1);
+   const a=1-Math.min(b0,b1)-Math.min(c0,c1);
+   const eps=32*Number.EPSILON*Math.max(1,a,b,c,-(1-b-c),-b0,-b1,-c0,-c1);
+   if(a<-eps||b<-eps||c<-eps)return;
+   if(node.ids){
+     for(const i of node.ids)if(!found.has(i)&&visitPoint(i,t))node.open--;
+   }else{
+     visit(node.left,t);visit(node.right,t);
+     node.open=node.left.open+node.right.open;
+   }
+ }
+ const root=build(used.slice());
+ for(const t of triangles){
+   if(!root.open)break;
+   if(t.det)visit(root,t);
+ }
+ return found;
+}
+
 // Every original retained dense vertex is bound to a real coarse
 // material triangle in the same periodic chart. This is not the collapse
 // representative map: that would snap fine material to coarse points.
@@ -382,17 +446,10 @@ export function bindSewnChart(panel,reference,coarse,{baseOverride,sewnBoundary,
  const {uv,periodU}=coarse,triangles=coarse.faces.map((f,index)=>({f,index,...chartTriangle(uv,f,periodU)}));
  const bindings=new Map(),base=baseOverride??coarse.sites.map(i=>reference[i]);
  const tangent=V(),bitangent=V(),normal=V(),offset=V(),point=V();
- for(const i of panel.used){
+ const used=[...panel.used],hits=chartHits(used,panel.pattern.uv,triangles,periodU);
+ for(const i of used){
    const coord=panel.pattern.uv[i];
-   let hit=null,weights;
-   for(const t of triangles){
-     if(!t.det)continue;
-     const x=chartDelta(coord[0],t.a[0],periodU),y=coord[1]-t.a[1];
-     const b=(x*t.v-y*t.u)/t.det,c=(t.x*y-t.y*x)/t.det,a=1-b-c;
-     const eps=32*Number.EPSILON*Math.max(1,Math.abs(a),Math.abs(b),Math.abs(c));
-     if(a<-eps||b<-eps||c<-eps)continue;
-     hit=t;weights=[Math.max(0,a),Math.max(0,b),Math.max(0,c)];break;
-   }
+   let {hit,weights}=hits.get(i)??{};
    if(!hit&&nearestMaterial){
      // Native interpolation may put a decoration just beyond the
      // discretized sewn boundary. Its address remains in the original
