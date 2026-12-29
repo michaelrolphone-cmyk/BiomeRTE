@@ -29,7 +29,7 @@ class StillBudget(unittest.TestCase):
         with patch.dict('os.environ',{'ROOM_CAPTURE_SOLVER_SECONDS':'120'}):
             first=studio.start_still_refinement(world,row,plan,now=100.)
         self.assertEqual(first['stillRefinementDeadline'],160.)
-        self.assertEqual(first['stillRefinementPreferRayAt'],130.)
+        self.assertEqual(first['stillRefinementPreferRayAt'],125.)
         db.execute('update renders set attempt=2')
         again=db.execute('select * from renders').fetchone()
         self.assertEqual(studio.start_still_refinement(world,again,json.loads(again['recipe']),now=200.),first)
