@@ -63,6 +63,9 @@ async function run(){
     }
   }finally{driver.invalidate();body.setLocalPhysicalDriver(null);}
   const warm=rows.slice(1),ms=warm.reduce((s,r)=>s+r.wallMs,0),accepted=warm.filter(r=>r.accepted).length;
-  return {restoreMs,rows,warmAccepted:accepted,warmAcceptedPerS:ms?1000*accepted/ms:null};
+  const simulated=warm.reduce((s,r)=>s+(r.accepted?r.dt:0),0);
+  return {restoreMs,rows,warmAccepted:accepted,warmAcceptedPerS:ms?1000*accepted/ms:null,
+    warmWallMs:ms,warmMsPerAccepted:accepted?ms/accepted:null,
+    warmSimulatedS:simulated,warmSimulatedPerWallS:ms?1000*simulated/ms:null};
 }
 try{await send('done',await run());}catch(e){await send('done',{error:e.message,stack:e.stack?.slice(0,460)});}

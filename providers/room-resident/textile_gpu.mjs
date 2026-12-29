@@ -610,7 +610,11 @@ export async function variationalDevice(env=process.env){
    send(command(290));const h=receive(16);
    // Earlier portable catalogs and device runtimes have only the seven
    // original counters. Subinterval skin LOD is a portable CPU extension.
-   if(device===0&&h.readUInt32LE(12)===14)counters.push('skinLodEnabled','skinLodSweeps','skinLodInputs','skinLodLeaves','skinLodPartitions','skinLodPrepareNs','skinLodSolveNs');
+   if(device===0&&[14,30].includes(h.readUInt32LE(12)))counters.push('skinLodEnabled','skinLodSweeps','skinLodInputs','skinLodLeaves','skinLodPartitions','skinLodPrepareNs','skinLodSolveNs');
+   if(device===0&&h.readUInt32LE(12)===30)counters.push(
+     'skinQueries','skinHits','skinVisits','skinPairs','skinReverse','skinEdges','skinContacts',
+     'skinInitial','skinReused','skinWindings','skinIterations','skinRefitNs','skinSearchNs',
+     'skinProjectNs','skinFallbacks','skinRebuilds');
    if(![0x31504854,1,stages.length,counters.length].every((v,i)=>h.readUInt32LE(i*4)===v))throw Error('Unexpected native host profile');
    const data=receive(32*stages.length),metrics=receive(8*counters.length);
    return {stages:Object.fromEntries(stages.map((stage,i)=>{

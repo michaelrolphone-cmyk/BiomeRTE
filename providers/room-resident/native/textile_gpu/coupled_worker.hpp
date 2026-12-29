@@ -118,7 +118,7 @@ struct CoupledWorker {
  void gather(bool accepted){
    for(U i=0;i<pieces.size();i++)copyPart(joinedP.data+offsets[i],accepted?pieces[i]->acceptedP.data:pieces[i]->p.data,pieces[i]->init.n);
  }
- std::vector<Reply> stepPrepared(Header h){HostScope cost(HostPhase::Solve);
+ std::vector<Reply> stepPrepared(Header h,U prefix=0){HostScope cost(HostPhase::Solve);
    require(!pending,"Pending coupled candidate");
    auto started=std::chrono::steady_clock::now();std::vector<Scene> scenes;
 #ifdef BIOME_METAL
@@ -127,18 +127,18 @@ struct CoupledWorker {
    U count=U(pieces.size());
    for(auto& r:headers){r.dt=h.dt;r.passes=h.passes;}
 #ifdef __CUDACC__
-   check(cudaMemsetAsync(ranks.data,255,ranks.n*sizeof(U),stream));check(cudaMemsetAsync(touched.data,0,touched.n*sizeof(U),stream));check(cudaMemsetAsync(clock.data,0,clock.n*sizeof(U),stream));
+   if(!prefix){check(cudaMemsetAsync(ranks.data,255,ranks.n*sizeof(U),stream));check(cudaMemsetAsync(touched.data,0,touched.n*sizeof(U),stream));check(cudaMemsetAsync(clock.data,0,clock.n*sizeof(U),stream));}
    check(cudaEventRecord(intervalBegin,stream));
 #else
-   std::fill_n(ranks.data,ranks.n,UINT32_MAX);std::fill_n(touched.data,touched.n,0);*clock.data=0;
+   if(!prefix){std::fill_n(ranks.data,ranks.n,UINT32_MAX);std::fill_n(touched.data,touched.n,0);*clock.data=0;}
 #endif
-   for(U i=0;i<count;i++)scenes.push_back(pieces[i]->beginInterval(headers[i]));
+   for(U i=0;i<count;i++)scenes.push_back(pieces[i]->beginInterval(headers[i],prefix));
    Scene attachment{};attachment.n=n;attachment.p=joinedP.data;attachment.inv=joinedInv.data;attachment.dt=h.dt;
 #ifdef BIOME_METAL
    bool full=std::all_of(pieces.begin(),pieces.end(),[](auto& w){return w->canBatchInterval();});std::unique_ptr<MetalRuntime::Batch> whole;
    if(full){if(!metalGate.n)metalGate.allocate(1);whole=std::make_unique<MetalRuntime::Batch>(metalRuntime(),true);metalRuntime().resetGate(metalGate.data);}
 #endif
-   for(U pass=0;pass<h.passes;pass++){
+   for(U pass=prefix;pass<h.passes;pass++){
 #ifdef BIOME_METAL
      std::unique_ptr<MetalRuntime::Batch> batch;
      if(full){metalRuntime().beginSweep();for(auto row:scenes)metalRuntime().checkSweep(row.control);metalRuntime().countSweep();}
