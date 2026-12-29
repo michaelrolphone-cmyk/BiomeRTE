@@ -1,0 +1,40 @@
+name: Room Android continuity
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/room-resident-v2]
+    paths:
+      - '.github/workflows/room-android-continuity.yml'
+      - 'providers/room-resident/android/**'
+      - 'providers/room-resident/tests/test_android_delivery.py'
+permissions:
+  contents: read
+jobs:
+  isolated-handset:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: providers/room-resident
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exercise the authenticated delivery path
+        run: |
+          python3 -m pip install Pillow
+          PYTHONPATH=.:tests:android python3 -m unittest test_android_delivery test_android_window_continuity
+          python3 benchmarks/android_window_replay.py --rounds 20
+      - name: Prepare a temporary Android 35 test device
+        run: |
+          test -c /dev/kvm
+          sudo chown "$(id -u)" /dev/kvm
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'emulator' 'system-images;android-35;google_apis_playstore;x86_64' </dev/null
+          adb start-server
+      - name: Observe launches, input, permission windows, interruptions and deliberate ANR
+        run: |
+          set -o pipefail
+          python3 -u android/qualification/run.py --sdk "$ANDROID_HOME" | tee "$RUNNER_TEMP/room-android.log"

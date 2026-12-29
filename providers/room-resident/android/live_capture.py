@@ -20,7 +20,8 @@ REMOTE="/data/local/tmp/BiomeRoomCapture.jar"
 
 def build(sdk, directory):
     src=HERE/"RoomCapture.java"
-    d8=Path(sdk)/"cmdline-tools/latest/bin/d8"
+    d8=Path(sdk)/"build-tools/35.0.0/d8"
+    if not d8.is_file():d8=Path(sdk)/"cmdline-tools/latest/bin/d8"
     directory.mkdir(mode=0o700,parents=True,exist_ok=True)
     tag=hashlib.sha256(src.read_bytes()).hexdigest()[:20]
     jar=directory/("capture-"+tag+".jar")

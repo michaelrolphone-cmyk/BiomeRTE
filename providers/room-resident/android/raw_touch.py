@@ -26,7 +26,9 @@ def build(sdk,directory):
             plain=tmp/'classes.jar'
             subprocess.run(['jar','cf',str(plain),'-C',str(classes),'.'],check=True,timeout=15)
             out=tmp/'touch.jar'
-            subprocess.run([str(pathlib.Path(sdk)/'cmdline-tools/latest/bin/d8'),'--min-api','33','--output',str(out),str(plain)],check=True,timeout=45)
+            d8=pathlib.Path(sdk)/'build-tools/35.0.0/d8'
+            if not d8.is_file():d8=pathlib.Path(sdk)/'cmdline-tools/latest/bin/d8'
+            subprocess.run([str(d8),'--min-api','33','--output',str(out),str(plain)],check=True,timeout=45)
             out.replace(jar)
     return jar
 
