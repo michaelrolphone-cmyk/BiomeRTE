@@ -17,6 +17,7 @@ const state=read(process.env.STATE_PATH),row=read(process.env.WARDROBE_PATH);
 const saved=row.checkpoint??row,pack=readFileSync(process.env.PORTRAIT_PACK);
 assert.equal(sha(pack),state.portraitDigest);assert.equal(sha(saved.blob),saved.sha256);
 assert.ok(state.outfitPatternVersion&&state.silk&&!state.actionId,'Choose durable passive fixture, not an active user operation');
+emit('input-verified');
 let decoded=decodePhysicalValue(JSON.parse(saved.blob));
 state.clock=saved.frameClock;state.physicalRecoveryPose=saved.pose;state.wardrobeCheckpointDigest=saved.sha256;
 state.shutter=state.viewCapture=null;
