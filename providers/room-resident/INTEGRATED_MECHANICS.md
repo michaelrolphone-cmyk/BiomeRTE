@@ -106,8 +106,20 @@ The controller lost its authority connection during the [paired dynamic collecti
 | Full | 7.501 | 9.961 |
 | 60 mm | 16.431 | 36.964 |
 
-The four interrupted processes cost 70.857 s in total. The separate enrolled hand, long top and foot-scale trouser probes hit the 155 s limit each. They yielded no tactile verdict. The original quilt grid had no retrievable result. The process signals alone do not identify who or what stopped the processes.
+The four interrupted processes cost 70.857 s in total. The separate enrolled hand, long top and foot-scale trouser probes hit the 155 s limit each. They yielded no tactile verdict. The original quilt grid and a separate four-interval prescribed release from the folded quilt have no retrievable result. The site marks these operations uncertain. No warm measurement or crossing verdict is available for quilt 177357. The [historical M2 folded grip result](ATTENTION_LOD.md#mac-m2-bedding-with-the-actual-bedroom-colliders) of 0.0751 accepted intervals/s at full detail was for sequence 177323 on different code. It cannot stand in for a matched baseline here. The process signals alone do not identify who or what stopped the processes.
 
 The revised paired driver discards the original encoded copy before restoring the durable state. It rereads the private frozen file and verifies every top-level field individually with the same physical codec. Use `ROOM_REPLAY_COLD_PROFILE=1` for resident, heap and external memory by phase. Collection of that profile ends before the native timing window.
+
+A separate instrumented full-resolution candidate replay on the verified same state identified an out-of-memory kill. This Mac's ARM64 Linux VM reported 2,465,084 KiB total memory (2.35 GiB), with 1,022,280 KiB available at the start. The container had no narrower memory limit. The cgroup's `oom_kill` counter went from zero to one, the child exited on SIGKILL at 99.687 s and the native trial count stayed zero. The last completed phase was decoding. The process never reported completion of `body.updateAsync` and release of the temporary checkpoint. The driver stopped before starting the paired control. This diagnoses the instrumented attempt only. The earlier four SIGKILL events did not have memory counters.
+
+| Startup phase | Process RSS MiB | JS heap used MiB | External MiB |
+|---|---:|---:|---:|
+| Start | 71.4 | 9.2 | 4.2 |
+| Rig loaded | 337.3 | 31.7 | 213.4 |
+| Portrait installed | 451.4 | 36.5 | 255.0 |
+| Encoded checkpoint read | 578.0 | 187.0 | 284.8 |
+| Decoded | 758.7 | 171.6 | 307.9 |
+
+These are post-collection snapshots, not peak memory values. External and heap usage overlap resident memory. No change was made to VM memory, running services or saved data. The next run should use native Darwin or a host with sufficient memory to get through the same durable restoration, respecting its topology and exact material checks.
 
 The next comparison needs accepted work under motion with pressure, seams, unresolved work and local geometric errors at matched physical times. Retain the dense default for explicit capture and the existing worn rollout selection until that comparison qualifies the change. Benchmark CUDA only on an already available host using the same material boundary, independent setup and resident device state.
