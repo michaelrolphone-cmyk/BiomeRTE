@@ -1489,6 +1489,7 @@ export async function runWardrobeAsync(makeSteps,{maxMs=60000,now=()=>performanc
  const end=now()+maxMs;
  const expired=()=>{const e=new DOMException('Wardrobe convergence effort exhausted; accepted parent retained','AbortError');e.convergenceExhausted=true;return e;};
  const due=()=>{if(now()>=end)throw expired();return now()>=deadline;};
+ due.remainingMs=()=>Math.max(0,end-now());
  let deadline=now()+8;
  const steps=makeSteps(due);
  let method='next',value;
@@ -1503,6 +1504,7 @@ export async function runWardrobeAsync(makeSteps,{maxMs=60000,now=()=>performanc
        if(now()>=end)throw expired();
      }else if(next.value.kind==='local-physical-trial'){
        value=await next.value.promise;
+       if(value==null&&now()>=end)throw expired();
      }else throw Error('Unexpected wardrobe suspension');
      method='next';
    }catch(error){method='throw';value=error;}

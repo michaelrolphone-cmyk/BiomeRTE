@@ -111,7 +111,9 @@ class LocalPhysicalSessions:
                     started=time.perf_counter();proposal_started=started;setup_ms=0;fresh="asset" in q
                     seconds=float(os.getenv("ROOM_INTERACTIVE_SOLVER_SECONDS","60"))
                     if not math.isfinite(seconds) or seconds<=0:raise ValueError("Invalid interactive convergence budget")
-                    deadline=time.monotonic()+seconds
+                    effort=q.get("effortSeconds",seconds)
+                    if type(effort) not in (int,float) or not math.isfinite(effort) or effort<=0:raise NativePhysicalRejected("Physical convergence effort exhausted",{"convergenceExhausted":True,"acceptedSeconds":0,"retainedParent":True})
+                    deadline=time.monotonic()+min(seconds,effort)
                     if not self.enabled():raise SessionUnavailable("Colocated physical mode unavailable")
                     if "asset" in q:
                         if q.get("previousHash") is not None or not isinstance(q["asset"],dict) or not q["asset"].get("localPhysical"):
