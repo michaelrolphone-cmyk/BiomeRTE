@@ -96,6 +96,13 @@ def view(mind):
                 meaning='Shared evolving beliefs, desires and concerns authored by you. All lanes receive this same state; new ideas can coexist and old ideas can be revised or restored. Actual observations and receipts are separate.')
 
 def lookup(mind,ident):
+    # The two shared narrative fields remain locally retrievable when a
+    # thought deliberately requests them; never assert them as observations.
+    field={'note':'continuityNote','assessment':'criticalAssessment'}.get(ident)
+    if field and field in mind:
+        return dict(record=deepcopy(mind[field]),author='resident model',
+                    status='self-authored report; not observed evidence',
+                    history=[deepcopy(r) for r in mind.get('sharedStateHistory',[]) if r.get('field')==field])
     state=mind.get('continuity') or {}
     record=(state.get('items') or {}).get(ident)
     if not record:return None

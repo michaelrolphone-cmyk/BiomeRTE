@@ -43,7 +43,8 @@ class Grounding(unittest.TestCase):
         self.assertEqual(body['response_format'], {'type': 'json_schema'})
         self.assertEqual(body['messages'][0]['content'], 'An editable prompt')
         self.assertEqual(body['messages'][1]['role'], 'user')
-        self.assertEqual(body['messages'][2]['role'], 'assistant')
+        self.assertTrue(all(m['role'] != 'assistant' for m in body['messages']))
+        self.assertEqual(body['messages'][-1]['role'], 'user')
         text = messages.observation_content(body['messages'])
         view = wire.expand(json.loads(text))
         evidence = view['decisionEvidence']
@@ -56,8 +57,9 @@ class Grounding(unittest.TestCase):
         self.assertNotIn('lastOperation', evidence['delegation'])
         self.assertNotIn('old.jpg', str(evidence))
         self.assertNotIn('four albums', str(evidence))
-        self.assertEqual(text.count(original['novaGoal']['expectedEffect']), 1)
-        self.assertEqual(view['predictions']['novaGoal'], original['novaGoal']['expectedEffect'])
+        self.assertEqual(text.count(original['novaGoal']['expectedEffect']), 0)
+        self.assertNotIn('predictions', view)
+        self.assertEqual(view['activityContinuity']['recent'][0]['hypothesisReference'], 'experience:47')
         self.assertEqual(view['activityContinuity']['recent'][0]['source'], 'resident')
         self.assertEqual(view['spatialAttention']['regions'][0]['records'], [{'sameEvent': 47}])
         self.assertEqual(view['criticalEvidence']['events'], [{'sameEvent': 47}])
@@ -140,7 +142,8 @@ class Grounding(unittest.TestCase):
         self.assertEqual(rows[0]['id'], 47)
         self.assertEqual(rows[1]['id'], 99)
         self.assertEqual(rows[2]['outcome'], 'not executed')
-        self.assertIn('A conflicting prediction', candidate['predictions'].values())
+        self.assertNotIn('predictions', candidate)
+        self.assertNotIn('A conflicting prediction', str(candidate))
         self.assertEqual(candidate['memories'], context['memories'])
         self.assertEqual(candidate['spatialAttention']['regions'][0]['lookup'], 'experience:47')
 
@@ -201,7 +204,7 @@ class HandsetProjection(unittest.TestCase):
                 trials = paired_handset(depth)
                 self.assertLess(trials['full']['bytes'], trials['legacy']['bytes'])
                 self.assertGreater(trials['legacy']['forecasts'], 1)
-                self.assertEqual(trials['full']['forecasts'], 1)
+                self.assertEqual(trials['full']['forecasts'], 0)
 
 
 if __name__ == '__main__':
