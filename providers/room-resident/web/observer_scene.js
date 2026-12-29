@@ -321,13 +321,7 @@ export function posePlayer(root,afterPose){
   }
   return {accept,present};
 }
-// A viewer subscribes to a projection, never to the resident's camera
-// feedback loop. Motor control and captures remain consumers on their own.
-export function captureDemand(state) {
-  return {eyes:!!(state.execution?.eyeDemand||state.motor||state.fitMotion),
-    phone:!!(state.shutter||state.recording||state.execution?.phoneDemand)};
-}
-export function publisher({resident=false,onDemand=false,localSession=null,report=()=>{}}={}){
+export function publisher({resident=false,localSession=null,report=()=>{}}={}){
   // A resident display stays on this machine. Retain one immutable completed
   // pose while its presentation process is starting or drawing a prior pose.
   let queued,sequence=0,waitingSequence=0,acknowledged=0,childID=null;
@@ -343,23 +337,9 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     channel?.postMessage({stop:true});channel?.close();
     channel=null;ready=waiting=painted=false;nodes=null;queued=undefined;waitingSequence=0;signalPose();
   };
-  function publish(body,state,identity,immediate=false,workshop,materialView=null){
+  function start(){
     if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
     const now=performance.now();
-    if(!state.observer&&(!resident||onDemand)){
-      if(channel&&now-lastDemand>(onDemand?8000:30000)){
-        stop();
-        if(onDemand)opened=-Infinity; // Deliberate idle release, not a failed launch.
-      }
-      return false;
-    }
-    lastDemand=now;
-    // Shader compilation on a heavily loaded Mac can take seconds.
-    // Keep the authority serving fallback JPEGs until the first frame.
-    // After a synchronous local solve the child's heartbeats may all be
-    // queued behind the current JS task. Let waitForPose yield to the
-    // channel before deciding whether that renderer is still available.
-    if(channel&&!localSession&&now-beat>(painted?6000:50000))stop();
     if(!channel&&now-opened>55000){
       const nonce=crypto.randomUUID();childID=nonce;
       report("channel-open",{child:nonce});opened=beat=now;
@@ -378,6 +358,23 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
       url.hash=new URLSearchParams({presentation:nonce,render:sessionStorage.getItem('render'),...(resident?{resident:'1'}:{}),...(localSession?{localPresentationSession:localSession}:{})});
       window.open(url,'_blank','noopener,noreferrer');
     }
+    return !!channel;
+  }
+  function publish(body,state,identity,immediate=false,workshop,materialView=null){
+    if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
+    const now=performance.now();
+    if(!state.observer&&!resident){
+      if(channel&&now-lastDemand>30000)stop();
+      return false;
+    }
+    lastDemand=now;
+    // Shader compilation on a heavily loaded Mac can take seconds.
+    // Keep the authority serving fallback JPEGs until the first frame.
+    // After a synchronous local solve the child's heartbeats may all be
+    // queued behind the current JS task. Let waitForPose yield to the
+    // channel before deciding whether that renderer is still available.
+    if(channel&&!localSession&&now-beat>(painted?6000:50000))stop();
+    start();
     if(!channel||(!resident&&!ready))return false;
     if(!waiting||resident){
       nodes=modelNodes(body.root);
@@ -395,7 +392,7 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     }
     return painted;
   }
-  // A long solve on either execution host must not starve the ready/ack callback for
+  // The next long local solve must not starve the ready/ack callback for
   // an actually accepted pose. A healthy child may take as long as needed;
   // its existing 50s startup heartbeat lease supplies failure/fallback.
   function waitForPose(){
@@ -416,7 +413,7 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     });
   }
   window.addEventListener('pagehide',stop,{once:true});
-  return {publish,stop,waitForPose,get painted(){return painted}};
+  return {start,publish,stop,waitForPose,get painted(){return painted}};
 }
 // A retained camera redraw is only the last accepted pose. The physical
 // authority is still solving separately, with its own revision and clock.
@@ -466,9 +463,9 @@ export function presentationChannel(nonce,receive,close,resident=false){
     if(!resident&&performance.now()-last>45000)finish();
     else channel.postMessage({alive:true});
   },1000);
-  channel.onmessage=({data})=>{
+  channel.onmessage=async({data})=>{
     if(data.stop)return finish();
-    try{last=performance.now();receive(data);channel.postMessage({ack:true})}
+    try{last=performance.now();await receive(data);if(!closed)channel.postMessage({ack:true})}
     catch(e){finish(e)}
   };
   channel.postMessage({ready:true});
