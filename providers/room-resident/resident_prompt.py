@@ -225,7 +225,7 @@ def project(source, allowance, *, core=False):
         for field, value in obj.items():
             if not isinstance(value,list) or size(value) <= portion:
                 continue
-            if key=='android' and field in ('apps','catalog','nodes'):
+            if key=='android' and field in ('apps','catalog','nodes','appIdentities'):
                 page['coverage']='Partial display. Omission does not establish absence. Use detailLookup.android for all entries.'
             page[field] = select(value,portion,cue,recent=key not in ('android','spatialAttention'))
             page[field+'Total'] = len(value)

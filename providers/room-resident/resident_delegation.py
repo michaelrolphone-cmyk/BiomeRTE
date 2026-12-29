@@ -13,7 +13,7 @@ VIEW_FIELDS=FIELDS+("unresolvedKnowledgeRefs",)
 def schema_fields():
     return {
         "objective":{"type":"string","description":"Optional meaningful next observable outcome within the larger goal (not a list of gestures). Use when the whole activity is too broad, a prerequisite is missing, or work yielded. Empty clears. Change state to active explicitly when starting or resuming it."},
-        "targetPackage":{"type":"string","description":"Optional exact Android package identity only when known from apps/catalog or reliable recall. It is a desired destination, not proof of current foreground or installation. Empty clears."},
+        "targetPackage":{"type":"string","description":"Optional exact Android package identity only when known from measured appIdentities, apps/catalog or reliable recall. It is a desired destination, not proof of current foreground or installation. Empty clears."},
         "proceduralGuidance":{"type":"string","description":"Optional concise remote-safe practical knowledge in your own words, from actual learned skills or general know-how. Describe a useful approach or affordance, not private notes, conversation, credentials, stale coordinates or claims of success. Empty clears."},
         "knowledgeRefs":{"type":"array","items":{"type":"integer","minimum":1},"description":"Optional local Obsidian note IDs underlying proceduralGuidance. Refer only to actual notes recalled/read. IDs and note contents remain local; only your remote-safe guidance reaches SenseNova. Empty clears."},
     }

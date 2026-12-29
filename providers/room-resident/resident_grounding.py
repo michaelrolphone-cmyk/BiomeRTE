@@ -130,10 +130,14 @@ def summary(context):
         else:
             if ui.get('focusWindow'):
                 phone['focusWindow'] = ui['focusWindow']
+            for key in ('foregroundAppIdentity','resumedAppIdentity','appIdentitiesObservedAt'):
+                if key in ui:phone[key]=deepcopy(ui[key])
             if 'nodes' in ui:
                 phone['visibleControlCount'] = len(ui['nodes'] or [])
             phone['basis'] = ('Foreground and supplied controls describe this display. A message about a control '
                               'is speech, not the control. Inventory lists installations only.')
+            if ui.get('appIdentities') or ui.get('foregroundAppIdentity'):
+                phone['basis']+=' PackageManager app labels identify packages, not screen branding or proof of a usable app.'
             if 'androidImageEvidence' in context:
                 phone['imageAttached'] = (context.get('androidImageEvidence') or {}).get('attached') is True
             if (not phone.get('imageAttached') and not ui.get('nodes')
@@ -411,6 +415,7 @@ def _history(context):
             ui['lastReportedControls'] = len(ui['nodes'])
         ui.pop('nodes', None)
         ui.pop('focusWindow', None)
+        ui.pop('foregroundAppIdentity',None);ui.pop('resumedAppIdentity',None)
         ui['screenEvidence'] = 'Current screen contents unknown.'
         editor = context.get('androidEditor') or {}
         if editor:
