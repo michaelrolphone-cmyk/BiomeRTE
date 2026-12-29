@@ -292,3 +292,52 @@ test('unqualified worn charts require explicit adaptive mode and always honor fu
   done();
   assert.equal(wardrobePolicy(on,owner).mode,'adaptive');
 });
+
+test('protection reasons count distinct loaded vertices and report overlap without changing the chart',()=>{
+  const d=article().dense;
+  d.contactNodes.handR=new Set([center]);
+  d.contactNodes.body=new Set([center]);
+  const support=expandPatch(d,[center]),audit={};
+  const accepted=protectedNodes(d,{},support,audit);
+  assert.deepEqual(accepted,protectedNodes(d,{},support));
+  assert.equal(audit.required,accepted.size);
+  assert.equal(audit.required+audit.unprotected,d.p.length);
+  assert.deepEqual(audit.sites.directContact,{inclusive:1,only:1});
+  assert.deepEqual(audit.sites.extraSupport,{inclusive:support.size-1,only:support.size-1});
+  assert.equal(audit.sites.boundary.only,accepted.size-support.size);
+  d.p[center].x+=.006;
+  const focus={gaze:{origin:[...d.p[center].toArray().slice(0,2),.1],direction:[0,0,-1]}};
+  const loaded=protectedNodes(d,focus,support,audit);
+  assert.deepEqual(loaded,protectedNodes(d,focus,support));
+  assert.deepEqual(audit.sites.directContact,{inclusive:1,only:0});
+  assert.ok(audit.sites.strain.inclusive>1&&audit.sites.relativeMotion.inclusive>1);
+  assert.ok(audit.compressions>0&&audit.extensions>0&&audit.sites.gaze.inclusive>0);
+});
+
+test('an unseen pad sweep wakes a quiet island and refines the witnessed material before contact',async()=>{
+  const {PhysicalIslandSleep,islandBounds}=await import('../web/physical_sleep.js');
+  const {capsule,describeCollider}=await import('../web/room_fabric.js');
+  const {projectCapsules}=await import('../web/textile_contact.js');
+  const a=article(),d=a.dense;
+  const away={gaze:{origin:[.1,1,.5],direction:[0,0,1]}};
+  adapt(a,away);
+  const i=d.p.findIndex((_,i)=>!a.binding.retained.has(i));
+  assert.ok(i>=0);
+  const quiet=new PhysicalIslandSleep({quietSeconds:dt}),meshes=[d];
+  const bounds=islandBounds(meshes);
+  quiet.environment(bounds,[],describeCollider);
+  quiet.observe(quiet.before(meshes),meshes,{dt,supported:true,report:{checked:true,accepted:true}});
+  assert.equal(quiet.sleeping,true);
+  const initial=d.p[i].clone(),old=initial.clone(),next=initial.clone();
+  old.z=.05;next.z=-.05;
+  const pad=capsule('finger',next,next,.002,old,old);
+  assert.ok(quiet.environment(bounds,[pad],describeCollider));
+  assert.equal(quiet.sleeping,false);
+  const {witnesses}=projectCapsules(d,[pad],constraints(d).inv,dt,null,true,true);
+  const ids=new Set(witnesses.flatMap(w=>w.a===d?w.aIds:w.bIds));
+  assert.ok(ids.has(i));
+  adapt(a,away,ids);
+  for(const k of expandPatch(d,ids))assert.ok(a.binding.retained.has(k));
+  assert.deepEqual(d.p[i],initial);
+  assert.deepEqual(d.contactNodes,{},'a predicted touch cannot issue a tactile receipt');
+});

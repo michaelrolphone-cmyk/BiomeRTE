@@ -86,10 +86,17 @@ export function expandPatch(m,ids){
 }
 // Contact and geometric error are mandatory even if gaze points elsewhere.
 // Fold sag and relative displacement use actual cloth thickness as a scale.
-export function protectedNodes(m,attention={},extra=[]){
+export function protectedNodes(m,attention={},extra=[],audit){
   const {edges,boundary}=adjacency(m),out=new Set(extra);
-  for(const nodes of Object.values(m.contactNodes??{}))for(const i of nodes)out.add(i);
-  for(const i of boundary)out.add(i);
+  // Optional site attribution for checkpoint replay. Extra support excludes
+  // the direct contact addresses, so a one-ring fan is measured separately.
+  const reasons=audit&&new Uint8Array(m.p.length);
+  let extensions=0,compressions=0;
+  for(const nodes of Object.values(m.contactNodes??{}))for(const i of nodes){
+    out.add(i);if(reasons)reasons[i]=1;
+  }
+  if(reasons)for(const i of out)if(!reasons[i])reasons[i]=2;
+  for(const i of boundary){out.add(i);if(reasons)reasons[i]|=4;}
   const t=m.material?.thickness||.001;
   const {points=[],gaze}=attention??{};
   const normals=new Float64Array(m.faces.length*3);
@@ -104,11 +111,11 @@ export function protectedNodes(m,attention={},extra=[]){
     for(const {kind,p:q} of points){
       const x=p.x-q[0],y=p.y-q[1],z=p.z-q[2];
       const radius=kind==='construction'?.09:kind==='touch'?.05:.04;
-      if(x*x+y*y+z*z<=radius*radius){out.add(i);break;}
+      if(x*x+y*y+z*z<=radius*radius){out.add(i);if(reasons)reasons[i]|=8;break;}
     }
     if(d&&g){
       const x=p.x-g[0],y=p.y-g[1],z=p.z-g[2],r=x*d[0]+y*d[1]+z*d[2];
-      if(r>0&&x*x+y*y+z*z-r*r<(.012+.055*r)**2)out.add(i);
+      if(r>0&&x*x+y*y+z*z-r*r<(.012+.055*r)**2){out.add(i);if(reasons)reasons[i]|=16;}
     }
   }
   for(const {a,b,left,right,rest} of edges){
@@ -117,8 +124,30 @@ export function protectedNodes(m,attention={},extra=[]){
     const dot=normals[i]*normals[j]+normals[i+1]*normals[j+1]+normals[i+2]*normals[j+2];
     const x=p.x-q.x,y=p.y-q.y,z=p.z-q.z;
     const moving=old&&prev&&((x-old.x+prev.x)**2+(y-old.y+prev.y)**2+(z-old.z+prev.z)**2)>t*t;
-    const stretched=rest&&Math.abs(Math.sqrt(x*x+y*y+z*z)-rest)>t*.5;
-    if(stretched||moving||(1-dot)*(x*x+y*y+z*z)>2*t*t){out.add(a);out.add(b);}
+    const delta=rest?Math.sqrt(x*x+y*y+z*z)-rest:0;
+    const stretched=Math.abs(delta)>t*.5,fold=(1-dot)*(x*x+y*y+z*z)>2*t*t;
+    if(stretched||moving||fold){
+      out.add(a);out.add(b);
+      if(reasons){
+        const mask=(stretched?32:0)|(moving?64:0)|(fold?128:0);
+        reasons[a]|=mask;reasons[b]|=mask;
+        if(stretched&&delta>0)extensions++;
+        if(stretched&&delta<0)compressions++;
+      }
+    }
+  }
+  if(reasons){
+    const names=['directContact','extraSupport','boundary','point','gaze','strain','relativeMotion','fold'];
+    const counts=new Uint32Array(256);
+    for(const mask of reasons)counts[mask]++;
+    const sites={};
+    for(const [k,name] of names.entries()){
+      const bit=1<<k;
+      let inclusive=0;
+      for(let mask=bit;mask<counts.length;mask++)if(mask&bit)inclusive+=counts[mask];
+      sites[name]={inclusive,only:counts[bit]};
+    }
+    Object.assign(audit,{required:out.size,unprotected:counts[0],sites,extensions,compressions});
   }
   return out;
 }
