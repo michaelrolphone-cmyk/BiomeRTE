@@ -5,7 +5,7 @@ import math
 import re
 import uuid
 from urllib.parse import urlsplit
-from android.text_input import clean_text
+from android.text_input import clean_text, editor_metadata, observed_editor, bound_edit, validate_bound_edit
 from android import interaction_proof as interaction
 
 ROOM = 'org.biomerte.room'
@@ -489,6 +489,7 @@ def observation(data):
                 node['bounds']=list(bounds)
             if node['editable'] and isinstance(n.get('hint'),str): node['hint']=n['hint']
             if node['editable']:
+                if node['focused']:node.update(editor_metadata(n))
                 if type(n.get('textUnits')) is int and n['textUnits']>=0: node['textUnits']=n['textUnits']
                 if type(n.get('showingHint')) is bool: node['showingHint']=n['showingHint']
                 state=n.get('editorState')
@@ -577,6 +578,7 @@ def clean_input(target, data, ui):
         return {k:coordinate(data.get(k)) for k in (COORDS if target=='swipe' else COORDS[:2])}
     if target in KEYS: return {}
     if target in ('type','replace'):
+        if 'editorBinding' in data:return validate_bound_edit(ui,target,data)
         return dict(text=clean_text(data.get('text')))
     if target == 'browse':
         url = data.get('url')
@@ -1079,6 +1081,12 @@ def _binding(ui, target, data):
 def rebind(action, ui, frame=None):
     """Never shift a coordinate. Ignore unrelated updates only for a known target."""
     if not ui: return False
+    if 'editorBinding' in (action.get('input') or {}):
+        try:
+            validate_bound_edit(ui,action['target'],action['input'])
+            return action.get('view')==ui['view'] and action['target'] in targets(ui)
+        except ValueError:
+            return False
     if action.get('interactionProof'):
         evidence=interaction.verify(action['interactionProof'],ui,frame,action['target'],action['input'])
         action['interactionValidation']=evidence
@@ -1111,7 +1119,7 @@ def recovery_binding(ui, action):
                 layout=facts['layout'] if facts else None,labels=facts['labels'] if facts else None)
 
 def recovery_rebind(action, ui, frame=None):
-    if action.get("interactionProof"):return rebind(action,ui,frame)
+    if action.get("interactionProof") or "editorBinding" in (action.get("input") or {}):return rebind(action,ui,frame)
     original=action.get('recoveryBinding')
     if not original or not ui or not resident_effect_safe(ui,action['target'],action['input']):
         return False

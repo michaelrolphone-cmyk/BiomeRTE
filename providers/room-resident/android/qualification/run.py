@@ -327,6 +327,7 @@ if __name__ == '__main__':
     parser.add_argument('--sdk',type=Path,required=True)
     parser.add_argument('--source',type=Path,default=HERE.parent)
     parser.add_argument('--contend',action='store_true')
+    parser.add_argument('--fields',action='store_true',help='Run only the isolated native text-field qualification')
     parser.add_argument('--report-reference',action='store_true',
                         help='Report known gaps on a separate reference source without gating the patched device')
     args=parser.parse_args()
@@ -335,6 +336,17 @@ if __name__ == '__main__':
     args.sdk=args.sdk.expanduser().resolve()
     sys.path.insert(0,str(args.source.resolve()))
     import bridge, handset, live_capture, play_avd
+    if args.fields:
+        if args.report_reference or args.source.resolve()!=HERE.parent or args.contend:
+            parser.error('Field qualification requires the current source and its own disposable profile')
+        sys.path.insert(0,str(HERE.parents[1]))
+        from fields import qualify_fields
+        args.scenario='fields'
+        with tempfile.TemporaryDirectory(prefix='room-fields-') as directory:
+            args.root=Path(directory)
+            with disposable(args) as probe:
+                qualify_fields(args,probe)
+        sys.exit(0)
     reports=[]
     for scenario in ('windows','anr'):
         args.scenario=scenario

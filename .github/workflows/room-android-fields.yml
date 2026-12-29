@@ -1,0 +1,40 @@
+name: Room Android field qualification
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/room-resident-v2]
+    paths:
+      - '.github/workflows/room-android-fields.yml'
+      - 'providers/room-resident/android/qualification/fields.py'
+      - 'providers/room-resident/android/test_bound_editor.py'
+      - 'providers/room-resident/android/testdata/EditorProbe.java'
+      - 'providers/room-resident/android/text_input.py'
+      - 'providers/room-resident/resident_field.py'
+permissions:
+  contents: read
+jobs:
+  disposable-editor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: providers/room-resident
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check native dispatch and interruption cases
+        run: |
+          python3 -m pip install Pillow
+          python3 -m unittest discover -s android -p test_bound_editor.py
+      - name: Prepare a disposable Android 35 emulator
+        run: |
+          test -c /dev/kvm
+          sudo chown "$(id -u)" /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'emulator' 'system-images;android-35;google_apis_playstore;x86_64' </dev/null
+          "$ANDROID_HOME/platform-tools/adb" start-server
+      - name: Verify exact text and independent application edit counts
+        run: python3 -u android/qualification/run.py --sdk "$ANDROID_HOME" --fields

@@ -8,10 +8,10 @@ import subprocess
 from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree as ET
 try:
-    from .text_input import clean_text
+    from .text_input import clean_text, editor_metadata, validate_bound_edit
     from . import interaction_proof as interaction
 except ImportError:
-    from text_input import clean_text
+    from text_input import clean_text, editor_metadata, validate_bound_edit
     import interaction_proof as interaction
 
 APP = "org.biomerte.room"
@@ -157,6 +157,13 @@ def hierarchy(xml, width, height, *, root=None):
                 if value:
                     row["hint"] = value
                     break
+            if focused and a.get("multiline") in ("true", "false"):
+                try:
+                    row.update(editor_metadata(dict(editorId=a.get("editor-id"), inputType=int(a["input-type"]),
+                                                    multiline=a["multiline"]=="true",
+                                                    maxTextLength=int(a.get("max-text-length", "-1")))))
+                except (ValueError, KeyError):
+                    pass  # No delegated edit without complete native metadata.
             shown = a.get("showing-hint", a.get("showing-hint-text", ""))
             if shown in ("true", "false"):
                 row["showingHint"] = shown == "true"
@@ -429,7 +436,13 @@ def perform(adb, cmd, state):
         fields = [row for row in state["nodes"] if row["editable"] and row["focused"]]
         if len(fields) != 1:
             raise Declined("Tap an editable field first")
-        if target == "replace" and set(args) != {"text"}:
+        bound = "editorBinding" in args
+        if bound:
+            try:
+                validate_bound_edit(state, target, args)
+            except ValueError as error:
+                raise Declined(str(error)) from error
+        elif target == "replace" and set(args) != {"text"}:
             raise Declined("Supply only the replacement text")
         # Play's existing automation session can atomically set the literal
         # focused editor instead of injecting dozens of lossy IME key events.
@@ -441,8 +454,13 @@ def perform(adb, cmd, state):
             component=same_foreground(adb,state)
             if target=="replace" and (not state.get("canReplace") or fields[0].get("editorState")!="text"):
                 raise Declined("Replacement needs a verified nonempty editor")
-            stream.edit_text(component,fields[0],text,target=="replace")
+            if bound:
+                return stream.edit_text(component,fields[0],text,target=="replace",operation_id=args["editorBinding"]["operationId"])
+            else:
+                stream.edit_text(component,fields[0],text,target=="replace")
             return None
+        if bound:
+            raise Declined("Bound editor requires native Play capture")
         # The legacy ADB key-event transport cannot deliver arbitrary literal
         # Unicode or %s. Do not silently alter text or partially select a field.
         if not re.fullmatch(r"[ -~]+", text) or "%s" in text:

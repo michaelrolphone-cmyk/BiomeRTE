@@ -56,6 +56,41 @@ public final class RoomCapture {
         "isSelected","isCheckable","isChecked","isEnabled","isVisibleToUser"};
     static int count;
     static boolean password;
+    // AccessibilityNodeInfo.equals identifies a node by its native window and
+    // source, including virtual descendants. No label, screen point, public
+    // resource name or app-specific heuristic can substitute for that identity.
+    // The capture loop and edit commands run on the same thread. A change of
+    // focus, private frame or worker restart invalidates the whole epoch.
+    static Object editorNode;
+    static List<String> editorTraits;
+    static String editorToken;
+    static boolean editorSeen;
+    static final Set<String> editOperations=new HashSet<>();
+    static void clearEditor(){
+        editorNode=null;editorTraits=null;editorToken=null;editOperations.clear();
+    }
+    static List<String> traits(Object field) throws Exception {
+        return Arrays.asList(value(field,"getWindowId"),value(field,"getPackageName"),
+                value(field,"getClassName"),value(field,"getViewIdResourceName"),
+                value(field,"getInputType"),value(field,"isMultiLine"),value(field,"getMaxTextLength"));
+    }
+    static boolean sameEditor(Object field,List<String> attributes) {
+        return field.equals(editorNode)&&attributes.equals(editorTraits);
+    }
+    static void describeEditor(Object n,StringBuilder b) throws Exception {
+        List<String> attributes=traits(n);
+        if(!sameEditor(n,attributes)){
+            clearEditor();
+            editorToken=UUID.randomUUID().toString().replace("-","");
+            editorTraits=attributes;
+        }
+        editorNode=n;
+        editorSeen=true;
+        attr(b,"editor-id",editorToken);
+        attr(b,"input-type",attributes.get(4));
+        attr(b,"multiline",attributes.get(5));
+        attr(b,"max-text-length",attributes.get(6));
+    }
     static void appendNode(Object n,StringBuilder b,Object rect) throws Exception {
         if(b.length()>1800000)throw new IOException("large tree");
         b.append("<node");
@@ -65,6 +100,11 @@ public final class RoomCapture {
         if(Boolean.TRUE.equals(call(n,"isEditable"))) {
             try { attr(b,"showing-hint",value(n,"isShowingHintText")); }
             catch(NoSuchMethodException unavailable) { /* unknown on older APIs */ }
+            if(Boolean.TRUE.equals(call(n,"isFocused"))&&Boolean.TRUE.equals(call(n,"isVisibleToUser"))
+                    &&Boolean.TRUE.equals(call(n,"isEnabled"))&&!Boolean.TRUE.equals(call(n,"isPassword"))){
+                try { describeEditor(n,b); }
+                catch(Exception unavailable) { clearEditor(); } // keep legacy capture usable
+            }
         }
         call(n,"getBoundsInScreen",rect);
         attr(b,"bounds",value(rect,"toShortString"));
@@ -281,7 +321,8 @@ public final class RoomCapture {
     // service installation. It reuses the existing enrolled Play capture
     // session and writes only one freshly verified focused editor.
     static boolean setText(String[] cmd,Object ui,Object atm,Object wm,Object rect) throws Exception {
-        if(cmd.length!=8||!cmd[0].equals("edit"))return false;
+        boolean bound=cmd.length==10;
+        if((!bound&&cmd.length!=8)||!cmd[0].equals("edit"))return false;
         String component=decoded(cmd[3]),before=decoded(cmd[6]),after=decoded(cmd[7]);
         if(after.isEmpty()||Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))return false;
         Map<String,Object> focus=focusedWindow(ui,atm);
@@ -300,6 +341,20 @@ public final class RoomCapture {
         Map<String,Object> checked=focusedWindow(ui,atm);
         if(!current.equals(before)||!sameFocusedWindow(focus,checked)||!focusedProtection(checked).isEmpty()
                 ||Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))return false;
+        if(bound){
+            // Close the last focus race at ACTION_SET_TEXT, including two
+            // indistinguishable editors at the same location in one window.
+            found.clear();count=0;password=false;
+            editors(checked.get("root"),found,0);
+            if(password||found.size()!=1||!cmd[8].equals(editorToken)||!cmd[9].matches("[0-9a-f]{64}"))return false;
+            field=found.get(0);
+            if(!sameEditor(field,traits(field))||windowId(field)!=(Integer)checked.get("id"))return false;
+            String draft=Boolean.TRUE.equals(call(field,"isShowingHintText"))?"":value(field,"getText");
+            int limit=((Number)call(field,"getMaxTextLength")).intValue();
+            if(!draft.equals(before)||draft.equals(after)||(limit>=0&&after.length()>limit)
+                    ||(!Boolean.TRUE.equals(call(field,"isMultiLine"))&&(after.indexOf('\n')>=0||after.indexOf('\r')>=0))
+                    ||!editOperations.add(cmd[9]))return false;
+        }
         Object bundle=Class.forName("android.os.Bundle").getConstructor().newInstance();
         call(bundle,"putCharSequence","ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE",after);
         return Boolean.TRUE.equals(call(field,"performAction",2097152,bundle));
@@ -345,6 +400,7 @@ public final class RoomCapture {
                         }
                     }
                 }
+                editorSeen=false;
                 Object bitmap=null;
                 byte[] meta=new byte[0];
                 String state="unavailable worker";
@@ -374,7 +430,7 @@ public final class RoomCapture {
                     // tentative controls if any node fails the privacy check.
                     StringBuilder nodes=new StringBuilder();
                     String protectedReason=beforeProtection.isEmpty()?focusedProtection(focus,nodes,rect):beforeProtection;
-                    if(!protectedReason.isEmpty())attr(xml,"protected",protectedReason);
+                    if(!protectedReason.isEmpty()){clearEditor();attr(xml,"protected",protectedReason);}
                     xml.append('>');
                     if(protectedReason.isEmpty())xml.append(nodes);
                     else {
@@ -410,6 +466,7 @@ public final class RoomCapture {
                     if(failures++==0)e.printStackTrace(System.err);
                     if(failures>10)throw e;
                 } finally{if(bitmap!=null)call(bitmap,"recycle");}
+                if(!editorSeen||meta.length==0)clearEditor();
                 if(meta.length==0)notice(out,"@state "+state);
                 else {
                     out.writeInt(meta.length);

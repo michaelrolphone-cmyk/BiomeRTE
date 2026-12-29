@@ -545,8 +545,11 @@ class Handset:
         if getattr(self,"editing",None) and self.editing[1].done():
             uid,job=self.editing
             try:
-                job.result()
+                verification=job.result()
                 self.receipt=dict(id=uid,ok=True)
+                if isinstance(verification,dict) and verification.get("editorVerified") is True:
+                    self.receipt.update({k:verification[k] for k in
+                        ("editorVerified","editorId","editorOperationId","editorTextDigest")})
             except handset.Uncertain as exc:
                 self.receipt=dict(id=uid,ok=False,uncertain=True,error=str(exc))
             except handset.Declined as exc:

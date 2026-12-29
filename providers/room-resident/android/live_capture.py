@@ -263,23 +263,30 @@ class Capture:
     @staticmethod
     def same_editor(original,identity,new,new_identity):
         if identity!=new_identity:return False
+        if original.get("editorId"):
+            return original["editorId"]==new.get("editorId")
         # The field can grow or move as text wraps. Overlapping physical
         # regions plus the native resource/class identify the same editor.
         a,b,c,d=original["bounds"]
         e,f,g,h=new["bounds"]
         return max(a,e)<min(c,g) and max(b,f)<min(d,h)
 
-    def edit_text(self,component,field,text,replace):
+    def edit_text(self,component,field,text,replace,*,operation_id=None):
         stamp,data=self.editor_frame(time.monotonic())
         actual,before,identity=self.editor_details(data,component)
         if actual!=field:
             raise handset.Declined("Editor changed before text entry")
         expected=text if replace else before+text
+        if operation_id is not None and (not field.get("editorId") or expected==before):
+            raise handset.Declined("Bound editor identity or original value changed")
         if expected==before:return
         ident=uuid.uuid4().hex
         encode=lambda x:base64.b64encode(x.encode()).decode()
         x,y=handset.position(field,"",dict(width=data[1],height=data[2]))
-        line=" ".join(("edit",ident,"0",encode(component),x,y,encode(before),encode(expected)))+"\n"
+        parts=["edit",ident,"0",encode(component),x,y,encode(before),encode(expected)]
+        if operation_id is not None:
+            parts.extend((field["editorId"],hashlib.sha256(operation_id.encode()).hexdigest()))
+        line=" ".join(parts)+"\n"
         with getattr(self,"writer",self.lock):
             try:
                 self.proc.stdin.write(line.encode());self.proc.stdin.flush()
@@ -303,7 +310,12 @@ class Capture:
                 # Native capture emits a receipt before its next observation.
                 # A frame received before that receipt cannot prove no effect.
                 completed=receipt if receipt and stamp>receipt[1] else None
-                if value==expected:return
+                if value==expected:
+                    if operation_id is None:return
+                    if not completed or completed[0]!="ok":
+                        raise handset.Uncertain("Exact value observed without a matching accepted native edit")
+                    return dict(editorVerified=True,editorId=new["editorId"],editorOperationId=operation_id,
+                                editorTextDigest=hashlib.sha256(value.encode()).hexdigest())
                 if completed:
                     if value==before:
                         if completed[0]=="rejected":
