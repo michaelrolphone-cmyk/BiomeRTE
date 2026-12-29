@@ -1,5 +1,5 @@
-// Offline shutter replay for the private renderer. Only raster passes need
-// WebGL. The Android framebuffer and chat history never enter the export.
+// Offline shutter replay for the private renderer. No WebGL context, Android
+// framebuffer, chat history, or browser storage participates in the export.
 import * as T from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {buildBody} from './body.js';
@@ -420,7 +420,7 @@ export function projectReflections(points,camera,mirrors,width,height){
   return result;
 }
 
-export async function createStudio(job,load){
+export async function createStudio(job,load,{nativeContact=null}={}){
   if(!Number.isSafeInteger(job.frames)||job.frames<1||!Number.isFinite(job.fps)||job.fps<=0 ||
      !(job.capturePhysical&&job.variant==='view-capture'?['room','follow','eyes','phone']:['front','rear']).includes(job.lens)||!Number.isFinite(job.state?.clock))throw Error('Invalid shutter');
   job=structuredClone(job);
@@ -431,7 +431,7 @@ export async function createStudio(job,load){
   const renderer=job.rawReplay?new T.WebGLRenderer({antialias:false,alpha:false}):null;
   if(renderer)scene.background=new T.Color(0x35292a);
   const room=buildBedroom(scene,renderer||{shadowMap:{},domElement:{dataset:{}}},{legacy:!job.state.objects,inventory:job.state.roomInventoryVersion==='college-v1'});
-  const body=buildBody(scene,{capture:true});
+  const body=buildBody(scene,{nativeContact,capture:!!job.capturePhysical});
   // The live checkpoint traverses the actual eye and phone cameras. Attach
   // matching children before enrolling the private rig, in the same order.
   let replay;
@@ -475,7 +475,7 @@ export async function createStudio(job,load){
           camera.near=shot.near;camera.far=shot.far;camera.fov=shot.fov;
           focus=shot.focus;
         }else{
-          body.update(state,state.clock);
+          if(nativeContact)await body.updateAsync(state,state.clock);else body.update(state,state.clock);
           room.update(state);
           focus=setLens(camera,body,state);
         }
