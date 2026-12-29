@@ -1,0 +1,107 @@
+{
+  "scope": "Files changed by this workstream only. Initial hashes at 1df8905. In-flight diagnostic and regression overlay uses the c97f8ca hashes below. Receipt files and this document are not part of the solver.",
+  "target": "feature/room-resident-v2",
+  "pr": 362,
+  "startingHead": "f435113acb344c32800552b1e6fd5ac8b0f1755d",
+  "recordedWardrobe": "0978e3a1154c04fca0c17e9d78956d80b96b793c",
+  "runtimeCatalogSource": "fb7aeafe82c4a27493d0ffeba39d73257683e92c",
+  "commits": [
+    {
+      "sha": "df1f9abe95d34f59415af40623c78db4f2395ade",
+      "parent": "1f65611bfb1b62b4a1f5f120ee0e18a46147dc90",
+      "paths": [
+        "benchmarks/attention-support.mjs",
+        "benchmarks/results/sewn-chart-query-linux.json",
+        "benchmarks/sewn-chart-query.mjs",
+        "tests/physical-lod.test.mjs",
+        "tests/sewn-chart-query.test.mjs",
+        "web/physical_lod.js",
+        "web/wardrobe_textiles.js"
+      ]
+    },
+    {
+      "sha": "5cc8a816e70922550a0922dc52a94e7f56a118e3",
+      "parent": "df1f9abe95d34f59415af40623c78db4f2395ade",
+      "paths": [
+        "benchmarks/attention-wardrobe.mjs",
+        "benchmarks/native-spatial-retry.mjs",
+        "native/textile_gpu/coupled_worker.hpp",
+        "native/textile_gpu/outer_interval.hpp",
+        "native/textile_gpu/skin_coherence.hpp",
+        "native/textile_gpu/skin_contact.hpp",
+        "native/textile_gpu/skin_parallel.hpp",
+        "native/textile_gpu/solver.cpp",
+        "tests/native_skin_islands.cpp",
+        "tests/test_native_skin_islands.py",
+        "tests/test_native_spatial_retry.py",
+        "textile_cpu_local.py",
+        "textile_gpu.mjs",
+        "textile_session_worker.mjs"
+      ]
+    },
+    {
+      "sha": "1df89056b23ec7c29012455f297439f3a6593b78",
+      "parent": "ea8e080cb8d386e02b7e07813ac2d8dea75c622c",
+      "paths": [
+        "benchmarks/native-skin-coherence.cpp",
+        "benchmarks/native-skin-coherence.py",
+        "benchmarks/native-spatial-retry.mjs",
+        "benchmarks/results/native-skin-coherence-linux.json",
+        "benchmarks/results/skin-release-profile-linux.json",
+        "benchmarks/skin-lod-sweep.cpp",
+        "benchmarks/skin-release-profile.py",
+        "native/textile_gpu/coupled_worker.hpp",
+        "native/textile_gpu/outer_interval.hpp",
+        "native/textile_gpu/skin_coherence.hpp",
+        "native/textile_gpu/skin_parallel.hpp",
+        "native/textile_gpu/solver.cpp",
+        "textile_gpu.mjs"
+      ]
+    },
+    {
+      "sha": "c97f8caac4cae49e1e43f3136f14ea93bac0c1de",
+      "parent": "1df89056b23ec7c29012455f297439f3a6593b78",
+      "paths": [
+        "native/textile_gpu/outer_interval.hpp",
+        "tests/native_coupled_retry.mjs",
+        "tests/test_native_coupled_retry.py",
+        "tests/test_native_spatial_retry.py"
+      ]
+    }
+  ],
+  "finalFiles": {
+    "benchmarks/attention-support.mjs": "2d21bb365f8e694317dc1dc5e5811efe8c303845ec571c6542e3416f11be90c6",
+    "benchmarks/attention-wardrobe.mjs": "05914d36ece099a0399bc24a4b888707faef7287a6294184c5100c2f3906affa",
+    "benchmarks/native-skin-coherence.cpp": "f3b660352ec6056970f578c6f723f7cde73e9c8ee283fdea4e013759ba20a5dd",
+    "benchmarks/native-skin-coherence.py": "de977f8c4b6fbf5aa4ba7b68fd2c99fd4e3ccd9036c8fb6e5eea73d73a4d888f",
+    "benchmarks/native-spatial-retry.mjs": "912c9f7a128db168203fad1de77b2cccdd68931708bea7a4c6dcba4a4f966891",
+    "benchmarks/results/native-skin-coherence-linux.json": "4fd9ad2d175a3b3277d852fa4bf6db6c29fbc70207a89ee60b75509350be2b6b",
+    "benchmarks/results/sewn-chart-query-linux.json": "5c69c471b274d6d8fc66656a52038695e5de6b3bc3d5f61aa39dcb8496d3bf83",
+    "benchmarks/results/skin-release-profile-linux.json": "35f2af3f7e1ed795ef2e687380c79c114200ebcf0422031122beda3504564c22",
+    "benchmarks/sewn-chart-query.mjs": "538a8e9a03b1218b6311310f9d72b47a434222a00b77cfba425ffbcf4de6b33b",
+    "benchmarks/skin-lod-sweep.cpp": "a0fad68a600c035147a45a2e6d9c11a86d497558bf9366850b5201950f9d855b",
+    "benchmarks/skin-release-profile.py": "46c149346565e62188289aceefd7cc9205f0756efa7ba4d8874719b624903e93",
+    "native/textile_gpu/coupled_worker.hpp": "5940e70d61d9c1c661621f5c01875f7874f1b22093c8173b529d67c7be93bbd6",
+    "native/textile_gpu/outer_interval.hpp": "0b9d72040a75880116d8f163b0abe4ca85b91fae397cc901d6346e7789714d30",
+    "native/textile_gpu/skin_coherence.hpp": "5a58bec396a5c46bcf82b468a6d5f239236e9357def8c19e8a2f36e761298f96",
+    "native/textile_gpu/skin_contact.hpp": "56159662a6204c0b360a230ad2a757efa4483d699f3ba97350c05f09d486fc58",
+    "native/textile_gpu/skin_parallel.hpp": "7b989aee8599c01c6ebaf3303b964723236523d70ca56f3315146e15c53f8bf9",
+    "native/textile_gpu/solver.cpp": "382e0510700f0e2c44fda5d2c514a0cfd850d0f5cba777c18cc332bc3b279408",
+    "tests/native_skin_islands.cpp": "255c9181fa1f7ba44c5932f60b97676f529d4d18ed4e2ad29d6470ebec6d7345",
+    "tests/physical-lod.test.mjs": "09ed4a8cac6779a06da7fa38387cb02b9a318a9d38aeaed9a6912ce6f80dee29",
+    "tests/sewn-chart-query.test.mjs": "f1a223f0d105365283945e64c499c728d34a42323cec114567f2da6d4dcae652",
+    "tests/test_native_skin_islands.py": "2643042961e5aba63d4d3a6eb21f696a26e1d0478650c336727e42675a5fcea3",
+    "tests/test_native_spatial_retry.py": "856c078675321a2372988b0d82d5d9e9d968eb3c2916ba4f508e7d9954129f0d",
+    "textile_cpu_local.py": "e3dc93f9de9c4efdfe3127d7336cd4005af1b615d0d5c2b668bbe1ce7211580c",
+    "textile_gpu.mjs": "075a3a0b1d05f46f7304db1000af03a02363e1e30c4db76f2e326e3083e737ea",
+    "textile_session_worker.mjs": "f40814d7ec874cbd1d2b57d5884466f534d2831bd0af04eb845f506a1cbe3d08",
+    "web/physical_lod.js": "a02236ca17d31156e879f034b5eefbbee5cd6ef7d3860538e25db6f317833dc6",
+    "web/wardrobe_textiles.js": "bb59bfacf3101c7d7df7cc254116d22a30d23579ef2867035f723177dbdb7b86"
+  },
+  "diagnosticOverlaySHA256": {
+    "native/textile_gpu/outer_interval.hpp": "606357d388e196eb890a981a530d7e0cecf3774b8a9fa1d31048b07321d71dda",
+    "tests/native_coupled_retry.mjs": "4c1eb162936dfb17e7306da3c064cd49c40ca1ac4addfea10bf8ee947499e5e6",
+    "tests/test_native_coupled_retry.py": "120bf5f2236c4f9936844c76c203adc2baa22eff1c40c3f82dec28d5dc554d0c",
+    "tests/test_native_spatial_retry.py": "7ac598033e2efcd856dae0bb0e7ab02fc6f31c715409e3a8c910de65f01ba35d"
+  }
+}

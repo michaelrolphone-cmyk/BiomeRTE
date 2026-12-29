@@ -1,0 +1,139 @@
+{
+  "platform": "Mac arm64",
+  "baselineSource": "0978e3a1154c04fca0c17e9d78956d80b96b793c",
+  "supportPatch": "df1f9abe95d34f59415af40623c78db4f2395ade",
+  "sha256": "f16b01fad30f3c669b610388b31666d185a7d2af0c44dfd5612539cec25e8a3f",
+  "frameElapsed": null,
+  "scope": "Verified isolated idle wardrobe payload. Support only. Bottom momentum metrics omitted because the terminal preview ended before those fields.",
+  "support": [
+    {
+      "kind": "accepted-support-only",
+      "slot": "top",
+      "spacingM": 0.06,
+      "ms": 804.4129590000002,
+      "reduced": true,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "protected": 2391,
+      "faces": 5094,
+      "retainedContacts": 1493,
+      "protection": {
+        "required": 2391,
+        "unprotected": 1807,
+        "sites": {
+          "directContact": {
+            "inclusive": 1493,
+            "only": 544
+          },
+          "extraSupport": {
+            "inclusive": 198,
+            "only": 50
+          },
+          "boundary": {
+            "inclusive": 480,
+            "only": 227
+          },
+          "point": {
+            "inclusive": 0,
+            "only": 0
+          },
+          "gaze": {
+            "inclusive": 0,
+            "only": 0
+          },
+          "strain": {
+            "inclusive": 1263,
+            "only": 386
+          },
+          "relativeMotion": {
+            "inclusive": 0,
+            "only": 0
+          },
+          "fold": {
+            "inclusive": 407,
+            "only": 9
+          }
+        },
+        "extensions": 1160,
+        "compressions": 460,
+        "seams": {
+          "total": 196,
+          "additional": 97
+        },
+        "contactsByOwner": {
+          "resident-surface": 1493
+        }
+      },
+      "velocityAdded": 0,
+      "positionErrorM": 1.3795665881150741e-15,
+      "previousErrorM": 0.00003515766773270003,
+      "momentum": {
+        "errorNs": 4.928028913695612e-15,
+        "beforeJ": 0.0008263202487206419,
+        "afterJ": 0.0008252356459350178
+      }
+    },
+    {
+      "kind": "accepted-support-only",
+      "slot": "bottom",
+      "spacingM": 0.06,
+      "ms": 1410.569625000001,
+      "reduced": true,
+      "denseFaces": 34176,
+      "denseNodes": 17279,
+      "protected": 16944,
+      "faces": 33914,
+      "retainedContacts": 5869,
+      "protection": {
+        "required": 16944,
+        "unprotected": 335,
+        "sites": {
+          "directContact": {
+            "inclusive": 5869,
+            "only": 64
+          },
+          "extraSupport": {
+            "inclusive": 495,
+            "only": 2
+          },
+          "boundary": {
+            "inclusive": 384,
+            "only": 56
+          },
+          "point": {
+            "inclusive": 0,
+            "only": 0
+          },
+          "gaze": {
+            "inclusive": 0,
+            "only": 0
+          },
+          "strain": {
+            "inclusive": 16711,
+            "only": 9225
+          },
+          "relativeMotion": {
+            "inclusive": 420,
+            "only": 0
+          },
+          "fold": {
+            "inclusive": 1869,
+            "only": 35
+          }
+        },
+        "extensions": 21466,
+        "compressions": 7947,
+        "seams": {
+          "total": 1111,
+          "additional": 16
+        },
+        "contactsByOwner": {
+          "resident-surface": 5869
+        }
+      },
+      "velocityAdded": 0,
+      "positionErrorM": 1.1274368112207335e-16,
+      "previousErrorM": 0.00005177798490235292
+    }
+  ]
+}
