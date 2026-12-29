@@ -33,6 +33,18 @@ def standby_needed(world, now):
     return now - getattr(world, 'renderer_fit_at', -10) > 1.5
 
 
+def physical_sample_fresh(s,data,now,source,scope):
+    boundary=data.get('physicalBoundary');clock=data.get('clock')
+    if boundary is not None:
+        import material_checkpoint
+        captured=data.get('capturedAt')
+        return (source=='renderer' and scope is None and boundary==material_checkpoint.boundary(s)
+                and boundary.get('frameClock')==clock and type(captured) in (int,float)
+                and -.05<=now-captured<=1.5)
+    lag=s['clock']+(0. if s['paused'] else max(0.,now-s['time']))-clock
+    return -.05<=lag<=1.5
+
+
 def receive(world, data, now, source='renderer'):
     """Called with the world lock. A missing hair sample must not discard cloth."""
     s = world.s
@@ -48,9 +60,7 @@ def receive(world, data, now, source='renderer'):
             or data.get('outfit') != s['outfit'] or type(clock) not in (int, float)
             or data.get('fitMotionId', '') != (world.fit.motion or {}).get('id', '')):
         return False
-    lag = s['clock'] + (0. if s['paused'] else max(0., now - s['time'])) - clock
-    if not -.05 <= lag <= 1.5:
-        return False
+    if not physical_sample_fresh(s,data,now,source,scope):return False
     prior = getattr(world, 'fit_source', None)
     if source == 'standby' and not standby_needed(world, now):
         return False

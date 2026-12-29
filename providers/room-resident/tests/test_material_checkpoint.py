@@ -21,6 +21,18 @@ class MaterialCheckpointTest(unittest.TestCase):
         self.assertEqual(r.returncode,0,r.stderr)
         v=json.loads(r.stdout);p=v['checkpoints'][0]
         return dict(revision=state['roomRevision'],physicalEpoch=state['physicalEpoch'],actionId='',**p),v['end']
+    def test_physical_sample_matches_joint_receipt_and_wall_capture(self):
+        import appearance
+        s=self.w.s;s['_wardrobeCheckpoint']={'sha256':'body','frameClock':25.,'frameElapsed':None}
+        b=material_checkpoint.boundary(s)
+        sample={'clock':25.,'capturedAt':999.5,'physicalBoundary':b}
+        self.assertTrue(appearance.physical_sample_fresh(s,sample,1000.,'renderer',None))
+        self.assertFalse(appearance.physical_sample_fresh(s,sample,1003.,'renderer',None))
+        self.assertFalse(appearance.physical_sample_fresh(s,sample,1000.,'renderer','body-before-room'))
+        self.assertFalse(appearance.physical_sample_fresh(s,sample,1000.,'standby',None))
+        s['_wardrobeCheckpoint']['sha256']='later'
+        self.assertFalse(appearance.physical_sample_fresh(s,sample,1000.,'renderer',None))
+
     def test_actual_intermediate_endpoint_durable_idempotent_restart(self):
         p,final=self.fixture()
         svc=SimpleNamespace(data=Path(self.temp.name),world=self.w,keys={'renderer':'renderer-neutral','owner':'owner-neutral','coach':'coach-neutral'},renderer_progress=SimpleNamespace(request=contextlib.nullcontext))

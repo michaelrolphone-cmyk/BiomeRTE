@@ -10,6 +10,7 @@ import {Sheet,saveDynamics,H,quant} from '../web/room_fabric.js';
 import {PRESETS} from '../web/textile_presets.js';
 import {capturePhysical,completedCaptureBoundary} from '../web/host_checkpoint.js';
 import {freezeScene} from '../web/capture_scene.js';
+import {JointBoundary,captureRoomJournal,restoreRoomJournal} from '../web/accepted_body_boundary.js';
 
 test('native accepted-material yield has one scoped capture aperture, not a migration permission',async t=>{
  const context=new Proxy({},{get:()=>()=>({addColorStop(){}})});
@@ -26,7 +27,7 @@ test('native accepted-material yield has one scoped capture aperture, not a migr
     textiles:{epoch:9,seq:4,serial:1,tools:[],seams:[],holds:{},events:[],pieces:[{id:'cloth-1',width:.12,length:.10,center:[.06,2,2],material:{...PRESETS.jersey,color:'#eee'}}]}};
  body.update(state,state.clock);
  await room.updateAsync(state,{wall:0},body.fabricBody,true,()=>{});
- let n=0,lastToken,record;const docs=[];
+ let n=0,lastToken,record;const docs=[],joint=new JointBoundary();let acceptedDynamics;
  const camera=new PerspectiveCamera(45,1,.05,10);camera.updateMatrixWorld();
  state.clock+=3*H;body.update(state,state.clock);
  await room.updateAsync(state,{wall:3*H},body.fabricBody,true,async event=>{
@@ -51,6 +52,16 @@ test('native accepted-material yield has one scoped capture aperture, not a migr
    r.testView={...view,...captureCameraFromSource(r,'room',view,32,48)};
    const nextView={...view,yaw:view.yaw+.17};r.testView2={...nextView,...captureCameraFromSource(r,'room',nextView,32,48)};
    docs.push(r);record=r;
+   // Real native Room journals at two different acknowledged material boundaries.
+   const wardrobe={sha256:'fixture-body',frame:{clock:state.clock,elapsed:null}};
+   const receipt={revision:state.roomRevision,physicalEpoch:state.physicalEpoch,actionId:'',wardrobeSha:'fixture-body',
+      frameClock:state.clock,frameElapsed:null,quiltSeq:seq,shopSeq:room.textiles.shop?.seq??null};
+   if(checkpoint.quilt)room.quiltPhysics.acknowledge(checkpoint.quilt.seq);
+   if(checkpoint.workshop)room.textiles.ack(checkpoint.workshop.state.epoch,checkpoint.workshop.state.seq);
+   joint.acknowledge({receipt,state:shutter,wardrobe,quiltSeq:seq,shopSeq:receipt.shopSeq,
+       raw:'existing durable body bytes',roomJournal:captureRoomJournal(room,100),phase:state.clock,poseAt:100});
+   acceptedDynamics=saveDynamics(room.quiltPhysics.sheet.mesh);
+
  });
  assert.ok(n>0,'No actual accepted suspended boundary');
  assert.equal(room.acceptedCaptureBoundary,null);
@@ -61,5 +72,16 @@ test('native accepted-material yield has one scoped capture aperture, not a migr
  if(process.env.ROOM_CAPTURE_AB_TEST_DIR)for(let i=0;i<2;i++)writeFileSync(join(process.env.ROOM_CAPTURE_AB_TEST_DIR,'source-'+i+'.json'),JSON.stringify(docs[i]));
  assert.ok(room.quiltPhysics.sequence>=record.state.quiltSurface.seq);
  assert.ok(lastToken);
+ // A genuine later rejected/mutated local journal must restore the *latest*
+ // intermediate accepted boundary; no rewind to the pre-solve snapshot.
+ const last=joint.parent;
+ assert.equal(last.receipt.quiltSeq,docs.at(-1).state.quiltSurface.seq);
+ room.quiltPhysics.sheet.mesh.p[0].x+=.123;
+ room.quiltPhysics.sheet.mesh.prev[0].z-=.02;
+ restoreRoomJournal(room,last,200);
+ assert.deepEqual(saveDynamics(room.quiltPhysics.sheet.mesh),acceptedDynamics);
+ assert.equal(room.quiltPhysics.sequence,last.receipt.quiltSeq);
+ assert.equal(room.textiles.shop?.seq??null,last.receipt.shopSeq);
+
  console.log(JSON.stringify({acceptedBoundarySamples:n,lastClock:record.state.clock,quilt:record.state.quiltSurface.seq,finalQuilt:room.quiltPhysics.sequence}));
 });

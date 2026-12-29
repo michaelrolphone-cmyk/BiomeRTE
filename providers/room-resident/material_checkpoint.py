@@ -4,6 +4,18 @@ import articulation
 from copy import deepcopy
 import room_fabric,textiles
 
+def boundary(s):
+    """Authoritative joint identity; caller holds the same commit lock."""
+    wardrobe=s.get('_wardrobeCheckpoint') or {}
+    mark=s.get('_materialCheckpoint') or {}
+    return dict(revision=s.get('roomRevision'),physicalEpoch=s.get('physicalEpoch'),
+                actionId=(s.get('activity') or {}).get('id',''),
+                wardrobeSha=wardrobe.get('sha256'),frameClock=wardrobe.get('frameClock'),
+                frameElapsed=wardrobe.get('frameElapsed'),
+                materialDigest=mark.get('digest'),quiltSeq=(s.get('quiltSurface') or {}).get('seq'),
+                shopSeq=(s.get('textiles') or {}).get('seq'))
+
+
 def receive(world,packet,*,portrait_digest=None,prepared_wardrobe=None,verified_restore=None):
     """Called under the World lock and SQLite transaction; both owners or neither."""
     s=world.s;a=s.get('activity') or {}

@@ -1,3 +1,5 @@
+import {encodePhysicalValue,decodePhysicalValue,checkpointNative,installCheckpointNative,equalPhysicalValue} from './host_checkpoint.js';
+import {AcceptedBodyBoundary} from './accepted_body_boundary.js';
 // The resident's pose is expressed in metres relative to her feet. +Y is up,
 // +Z is forward. Both the built-in character and imported skins use this pose.
 import * as T from 'three';
@@ -314,7 +316,7 @@ export function bodyResolution(getPattern){
   };
 }
 
-export function buildBody(scene,{preview=false,capture=false}={}) {
+export function buildBody(scene,{preview=false,nativeContact=null,capture=false}={}) {
   const root=group(scene,'Locomotion');
   const body=makeCharacter(root,preview), {torso,head,blink,limbs}=body;
   const {phone,grip,screen}=makePhone(root,body.skin);
@@ -668,7 +670,7 @@ export function buildBody(scene,{preview=false,capture=false}={}) {
     const n=++version;
     let prepared;
     try{
-      prepared=await bindPortrait(gltf,physics,kit);
+      prepared=await bindPortrait(gltf,physics,kit,nativeContact);
     }catch(error){
       releaseSkin(gltf.scene);
       throw error;
@@ -740,12 +742,57 @@ export function buildBody(scene,{preview=false,capture=false}={}) {
   }
   // The Mac simulation awaits the exact contact result before publishing
   // this pose or sampling sensors. Desktop, editor and replay remain synchronous.
+  const acceptedBoundary=new AcceptedBodyBoundary();
+  function applyWardrobePose(pose){
+    let i=0;root.traverse(o=>{
+      const saved=pose[i++];
+      if(o.name!==saved?.name||o.type!==saved.type||!saved.position?.isVector3||!saved.quaternion?.isQuaternion||!saved.scale?.isVector3||
+        o.morphTargetInfluences?.length!==saved.morph?.length)throw RangeError('Durable body node topology changed');
+      o.position.copy(saved.position);o.quaternion.copy(saved.quaternion);o.scale.copy(saved.scale);o.visible=saved.visible;
+      if(saved.morph)for(let j=0;j<saved.morph.length;j++)o.morphTargetInfluences[j]=saved.morph[j];
+    });
+    if(i!==pose.length)throw RangeError('Durable body node count changed');
+    root.updateMatrixWorld(true);rig?.restoreWardrobeSkeleton?.();
+  }
+  function rememberAcceptedWardrobe(raw,state){
+    const {wardrobeCheckpoint,...retained}=state;
+    const phase=rig?.physiologyClock?.()??lastTime;
+    return acceptedBoundary.remember(raw,retained,phase,encodePhysicalValue({hands:measuredFabricHands,reading:rig?.acceptedArticulationReading?.()}));
+  }
+  async function rollbackAcceptedWardrobe(){
+    const parent=acceptedBoundary.parent;
+    if(writing||!rig||!parent)return false;
+    const encoded=JSON.parse(parent.raw),row=decodePhysicalValue(encoded);
+    localPhysicalDriver?.invalidate();
+    try{
+      rig.restoreAcceptedPattern(row);
+      applyWardrobePose(row.pose);
+      rig.restoreAcceptedNative(row,parent.state);
+      rig.verifyAcceptedWardrobe(encoded);
+    }catch(error){
+      // A genuine layer/rig change may require the existing exact
+      // zero-time rebind. It is never a physical candidate or acceptance.
+      try{
+        await updateAsync({...parent.state,wardrobeCheckpoint:row,physicalRecoveryRestored:true,
+          physicalRecoveryReconstructed:true,shutter:null,viewCapture:null},parent.time);
+        rig.verifyAcceptedWardrobe(encoded);
+      }catch(rebind){console.warn('Accepted body restore requires rebind',rebind.message);return false;}
+    }
+    const small=decodePhysicalValue(parent.small);
+    lastState=parent.state;lastTime=parent.time;
+    measuredFabricHands=small.hands;rig.restoreAcceptedArticulationReading?.(small.reading,parent.state);
+    return true;
+  }
   async function updateAsync(state,time=0){
     if(writing)throw Error('Body transaction already in progress');
     writing=true;
     const owner=rig;
     owner?.setLocalPhysicalCandidate?.(localPhysicalDriver?(...args)=>localPhysicalDriver.propose(...args,state):null);
-    try{await update(state,time,true);}finally{owner?.setLocalPhysicalCandidate?.(null);writing=false;}
+    try{
+      await update(state,time,true);
+      const pose=state.wardrobeCheckpoint?.pose;
+      if(pose)applyWardrobePose(pose);
+    }finally{owner?.setLocalPhysicalCandidate?.(null);writing=false;}
   }
   function checkpoint(ops){
     const pose=[];
@@ -771,8 +818,17 @@ export function buildBody(scene,{preview=false,capture=false}={}) {
     root.updateMatrixWorld(true);
     rig?.restoreCheckpoint?.(row.native,state,ops,shift);
   }
+  function durableWardrobe(){
+    const row=rig?.wardrobeCheckpoint?.();if(!row)return null;
+    const pose=[];root.traverse(o=>pose.push({name:o.name,type:o.type,visible:o.visible,position:o.position,quaternion:o.quaternion,scale:o.scale,morph:o.morphTargetInfluences}));
+    return {...row,pose};
+  }
   return {root,phone,screen,eyes,update,updateAsync,loadModel,loadPortrait,posePoints,fabricBody,
+    rememberAcceptedWardrobe,rollbackAcceptedWardrobe,physiologyClock:()=>rig?.physiologyClock?.()??lastTime,provisionalBodyTarget:(state,cursor)=>acceptedBoundary.target(state,cursor),
     wardrobeRecovery:()=>rig?.wardrobeRecovery?.(lastState),
+    wardrobeCheckpoint:durableWardrobe,
+    wardrobeCheckpointRevision:()=>rig?.wardrobeCheckpointRevision?.(),
+    wardrobeCheckpointFrame:()=>rig?.physicalFrame?.(lastState,true),
     get writing(){return writing;},setLocalPhysicalDriver(driver){localPhysicalDriver=driver;},checkpoint,restoreCheckpoint,
     captureSimulation(){return capture?rig?.captureSimulation?.():undefined},
     refreshPresentation(){return rig?.refreshHair?.()},
@@ -1125,7 +1181,7 @@ export function environmentWind(state){
   const wind=state.environmentAirflow?.wind;
   return Number.isFinite(wind)?wind:0;
 }
-async function bindPortrait(gltf,physics,kit){
+async function bindPortrait(gltf,physics,kit,nativeContact){
   const {scene:model,animations}=gltf;
   const {parts,wardrobe,whole,segments,Mechanics,JointPose,Editor}=kit;
   expandWardrobe(wardrobe);
@@ -1136,6 +1192,7 @@ async function bindPortrait(gltf,physics,kit){
   const skin=bindSkin(model,{},true);
   prepareBodySurface(list);
   const sim=new Mechanics(model,list,physics),editor=new Editor(sim,new JointPose(sim));
+  if(nativeContact)sim.nativeContactSolver=nativeContact;
   // Only separately enrolled packs that explicitly carry the hand fit
   // revision opt in. Existing selectable model bundles remain unchanged.
   const handProfile=kit.roomHandFitProfile;
@@ -1292,11 +1349,7 @@ async function bindPortrait(gltf,physics,kit){
     if(relocated)sim.contact15?.drop?.();
     const reset=relocated||(change&&!continuing)||elapsed<0||
       (!(fabric&&state.silk)&&elapsed>(fabric?1.5:.3));
-    // An explicit initialization interval is shared by body and garment.
-    // An absent timestamp would otherwise ask awake tactile tissue to
-    // substitute wall time, which includes loading the portrait.
-    const observed=fabric?.firstInterval??elapsed;
-    const dt=dermis.frameTime(observed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
+    const dt=dermis.frameTime(fabric?.firstInterval??elapsed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
     previousTime=time;
     // Silk writes free vertices directly in the same frame as its joint
     // matrices. Apply the room transform just once, after all contacts,
@@ -1425,6 +1478,21 @@ async function bindPortrait(gltf,physics,kit){
       if(pending)yield pending;
       // During a staged swap the incoming top precedes the new lower panel.
       finishClothes(outfit,lowerKey,layers,state.motor?.layer==='upper',state,dt,fabric?.openPanelContact);
+      if(state.wardrobeCheckpoint?.native){
+        const saved=state.wardrobeCheckpoint.native,undo=[];
+        installCheckpointNative(sim,saved,undo);
+        if(!equalPhysicalValue(encodePhysicalValue(checkpointNative(sim)),encodePhysicalValue(saved)))
+          throw RangeError('Durable native wardrobe contact readback differs');
+        const controller=state.wardrobeCheckpoint.controller;
+        if(!controller)throw RangeError('Durable garment-controller history unavailable');
+        if(currentLayers!==controller.currentLayers||currentHair!==controller.currentHair)throw RangeError('Durable enrolled wardrobe layers changed');
+        ({previousTime,previousChange,previousProgress}=controller);
+        const shift=performance.now()/1000-controller.wall;
+        fabric?.restoreController(controller.garment,shift);
+        dermis.restoreCheckpoint(controller.tissue,shift);settleHair?.restoreCheckpoint(controller.locks);
+        // Rebind fresh process authority only; physical histories are exact.
+        physicalEpoch=state.physicalEpoch;
+      }
       // After native integration, measure true rig geometry; do not report
       // the numerical command as if it were the resulting physical pose.
       articulationReading={progress:state.actionId?t:1,policyGeneration:state.policyGeneration,policyFaceRequest:state.policyFaceRequest,bodyPoseRequest:bodyTarget?.raw??null,bodyPoseConstraints,
@@ -1475,19 +1543,62 @@ async function bindPortrait(gltf,physics,kit){
     return {...(radiusM>0?{radiusM,indexRadiusM,thumbRadiusM}:{}),index:model.parent.localToWorld(h.index.clone().multiplyScalar(.0024)).toArray(),
       thumb:model.parent.localToWorld(h.thumb.clone().multiplyScalar(.0024)).toArray()};
   }
-  function physicalFrame(state){
-    if(!state.actionId||!Number.isFinite(state.physicalElapsed))return;
-    return {id:state.actionId,epoch:state.physicalEpoch,clock:state.clock,elapsed:state.physicalElapsed,
+  function physicalFrame(state,allowIdle=false){
+    if(!allowIdle&&(!state.actionId||!Number.isFinite(state.physicalElapsed)))return;
+    return {id:state.actionId||'',epoch:state.physicalEpoch,clock:state.clock,elapsed:state.actionId&&Number.isFinite(state.physicalElapsed)?state.physicalElapsed:null,
       pose:[...motorBones.flatMap(k=>joints[k].quaternion.clone().normalize().toArray()),...joints.Pelvis.position.toArray()]};
   }
   return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,physicalFrame,
+    wardrobeCheckpointRevision(){return sim.wardrobeTextiles?.pattern?.checkpointRevision;},
+    wardrobeCheckpoint(){
+      const pattern=sim.wardrobeTextiles?.pattern?.captureDurable();
+      return pattern?{format:'wardrobe-native/1',pattern,native:checkpointNative(sim),
+        controller:{wall:performance.now()/1000,currentLayers,currentHair,previousTime,previousChange,previousProgress,
+          garment:fabric?.checkpointController(),tissue:dermis.checkpoint(),locks:settleHair?.checkpoint()}}:null;
+    },
+    physiologyClock(){return previousTime;},
+    acceptedArticulationReading(){
+      if(!articulationReading)return articulationReading;
+      const {look,...reading}=articulationReading;
+      return {...reading,look:look&&{expression:look.expression,expressionStrength:look.expressionStrength,faceChannels:look.faceChannels}};
+    },
+    restoreAcceptedArticulationReading(value,state){articulationReading=value&&{...value,look:{...state,...value.look}};},
+    restoreAcceptedPattern(row){
+      const controller=row?.controller;
+      if(!controller||controller.currentLayers!==currentLayers||controller.currentHair!==currentHair||!sim.wardrobeTextiles?.pattern?.restoreAccepted)throw RangeError('Accepted wardrobe rebind required');
+      sim.wardrobeTextiles.pattern.restoreAccepted(row.pattern);
+      sim.wardrobeTextiles.report=sim.wardrobeTextiles.pattern.report;
+    },
+    restoreAcceptedNative(row,state){
+      const controller=row.controller,undo=[];
+      installCheckpointNative(sim,row.native,undo);
+      ({previousTime,previousChange,previousProgress}=controller);
+      const shift=performance.now()/1000-controller.wall;
+      fabric?.restoreController(controller.garment,shift);
+      dermis.restoreCheckpoint(controller.tissue,shift);
+      settleHair?.restoreCheckpoint(controller.locks);
+      physicalEpoch=state.physicalEpoch;
+    },
+    verifyAcceptedWardrobe(encoded){
+      if(!equalPhysicalValue(encodePhysicalValue(checkpointNative(sim)),encoded.native)||
+        !equalPhysicalValue(encodePhysicalValue(sim.wardrobeTextiles.pattern.captureDurable()),encoded.pattern))
+        throw RangeError('Accepted body/material readback differs after controller restore');
+      const tissue=encodePhysicalValue(dermis.checkpoint());
+      tissue.lastTime=encoded.controller.tissue.lastTime; // only wall-time anchor may be rebased
+      if(!equalPhysicalValue(tissue,encoded.controller.tissue)||
+        !equalPhysicalValue(encodePhysicalValue(settleHair?.checkpoint()),encoded.controller.locks)||
+        !equalPhysicalValue(encodePhysicalValue(previousTime),encoded.controller.previousTime))
+        throw RangeError('Accepted tissue/hair/clock readback differs');
+    },
+    restoreWardrobeSkeleton(){sim.skel.update();},
     // Called only by the isolated capture stage after restoring the accepted pose.
     captureSimulation(){return {sim,matrix:model.parent.matrixWorld.clone(),locks:settleHair?.checkpoint()}},
     wardrobeRecovery(state){
-      const report=sim.wardrobeTextiles?.pattern?.report,frame=physicalFrame(state);
+      const report=sim.wardrobeTextiles?.pattern?.report,frame=physicalFrame(state,true);
       if(!state.physicalRecoveryReconstructed||!frame||!report?.accepted||!report.result?.checked||report.result.unresolvedJ!==0)return null;
       return {frameElapsed:frame.elapsed,frameClock:frame.clock,pose:frame.pose,patternVersion:state.outfitPatternVersion,
-        material:{checked:true,unresolvedJ:0,reconstructionIntervalS:report.dt}};
+        material:{checked:true,unresolvedJ:0,reconstructionIntervalS:state.physicalRecoveryRestored?0:report.dt},
+        ...(state.physicalRecoveryRestored?{checkpointDigest:state.wardrobeCheckpointDigest}:{})};
     },
     setLocalPhysicalCandidate(fn){if(sim.wardrobeTextiles)sim.wardrobeTextiles.localPhysicalCandidate=fn;},
     checkpoint({mesh,native}){
@@ -1512,10 +1623,10 @@ async function bindPortrait(gltf,physics,kit){
       settleHair?.restoreCheckpoint(row.locks);
     },
     get physicalPattern(){return sim.wardrobeTextiles?.pattern;},
-    textileSurfaces:fabric?.textileSurfaces&&(()=>{
+    get textileSurfaces(){return fabric?.textileSurfaces&&(()=>{
       model.parent.updateWorldMatrix(true,false);
       return fabric.textileSurfaces(model.parent.matrixWorld);
-    }),poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
+    })},poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
     toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null}),
      articulationSense:(state,shapes,external,profile)=>{
        if(!articulationReading)return null;
