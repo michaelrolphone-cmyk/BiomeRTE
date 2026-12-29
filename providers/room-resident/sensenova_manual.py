@@ -249,7 +249,9 @@ def select(provider,snapshot,goal,arguments=None):
     prefix="Your ongoing physical goal: " if resident else "Owner command: "
     options=[_option({"action":action},action+": "+json.dumps(effects.get(action),ensure_ascii=False)) for action in available]
     options.append(_option({"action":None},"No applicable physical operation. Goal completion is not established."))
-    options.append(_option({"action":None,"done":True},"The observed scene supports the entire requested outcome. No further action."))
+    from resident_delegation import completion
+    episode=snapshot.get("telemetry",{}).get("delegation") or {}
+    options.append(_option({"action":None,"done":True},completion(episode) if resident and episode.get("objective") else "The observed scene supports the entire requested outcome. No further action."))
     question=first+goal+"; select the native physical action that advances it, including a needed prerequisite. Rely on the actual scene."
     if resident:
         # The native action list depends on pose and position. The action

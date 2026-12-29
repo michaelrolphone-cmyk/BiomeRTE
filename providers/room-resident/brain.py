@@ -2137,7 +2137,8 @@ def resident_learning_context(world,context,topic,depth):
             context['proceduralMemory']=motions
             if context.get('available'):
                 procedural_memory.include_matches(world.s,context['available'],query)
-        learned=world.vault.learning_skills(query)
+        import resident_delegation
+        learned=world.vault.learning_skills(resident_delegation.skill_query(query,goal))
         if learned:
             context['learnedSkills']=[resident_experience.skill_sources(world.db,s) for s in learned]
         context['spatialAttention']=resident_spatial.view(world.db,mind,cue,byte_budget=max(512,capacity//12))
