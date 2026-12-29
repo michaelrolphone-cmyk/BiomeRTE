@@ -135,6 +135,7 @@ class Session:
         baseline = resident_prompt.project(ctx, allowance)
         with patch('resident_grounding.project', side_effect=lambda projection: projection):
             packet, _ = brain.resident_wire(body, guide, baseline, content)
+        self.admitted_observation = obs
         self.perceive()
         return packet
 
@@ -155,38 +156,38 @@ def session(name):
 def _trail():
     with session('trail') as s:
         s.screen_at('org.biomerte.room', 'Room')
-        yield 'trail01', s.packet('Save four Juniper Ridge maps offline in Field Notes, please.')
+        yield 'trail01', s, s.packet('Save four Juniper Ridge maps offline in Field Notes, please.')
         goal = 'Keep four Juniper Ridge maps available offline in Field Notes.'
         s.edit(goal=goal, expectedEffect='Four trail maps installed on the phone.')
         s.announce('I’ll work on the offline maps.')
-        yield 'trail02', s.packet(competing=True)
-        yield 'trail03', s.packet('How many are ready?', competing=True, depth='critical')
+        yield 'trail02', s, s.packet(competing=True)
+        yield 'trail03', s, s.packet('How many are ready?', competing=True, depth='critical')
         s.stop()
-        yield 'trail04', s.packet('What happened with the maps?', depth='quick')
+        yield 'trail04', s, s.packet('What happened with the maps?', depth='quick')
         s.edit(state='active')
         s.receipt(s.dispatch('home'), screen=('org.example.launcher', 'Home', 'Field Notes', 'Postbox'))
         s.stop()
-        yield 'trail05', s.packet('Please get Field Notes open and continue.', competing=True)
+        yield 'trail05', s, s.packet('Please get Field Notes open and continue.', competing=True)
         s.edit(state='active')
         s.receipt(s.dispatch('tap'), screen=(TRAIL, 'Juniper Ridge · 0 of 4 offline', 'Download region'))
         pending = s.dispatch('tap')
-        yield 'trail06', s.packet('Has the download finished?', depth='critical')
+        yield 'trail06', s, s.packet('Has the download finished?', depth='critical')
         s.receipt(pending, screen=(TRAIL, 'Download failed · storage full · 0 of 4 offline', 'Choose SD card'))
         s.stop()
-        yield 'trail07', s.packet('Can you find another way to save them?')
+        yield 'trail07', s, s.packet('Can you find another way to save them?')
         s.edit(state='active', guidance='Use the available removable storage.')
         pending = s.dispatch('tap')
-        yield 'trail08', s.packet('Pause the maps. What is the storage issue?', depth='deep')
+        yield 'trail08', s, s.packet('Pause the maps. What is the storage issue?', depth='deep')
         s.edit(state='paused')
         s.receipt(pending, screen=(TRAIL, 'SD card · 1 of 4 offline', 'Resume'))
-        yield 'trail09', s.packet('What can I use offline right now?', competing=True)
-        yield 'trail10', s.packet('Go ahead and finish saving the rest.')
+        yield 'trail09', s, s.packet('What can I use offline right now?', competing=True)
+        yield 'trail10', s, s.packet('Go ahead and finish saving the rest.')
         s.edit(state='active')
         s.receipt(s.dispatch('tap'), screen=(TRAIL, 'Juniper Ridge · 4 of 4 available offline', 'Remove downloads'))
         s.stop()
-        yield 'trail11', s.packet('How many are available now?', depth='critical')
+        yield 'trail11', s, s.packet('How many are available now?', depth='critical')
         s.screen_at('org.example.launcher', 'Home', 'Field Notes', 'Postbox')
-        yield 'trail12', s.packet('Before I asked you to pause, how did the original download turn out?', depth='deep')
+        yield 'trail12', s, s.packet('Before I asked you to pause, how did the original download turn out?', depth='deep')
 
 
 def _transfer():
@@ -202,7 +203,7 @@ def _transfer():
                          reason_source='native operation admission')
         else:
             raise AssertionError('Expected closet to be out of reach')
-        yield 'closet01', s.packet('Did it open?', depth='critical')
+        yield 'closet01', s, s.packet('Did it open?', depth='critical')
         for action in (dict(action='walk', target='closet'), dict(action='open_closet')):
             op = w.begin(action, s.advance(), resident=True, nova_origin=s.origin())
             a = w.s['activity']
@@ -211,39 +212,44 @@ def _transfer():
             if w.s['lastOutcome']['id'] != op or not w.s['lastOutcome']['ok']:
                 raise AssertionError('Missing successful world trajectory receipt')
             if action['action'] == 'walk':
-                yield 'closet02', s.packet('Is the door open yet?')
-        yield 'closet03', s.packet('And now? Is it open?')
+                yield 'closet02', s, s.packet('Is the door open yet?')
+        yield 'closet03', s, s.packet('And now? Is it open?')
     with session('postbox') as s:
         s.screen_at(MAIL, 'Draft to Elian · Meet at six', 'Send')
         s.incoming('Send Elian “Meet at six” in Postbox.')
         s.perceive()
         s.edit(goal='Send Elian the draft “Meet at six” once.', expectedEffect='Elian receives the note.')
         s.announce('I’ll send it to Elian.')
-        yield 'postbox01', s.packet('Has Elian received my note?')
+        yield 'postbox01', s, s.packet('Has Elian received my note?')
         s.receipt(s.dispatch('tap'), confidence='unknown', result='Connection lost after dispatch.')
         s.screen_at(MAIL, 'Offline · message history unavailable')
         s.stop()
-        yield 'postbox02', s.packet('Did that go through?', depth='critical')
+        yield 'postbox02', s, s.packet('Did that go through?', depth='critical')
         s.screen_at(MAIL, 'Elian · Meet at six · Delivered', 'Compose')
-        yield 'postbox03', s.packet('Did it get delivered? Did Elian read it?')
+        yield 'postbox03', s, s.packet('Did it get delivered? Did Elian read it?')
     with session('recall') as s:
         s.world.vault.apply(dict(action='memory', target='save', note=dict(kind='fact',
             title='Ravi’s visit', body='I think Ravi might have visited the library on Sunday.')), START-300)
-        yield 'recall01', s.packet('Where did Ravi go on Sunday?', depth='deep')
+        yield 'recall01', s, s.packet('Where did Ravi go on Sunday?', depth='deep')
         s.incoming('Ravi just told me it was the botanical garden on Sunday.')
         s.perceive()
         s.incoming('Can we talk about tomorrow’s routine?', sender='coach')
-        yield 'recall02', s.packet('Which place did I say Ravi visited?', depth='critical')
+        yield 'recall02', s, s.packet('Which place did I say Ravi visited?', depth='critical')
     with session('direct') as s:
-        yield 'direct01', s.packet('Go over to the vanity, please.', direct=True)
-        yield 'direct02', s.packet('Actually, stay where you are and just tell me whether the closet is closed.', direct=True)
+        yield 'direct01', s, s.packet('Go over to the vanity, please.', direct=True)
+        yield 'direct02', s, s.packet('Actually, stay where you are and just tell me whether the closet is closed.', direct=True)
 
 
-def fixtures():
+def trajectory():
     def stamp(t):
         return datetime.fromtimestamp(t, ZONE).isoformat(timespec='seconds')
     with patch('vault._iso', side_effect=stamp):
-        return dict([*_trail(), *_transfer()])
+        yield from _trail()
+        yield from _transfer()
+
+
+def fixtures():
+    return {name:packet for name, _, packet in trajectory()}
 
 
 def rubric():

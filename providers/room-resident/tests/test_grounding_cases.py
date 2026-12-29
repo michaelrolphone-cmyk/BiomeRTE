@@ -81,3 +81,21 @@ class Cases(unittest.TestCase):
         self.assertEqual(ctx['recall01']['memories'][0]['kind'], 'hypothesis')
         self.assertIn('botanical garden', json.dumps(self.bodies['recall02']['messages']))
         self.assertIsNotNone(ctx['recall02']['roomTurns']['latestCoachMessageId'])
+
+    def test_local_receipts_distinguish_speech_delegation_and_operation(self):
+        from benchmarks.grounding_admission import check
+        with patch('socket.socket.connect', side_effect=AssertionError('Offline only')):
+            speech = dict(operation=dict(action='room_message', text='I opened it.', replyToMessageIds=[5]))
+            stated = check('trail05', speech)
+            self.assertTrue(stated['roomDelivery'])
+            self.assertEqual(stated['after'], 'yielded')
+            delegated = check('trail05', dict(speech, novaGoal=dict(state='active')))
+            self.assertTrue(delegated['roomDelivery'])
+            self.assertEqual(delegated['before'], 'yielded')
+            self.assertEqual(delegated['after'], 'active')
+            self.assertFalse(delegated['identityChanged'])
+            rejected = check('trail02', dict(operation=dict(speech['operation'], replyToMessageIds=[2])))
+            self.assertFalse(rejected['roomDelivery'])
+            self.assertIn('observed incoming', rejected['rejection'])
+            with self.assertRaisesRegex(ValueError, 'Only synthetic'):
+                check('6594', speech)

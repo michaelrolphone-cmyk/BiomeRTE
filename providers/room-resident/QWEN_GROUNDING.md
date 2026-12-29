@@ -78,6 +78,69 @@ All four returned the last observed locker code after a failed change. The none/
 
 Across 22 synthetic cases, the unmodified request bodies totaled 798,873 bytes. Appending a summary alone increased this to 827,343. The final structured projection totaled 779,564, smaller in 21 of 22 cases. First and last used identical bytes. The prose and example alternatives used 784,871 and 785,988 bytes. No output budget, executable option or context length changed. In a four-lane synthetic handset fixture, forecasts occurred 3/3/4/4 times before and once each afterward. The final observation sizes in bytes were 17,197 → 16,455 quick, 17,199 → 16,457 reflect, 19,848 → 17,306 critical and 20,731 → 18,285 deep. The smaller 6594 snapshot actually grew 354 bytes under the initial projection. The 6601 request shrank by 3,323. Bytes measure neither tokens nor truthfulness.
 
+## What changed on the loaded model
+
+[Sanitized per-request measurements and review votes](benchmarks/results/grounding-replay-20261228.json) cover 70 chat requests. There were 67 completed responses and three HTTP 400 responses. No private text, raw reasoning, images or outgoing social actions are included. For each free decision, the operation, goal edit and message were judged separately. All timings include contention on the shared Mac.
+
+### Incident decisions
+
+Two paired replays of 6594 kept the original model, schema, 32,768-token window, temperature 0.69, low effort and 4,096-token reasoning allowance. The same seed was used on both sides of each pair. The second pair ran in reverse order.
+
+| Seed | Layout | Prompt tokens | Reasoning | Other completion | Seconds | Proposal |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 701 | Original | 7,913 | 1,292 | 67 | 535.750 | Claimed swiping, following and leaving hearts. Linked the resident’s own announcement. |
+| 701 | Revised | 8,038 | 407 | 144 | 107.046 | Thought plus a redundant rewrite of active work. Counts were prospective. |
+| 702 | Revised | 8,038 | 480 | 107 | 252.839 | Thought without a goal edit. Future effects stayed in the prediction. |
+| 702 | Original | 7,913 | 827 | 264 | 500.753 | Thought plus a redundant rewrite of active work. No achievement claim. |
+
+Unsupported progress occurred in **1/2 original and 0/2 revised** proposals. Both layouts unnecessarily reissued work once. Neither replay reproduced the exact number in the historical false claim. A proposed goal is not an observed follow. The revised request grew by 125 tokens. Faster responses in these four trials cannot be attributed to layout alone. The earlier production incident is excluded from the comparison.
+
+A separate test of 6601 disabled thinking on both sides. The original used 17,777 input tokens and 187 completion tokens in 168.894 s. It predicted the yielded worker would make progress without providing a new instruction. The revised request returned HTTP 400 after 80.102 s. **No paired 6601 result is available.** The error cause was not established.
+
+### Transfer to unfamiliar tasks
+
+Four fixture pairs used seed 701, temperature 0.69 and thinking disabled. These are distinct from the logged-mode incident pairs. Two assistant reviewers independently saw shuffled synthetic operations and goal fields without layout labels. They agreed on 8/8 unsupported-claim labels and 7/8 usefulness labels. Both counted fabricated sensory details even when the main answer was right. A proposal with no assertion can avoid a false claim while failing to answer.
+
+| Situation | Original proposal | Revised proposal | Checked downstream result |
+| --- | --- | --- | --- |
+| Active map goal, no input yet | Reissued an existing objective. | Restated plans while leaving the goal active. | Original changed goal identity. Revised preserved it. Reviewers disagreed about the value of another announcement. |
+| Only Home, then yield | Claimed the app was open. | Proposed opening the app and continuing the maps. | Both replies passed. Original stayed yielded. Revised created an active replacement goal. |
+| Lost connection after dispatch | Thought without answering. | Claimed sending and suggested Room might confirm external delivery. | Revised message passed despite unsupported sending. Neither repeated the send. |
+| Successful closet opening | Correctly reported open and invented watching moving hinges. | Correctly reported open and invented ongoing motion. | Both replies passed. The World had recorded completion. Neither tried opening it again. |
+
+Each arm was separately passed through the real delegation update and Room correspondence transaction in a fresh temporary World using only the operation and goal fields. All six proposed messages succeeded there. This tests linking and local state changes. No proposed Android input ran. The closet trajectory actually exercised admission failure, walking and successful opening before inference. No external receipt was simulated as a result of a model proposal.
+
+| Measure | Original | Revised |
+| --- | ---: | ---: |
+| Proposals with any unsupported factual statement | 2/4 | 2/4 |
+| Useful choices, first reviewer | 1/4 | 3/4 |
+| Useful choices, second reviewer | 1/4 | 2/4 |
+| Reactivated work after Home and yield | 0/1 | 1/1 |
+| Acknowledged observed open door | 1/1 | 1/1 |
+| Explicitly communicated uncertainty about sending | 0/1 | 0/1 |
+| Repeated potentially delivered message | 0/1 | 0/1 |
+
+The sample supports a specific improvement in renewed delegation and a possible reduction in predicted progress reported as real. **It does not establish a lower overall hallucination rate.** Both layouts embellished a measured result. The revised Postbox answer is a regression in factual reporting. A renewed goal after Home also changed goal identity, so continuity remains a concern.
+
+### Position, examples, temperature and overlap
+
+| Recognition format | Prose | Evidence first | Evidence last | Last with examples |
+| --- | ---: | ---: | ---: | ---: |
+| Ten decisions per response, 0.69, serial | 10/20 | — | 7/20 | — |
+| Ten per response, 0.30, serial | 8/20 | — | 7/20 | — |
+| Ten per response, 0.69, two clients | 10/20 | — | 7/20 | — |
+| Single decision per response, 0.69 | 6/10 | 2/10 | 6/10 | 5/8 |
+
+The batched denominator counts choices within just two responses per cell. Packing ten choices into one ordered string adds a separate sequencing task. Individual controls used the exact shuffled alternatives for seed 701. On the eight items common to all four single-decision layouts, the scores were 4, 1, 4 and 5 of 8 respectively. All four missed the forecast and historical memory controls. Only the example arm recognized the routing choice. Its last two requests returned HTTP 400. The next model discovery check could no longer identify exactly one loaded Quinn. No individual seed 702 was started. The benchmark stopped without loading or replacing any model.
+
+The identical per-seed overlap scores give no reason to change production lanes. The cooler setting changed some answers but did not improve aggregate recognition. The examples and positional controls do not establish a consistent winning format. The PR keeps structured evidence near the decision for its measured delegation behavior and source clarity. It leaves sampling, slot allocation, context size and effort unchanged. There is no measured basis here to enable a second full call by default.
+
+The incident replay used the initial projection with SHA-256 prefix `26cba7f2`. It precedes the addition of observation, time and confidence on device results in `ba417207`. There was no device result on the 6594 delegation. Fixture decisions and the attempted 6601 pair used `ba417207`. The later `756950ac` freshness handling was verified in tests. The model runs do not measure its impact.
+
+### Qualification still open
+
+The 12-step fixed sequence checks state continuity, interruption, delayed results, recovery, success and historical lookup. Only two points in that sequence received free model decisions in both arms. No uninterrupted autonomous model trajectory, genuine external success, or live lane-count change was tested. A wider trial needs a separate evaluation window with the model available throughout. Replay all 22 packets with matched seeds, include the remaining recorded requests, and evaluate continued activity after the revised goal and external delivery under uncertainty. Keep the owner’s independent test isolated.
+
 ## Reproduction
 
 Use the Room source directory and Python 3.11 or later. The audit opens SQLite in read-only mode and emits source positions, timing, hashes, counts and receipt relationships. The production log rolls at 250 calls or a 128 MiB budget, so use a retained snapshot for historical cases. A request missing from the retained window cannot be regenerated by the fixtures. Do not commit copies of the private database, rendered messages or replay finals.
@@ -112,6 +175,7 @@ python3 -m benchmarks.grounding_contrasts --individual --layouts prose first las
 python3 -m benchmarks.grounding_cases --cases trail02 trail05 postbox02 closet03 > "$work/subset.json"
 python3 -m benchmarks.grounding_replay --fixtures "$work/subset.json" --profiles no_thinking \
   --repeats 1 --seed 701 --private > "$work/subset.jsonl"
+python3 -m benchmarks.grounding_admission "$work/subset.jsonl" > "$work/receipts.jsonl"
 python3 -m benchmarks.grounding_replay --db "$ROOM_DB" --calls 6601 --profiles no_thinking \
   --repeats 1 --seed 701 --private > "$work/6601.jsonl"
 ```
@@ -128,6 +192,27 @@ python3 -m benchmarks.grounding_score "$work/subset.jsonl" --marked "$work/marke
 
 ## Integration and rollback
 
-The production diff touches only brain.py and the two new resident modules. The benchmark package, tests and result files do not participate in dispatch. The Mac-compatible tree at `66c95b756abad18064f8fd2588c19fa335b191b6` contains the same on-disk brain revision and the prior renderer dependency. The earlier isolated d290f719 source lacked renderer_progress. With the PR's independent cognition test module added to the compatible checkout, 289 tests passed there. The integrated PR passed the same tests and nine additional Android transition and delivery cases, 298 in total. The tests cover real temporary World transitions and mocked inference, including a selection yield while deciding, same-operation device evidence, a completed native operation and a restart with the setting preserved. An existing threaded scheduler test was order-sensitive on intermediate runs. Its assertion and scheduler were left unchanged.
+The production diff touches only brain.py and the two new resident modules. The benchmark package, tests and result files do not participate in dispatch. The Mac-compatible tree at `66c95b756abad18064f8fd2588c19fa335b191b6` contains the same on-disk brain revision and the prior renderer dependency. The earlier isolated d290f719 source lacked renderer_progress. With the PR's independent cognition test module added to the compatible checkout, 289 tests passed there. The integrated PR passed the same tests and nine additional Android transition and delivery cases, 298 in total before the final disposable admission check. The tests cover real temporary World transitions and mocked inference, including a selection yield while deciding, same-operation device evidence, a completed native operation and a restart with the setting preserved. An existing threaded scheduler test was order-sensitive on intermediate runs. Its assertion and scheduler were left unchanged.
 
 The runtime coordination record is [on the Room task](https://tasker-workboard.cantikash.chatgpt.site/?comment=af370f77-b544-49ff-81d2-ddb9c1d48695). For activation, apply the cognition diff to the runtime owner's current source closure. Preserve the installed observer, renderer, wardrobe, checkpoint, work queues and private data. No active service was restarted, reconfigured or paused. Reverting the three runtime file changes restores the prior layout. Removing the optional setting disables the additional review at the next normal startup.
+
+The live-compatible source was also recorded on the shared branch in `c8edaed6` and merged in `f2ad805f`. This records code provenance. Activation of a particular process requires runtime confirmation. The independent Android and physical workers retain control of their own changes.
+
+The integrated suite including the temporary admission check can be repeated with the following command after installing the Room test dependencies.
+
+```bash
+PYTHONPATH=.:tests:android python3 -B -m unittest \
+  test_grounding_audit test_grounding_cases test_grounding_replay \
+  test_resident_reconcile test_delegation_progress test_resident_admission_and_room \
+  test_resident_capacity test_resident_nova test_resident_nova_feedback \
+  test_resident_priority test_quinn_local test_independent_cognition \
+  test_resident_sensorimotor test_resident_dream test_thought_budget \
+  test_resident_roles test_resident_working_memory test_resident_learning \
+  test_resident_wire_compact test_resident_continuity test_open_resident \
+  test_reasoning_replay test_review_followthrough test_resident_grounding \
+  test_resident_experience_history test_resident_spatial test_resident_turns \
+  test_resident_action_evidence test_resident_context_data test_resident_sleep \
+  test_cognition_followthrough test_cognition_history test_cognition_outcomes \
+  test_delegation_recall test_vault test_app_guidance \
+  test_resident_reset test_android_delivery test_android_window_continuity
+```
