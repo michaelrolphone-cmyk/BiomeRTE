@@ -16,7 +16,8 @@ import {shellEnergy} from './textile_shell.js';
 import {PRESETS} from './textile_presets.js';
 import {worldSurfaces,handContact,runWardrobeAsync} from './wardrobe_textiles.js';
 import {checkpointMesh,installCheckpointMesh,encodePhysicalValue,equalPhysicalValue} from './host_checkpoint.js';
-import {transferRepresentation,updateAcceptedDense,protectContacts,useFull,reduceDraft,denseBinding,installConstitutiveHistory,checkpointAdaptive,restoreAdaptive} from './adaptive_garment.js';
+import {requestFullResolution,inspectPhysicalLOD,recordLOD,lodPolicy} from './physical_lod.js';
+import {localResolution,trialDense,transferRepresentation,updateAcceptedDense,protectContacts,useFull,reduceDraft,denseBinding,installConstitutiveHistory,checkpointAdaptive,restoreAdaptive} from './adaptive_garment.js';
 
 
 export const outfitKey='Custom~Ivory~CloudSweaterShorts';
@@ -133,7 +134,7 @@ function* cutSteps(sim,skin,axes,body,placementBody,shouldYield){
     const extra=new Map(),attempts=[];
     // Only a fresh unadvanced garment may be relaxed on a different chart.
     // Never use this initial dressing path to recut an accepted live state.
-    if(sim.wardrobeTextiles?.adaptiveResolution!==false){
+    if(sim.wardrobeTextiles?.adaptiveResolution!==false&&lodPolicy(sim.wardrobeTextiles?.physicalAttention).mode==='legacy'){
       let previous=Infinity;
       for(;;){
         if(shouldYield?.())yield;
@@ -323,7 +324,7 @@ export function patternWear(sim){
   function denseTrial(){
     // Candidate projection is separate from the committed dense material.
     // Never publish or refine from a rejected trial.
-    return built.articles.map(a=>a.binding?(a.binding.update(),a.binding.dense):a.m);
+    return built.articles.map(trialDense);
   }
   function denseWitnesses(ms,dt,{active=false}={}){
     return [...kinematicSurfaceContacts(ms,constraints,surface,dt,{collectOnly:true,collectActive:active}).witnesses,
@@ -430,11 +431,14 @@ export function patternWear(sim){
       if(!built||!surface||!signature)throw RangeError('Unbound capture pattern');
       restoreDurable(row,JSON.parse(signature),built);
     },
+    requestFullResolution:()=>requestFullResolution(api),
+    inspectPhysicalLOD:()=>inspectPhysicalLOD(api),
     get articles(){return built?.articles??[];},get checkpointRevision(){return checkpointRevision;},captureDurable,
     reject(error){
       clearHands();
       Object.assign(api.report,{accepted:false,rejected:true,error:error.message});
-      if(prior)publish();
+      // A rejected proposal must not replace either accepted velocity sample.
+      if(prior)for(const a of built.articles)a.view?.draw();
     },
     surfaces(matrix){return worldSurfaces(api.articles,matrix,version,(generation,apply)=>{
       if(generation!==version||!built||api.report?.rejected)return false;
@@ -442,7 +446,9 @@ export function patternWear(sim){
       const old=ms.map(m=>[m.p.map(q=>q.clone()),m.prev.map(q=>q.clone())]);
       // Coupled room contact must not use approximate load propagation.
       const active=built.articles.filter(a=>a.binding&&Object.values(a.world?.mesh?.contactNodes??{}).some(n=>n.size));
-      if(active.length){for(const a of active)a.refineRoom=true;return false;}
+      const unresolved=active.filter(a=>!a.lod||Object.values(a.world.mesh.contactNodes)
+        .some(nodes=>[...nodes].some(i=>!a.lod.required.has(a.binding.sourceIndex[i]))));
+      if(unresolved.length){for(const a of unresolved)a.refineRoom=true;return false;}
       apply();
       const dense=denseTrial();
       const check=auditOutfit(dense,dense.flatMap(m=>m.links),surfaceTriangles(surface));
@@ -459,7 +465,10 @@ export function patternWear(sim){
     step(axes,dt,origin){return runPhysicalSync(api.steps(axes,dt,origin));},
     stepAsync(axes,dt,origin,localPhysicalCandidate){return runWardrobeAsync(due=>api.steps(axes,dt,origin,localPhysicalCandidate,due));},
     *steps(axes,dt,origin,localPhysicalCandidate,shouldYield){
-      const report=api.report={accepted:false,rejected:true,dt,adaptive:[]};
+      const attention=sim.wardrobeTextiles?.physicalAttention??{};
+      const policy=lodPolicy(attention,api);
+      if(sim.wardrobeTextiles?.adaptiveResolution===false)policy.mode='full';
+      const report=api.report={accepted:false,rejected:true,dt,adaptive:[],lod:{...policy}};
       const key=JSON.stringify(axes);
       if(key!==signature){release();signature=key;}
       const start=performance.now();
@@ -513,6 +522,47 @@ export function patternWear(sim){
         report.adaptive.push({id:a.m.id,reason:'initial qualified representation',faces:a.m.faces.length,attempts:a.initialAttempts});
         delete a.fullInitial;
       }
+      const adaptive=policy.mode==='adaptive';
+      const saved=built.articles.map(a=>({m:a.m,binding:a.binding,extra:a.extra,world:a.world,
+        inv:a.inv,lod:a.lod,contactActive:a.contactActive,refineRoom:a.refineRoom}));
+      try{
+      const sites=new Map(built.articles.map(a=>[a,new Set()]));
+      const addWitness=(a,w,m)=>{
+        for(const [owner,ids] of [[w.a,w.aIds],[w.b,w.bIds]])if(owner===m)
+          for(const i of ids)sites.get(a).add(i);
+      };
+      function adapt(a,reason,force=false){
+        if(!localResolution(a,attention,policy,sites.get(a),report,force)){
+          full(a,reason,report);
+        }
+      }
+      if(policy.mode==='full'){
+        for(const a of built.articles){full(a,'full-resolution request',report);delete a.lod;}
+      }else if(adaptive){
+        const probes=[];
+        handContact(contact,[],probes,[],!prior);
+        const predicted=denseWitnesses(built.articles.map(a=>a.dense),dt,{active:true});
+        for(const a of built.articles){
+          const set=sites.get(a);
+          for(const w of predicted)addWitness(a,w,a.dense);
+          for(const w of projectCapsules(a.dense,probes,constraints(a.dense).inv,dt,null,true,true).witnesses)
+            addWitness(a,w,a.dense);
+          for(const hit of [contact.pointer?.hit,contact.holds?.L,contact.holds?.R])
+            if(hit?.id===a.group.id)for(const {i} of hit.patch)set.add(i/3);
+          for(const nodes of Object.values(a.m.contactNodes??{}))
+            for(const i of nodes)set.add(a.binding?a.binding.sourceIndex[i]:i);
+          // A rejected coupled room response retained exact contact sites.
+          if(a.refineRoom){
+            for(const nodes of Object.values(a.world?.mesh?.contactNodes??{}))
+              for(const i of nodes)set.add(a.binding?a.binding.sourceIndex[i]:i);
+            if(!set.size){full(a,'unlocalized room contact',report);a.refineRoom=false;continue;}
+            a.refineRoom=false;
+          }
+          a.contactActive=set.size>0;
+          adapt(a,'unrepresentable local motion');
+        }
+      }else{
+      for(const a of built.articles)if(a.lod){full(a,'restore legacy physics',report);delete a.lod;}
       // Stable dense material address is the interface for grasp, pointer
       // and visual pickup. Preserve native force distribution by restoring
       // the exact involved full article before an actual hold or tool touch.
@@ -549,6 +599,8 @@ export function patternWear(sim){
         // in the measured loaded trial. Exact native contact takes priority.
         if(a.binding)full(a,'exact active contact response',report);a.contactActive=true;
       }
+      }
+      report.lod.prepareMs=performance.now()-start;
       sim.wardrobeTextiles?.observeAdaptive?.({stage:'solving',faces:built.articles.map(a=>a.m.faces.length)});
       const solve=performance.now(),profile={};
       // A rejected coarse geometric candidate never advances time. The
@@ -561,6 +613,16 @@ export function patternWear(sim){
         meshes=built.articles.map(a=>a.m);links=meshes.flatMap(m=>m.links);
         const shapes=[],handles=[];
         handContact(contact,groups(),shapes,handles,!prior);
+        // Pinch testing always uses the dense incident triangles. Only the
+        // resulting force addresses cross into the retained physical mesh.
+        if(adaptive)for(const h of handles){
+          const a=built.articles.find(a=>a.m.id===h.id);
+          if(a?.binding)h.binding.f=h.binding.f.map(i=>{
+            const j=a.binding.retained.get(i);
+            if(j===undefined)throw RangeError('Unresolved grip site');
+            return j;
+          });
+        }
         try{
         const prospectiveHistory=new Map();
         const captureMaterialSubsteps=new Set(built.articles.filter(a=>a.binding).map(a=>a.m.id));
@@ -582,10 +644,30 @@ export function patternWear(sim){
             }
             const dense=denseTrial(),q=auditOutfit(dense,dense.flatMap(m=>m.links),skin);
             const witnesses=denseWitnesses(dense,dt,{active:true});
-            const affected=built.articles.filter(a=>a.binding&&(
-              q.body||q.self||q.between||witnesses.some(w=>w.a===a.binding.dense||w.b===a.binding.dense)||
-              projectCapsules(a.binding.dense,shapes,constraints(a.binding.dense).inv,dt,null,true,true).witnesses.length||
-              Object.values(a.m.contactNodes??{}).some(nodes=>nodes.size)));
+            const affected=built.articles.filter(a=>{
+              if(!a.binding)return false;
+              const m=a.binding.dense,local=sites.get(a);
+              const pads=projectCapsules(m,shapes,constraints(m).inv,dt,null,true,true).witnesses;
+              if(!adaptive)return q.body||q.self||q.between||pads.length||
+                witnesses.some(w=>w.a===m||w.b===m)||Object.values(a.m.contactNodes??{}).some(nodes=>nodes.size);
+              let refine=false;
+              for(const row of Object.values(q.examples).flat())for(const [id,index] of [row.a,row.b])
+                if(id===a.m.id){refine=true;for(const i of m.faces[index])local.add(i);}
+              // A load may be accepted only on an original material patch.
+              // Missing support or any positive unresolved depth is retried.
+              for(const w of [...witnesses,...pads]){
+                if(w.a!==m&&w.b!==m)continue;
+                const ids=[...(w.a===m?w.aIds:[]),...(w.b===m?w.bIds:[])];
+                if(w.depth>0||ids.some(i=>!a.lod.required.has(i))){refine=true;addWitness(a,w,m);}
+              }
+              for(const nodes of Object.values(a.m.contactNodes??{}))for(const k of nodes){
+                const i=a.binding.sourceIndex[k];
+                if(!a.lod.required.has(i)){local.add(i);refine=true;}
+              }
+              return refine;
+            });
+            if((q.body||q.self||q.between)&&!affected.length)
+              throw RangeError('Dense crossing escaped patch attribution');
             const strain=built.articles.filter(a=>a.binding&&!affected.includes(a)).map(a=>({a,rows:a.binding.strainSites()})).filter(x=>x.rows.length);
             if(strain.length){
               const e=new RangeError('Differential strain requires local physical refinement');e.strain=strain;throw e;
@@ -612,6 +694,16 @@ export function patternWear(sim){
           break;
         }catch(error){
           if(error.name==='AbortError')throw error;
+          if(adaptive&&(error.strain||error.refine)){
+            for(const {a,rows=[]} of error.strain??error.refine.map(a=>({a}))){
+              for(const w of rows)addWitness(a,w,a.binding.dense);
+              const previous=strainProgress.get(a)??-1,n=sites.get(a).size;
+              strainProgress.set(a,n);
+              if(n>previous&&n>0)adapt(a,'local error transfer declined',true);
+              else full(a,'unresolved local error after rollback',report);
+            }
+            continue;
+          }
           if(error.strain){
             for(const {a,rows} of error.strain){
               // Witness references are stable original material chart IDs.
@@ -629,7 +721,7 @@ export function patternWear(sim){
           throw error;
         }
       }
-      report.resolution=built.articles.map(a=>({id:a.m.id,physicalFaces:a.m.faces.length,visualFaces:a.dense.faces.length}));
+
       report.solveMs=performance.now()-solve;
       report.profile=profile;
       for(const {m,group} of built.articles){
@@ -646,6 +738,13 @@ export function patternWear(sim){
       version++;publish();
       report.elapsedMs=performance.now()-start;
       report.rejected=false;report.accepted=true;
+      }finally{
+        if(!report.accepted){
+          for(const [i,a] of built.articles.entries())Object.assign(a,saved[i]);
+          report.elapsedMs=performance.now()-start;
+        }
+        recordLOD(api,report,built.articles);
+      }
     }
   };
   return api;

@@ -2,11 +2,18 @@
 // original ordered hierarchy is supplied by the owning contact topology.
 // Neither skin vertex translates in response to cloth, nor does this
 // create a surrogate capsule, occupancy raster or visual-only collider.
+#ifdef ROOM_PORTABLE_SKIN_LOD
+struct SkinSweep;
+static void refineSkinBranch(SkinSweep& sweep,bool edge,U node,const U* faces,const EdgeIds* edges);
+#endif
 struct SkinContactScene {
  ContactScene cloth,skin;
  const U* faceOffset; const U* incidentFaces; const U* authoredFaces; U faceCount;
  bool signedSurface,positive;
  U* ranks; KinematicStats* result;
+#ifdef ROOM_PORTABLE_SKIN_LOD
+ SkinSweep* demand=nullptr;
+#endif
 };
 HD static Vec at(const ContactScene& c,U i,double t){return c.prev[i]+(c.p[i]-c.prev[i])*t;}
 HD static Vec skinNormal(SkinContactScene s,const U* ids,U count,double time){
@@ -117,7 +124,14 @@ HD static void skinScan(SkinContactScene s,const ContactNode* nodes,const Bounds
  for(U i=0;i<count;){
    ContactNode node=nodes[i];
    if(overlap(box,bounds[i])){
-     if(!node.leaf){i++;continue;}
+     if(!node.leaf){
+#ifdef ROOM_PORTABLE_SKIN_LOD
+       // Only descend once both swept boxes overlap. Body vertices still
+       // query every cloth tree in the unchanged reverse scan below.
+       if(!bodyFirst&&s.demand)refineSkinBranch(*s.demand,edge,i,s.authoredFaces,s.skin.edge);
+#endif
+       i++;continue;
+     }
      U ids[4];if(edge){ids[0]=a;ids[1]=b;ids[2]=node.ids[0];ids[3]=node.ids[1];}
      else{ids[0]=a;ids[1]=node.ids[0];ids[2]=node.ids[1];ids[3]=node.ids[2];}
      crossSkinPair(s,ids,edge?2:1,bodyFirst,report);

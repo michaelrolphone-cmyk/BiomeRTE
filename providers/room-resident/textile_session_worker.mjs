@@ -396,6 +396,7 @@ function proposal(q){
    ...Object.fromEntries(['attempts','metalFullIntervals','deviceIntervals','portableIntervals','fallbacks','faults','nativeOuterProposals','nativeOuterSweeps','nativeOuterRejected','nativeOuterOrderingFallbacks','metalShellIntervals','nativeCrossClockCandidates'].map(k=>[k,(accelerator.stats[k]??0)-(prior[k]??0)]))}:null;
 
  if(!report.checked||report.rejected||report.accepted===false){const e=new RangeError('Physical step rejected');e.detail=report;throw e;}
+ attachSkinProfile(numerical);
  const material=measure('material',()=>localHistory(report));
  const state={meshes:measure('snapshot',()=>snapshot(meshes)),shapes:shapeState,handles:handleState,seedInput,...(material?{fine:material.fine}:{})};
  const splice=localFine&&input.checkpoint===true&&q.localSplice===1;
@@ -427,6 +428,15 @@ function view(q){
 // The fixed guard can invoke the actual same worker protocol in-process
 // for a neutral native qualification. The operational CLI uses precisely
 // this dispatcher; no alternative numerical path or caller code.
+// Only the trusted Mac launcher requests these subinterval diagnostics.
+// Do not consume a benchmark's own profile window or change a state hash.
+function attachSkinProfile(numerical){
+ if(numerical?.device!=='portable'||process.env.ROOM_PROFILE_SKIN_LOD!=='1')return;
+ const p=numericalProfile()?.nativeHost;
+ if(p?.skinLodEnabled!=null)numerical.skinLod={enabled:!!p.skinLodEnabled,sweeps:p.skinLodSweeps,
+   inputs:p.skinLodInputs,leaves:p.skinLodLeaves,partitions:p.skinLodPartitions,
+   prepareMs:p.skinLodPrepareNs/1e6,solveMs:p.skinLodSolveNs/1e6};
+}
 export function numericalProfile(){return accelerator?.profile?.()??null;}
 export function dispatchSessionFrame(q){return measure(q.kind,()=>dispatch(q));}
 function dispatch(q){
@@ -444,6 +454,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     const stats=accelerator?.stats;
     const numerical=native&&stats?{device:stats.device,protocol:stats.protocol,attempts:stats.attempts,nativeOuterRejected:stats.nativeOuterRejected,
       nativeOuterSweeps:stats.nativeOuterSweeps,nativeOuterProposals:stats.nativeOuterProposals,fallbacks:stats.fallbacks,faults:stats.faults,lastOuterRejection:stats.lastOuterRejection}:null;
+    attachSkinProfile(numerical);
     process.stdout.write(JSON.stringify({kind:'error',reason:String(e.message),category:native?'native_physics_rejection':e instanceof RangeError&&e.detail?'physics_rejection':'transport',
       ...(native?{detail:e.detail,numerical}:{})})+'\n');break;
   }

@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {wardrobeAttention} from './physical_attention.js';
 import {relativeOccupancyStart,sampleOccupancy,limitOccupancy,occupancyParticleProjector} from './textile_occupancy.js';
 import {patternWear,selected} from './ivory-cloud.js';
 import {installNativePairedLower} from './native_paired_wardrobe.js';
@@ -1258,6 +1259,7 @@ export function garmentControls(kit,sim){
       return complete();
       function complete(){
         if(activePattern){
+          sim.wardrobeTextiles.physicalAttention=wardrobeAttention(state,sim,{plan,readings,seams:measured?.seams,goals});
           if(compute)return pattern.stepAsync({top:topFit,bottom:bottomFit},dt,state.wardrobeCheckpoint?.pattern,sim.wardrobeTextiles.localPhysicalCandidate).catch(error=>{pattern.reject(error);measured=null;feedback=null;transit.clear();throw error;}).finally(()=>{sim.wardrobeTextiles.report=pattern.report;regions=null;}).then(afterContact);
           try{pattern.step({top:topFit,bottom:bottomFit},dt,state.wardrobeCheckpoint?.pattern);}
           catch(error){pattern.reject(error);measured=null;feedback=null;transit.clear();throw error;}
