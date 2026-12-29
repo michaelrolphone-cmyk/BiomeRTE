@@ -148,7 +148,7 @@ def receipt(work,plan):
     reason={}
     if incomplete:
         selected=json.loads((folder/'retained-selection.json').read_bytes())
-        if selected.get('reason') not in ('deadline','refinement-rejected') or selected.get('deadline')!=plan['stillRefinementDeadline']:
+        if selected.get('reason') not in ('deadline','refinement-rejected','ray-reserve') or selected.get('deadline')!=plan['stillRefinementDeadline']:
             raise ValueError('Missing retained still selection receipt')
         reason=dict(reason=selected['reason'],deadline=selected['deadline'],
                     retainedRestoreMs=sum(r['refinementMs'] for r in rows))
@@ -183,7 +183,7 @@ def validate_result(plan,*,allow_retained_still=False):
             or result.get('created')!=source['created'] or result.get('status') not in (('resolved','incomplete') if allow_retained_still and retained_allowed(plan) else ('resolved',))
             or [r.get('frame') for r in result.get('frames',[])]!=sorted(frames)):
         raise ValueError('Missing or unresolved physical exposure receipt')
-    if result['status']=='incomplete' and (result.get('reason') not in ('deadline','refinement-rejected') or result.get('deadline')!=plan.get('stillRefinementDeadline')):
+    if result['status']=='incomplete' and (result.get('reason') not in ('deadline','refinement-rejected','ray-reserve') or result.get('deadline')!=plan.get('stillRefinementDeadline')):
         raise ValueError('Missing retained still deadline receipt')
     for row in result['frames']:
         expected=frames[row['frame']]

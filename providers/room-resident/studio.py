@@ -191,6 +191,7 @@ def feed(folder,plan,models,handler=FrameFeed,*,data=None):
         server.lock=threading.Lock()
         server.folder,server.plan,server.models=folder,plan,models
         server.refinement_until=time.monotonic()+max(0.,plan['stillRefinementDeadline']-time.time()) if capture_proof.retained_allowed(plan) else None
+        server.refinement_preferred_until=time.monotonic()+max(0.,plan.get('stillRefinementPreferRayAt',plan.get('stillRefinementDeadline',time.time()))-time.time()) if capture_proof.retained_allowed(plan) else None
         server.data=Path(data) if data is not None else Path(models).parent
         server.physical_frames=capture_proof.schedule(plan)
         server.physical_digests={r['digest']:r['bytes'] for r in
@@ -342,7 +343,9 @@ def start_still_refinement(world,row,plan,now=None):
     if plan.get('kind')!='photo' or plan.get('frames')!=1 or 'capturePhysical' not in plan:return plan
     if capture_proof.retained_allowed(plan):return plan
     started=time.time() if now is None else now
-    plan=dict(plan,stillRefinementStartedAt=started,stillRefinementDeadline=started+physical_budget_seconds())
+    budget=physical_budget_seconds()
+    plan=dict(plan,stillRefinementStartedAt=started,stillRefinementDeadline=started+budget,
+              stillRefinementPreferRayAt=started+min(30.,budget))
     with world.lock,world.db:
         changed=world.db.execute("UPDATE renders SET recipe=? WHERE id=? AND attempt=? AND status='rendering'",
             (json.dumps(plan,allow_nan=False,separators=(',',':')),row['id'],row['attempt']))
@@ -353,6 +356,15 @@ def start_still_refinement(world,row,plan,now=None):
 def refinement_expired(channel):
     return (time.time()>=channel.plan['stillRefinementDeadline']
             or time.monotonic()>=channel.refinement_until)
+
+
+def reserve_due(channel):
+    # The measured eight-sample ray pass plus setup took ~28s. Prefer
+    # lighting the genuine retained shutter when the result is available
+    # after 30s. A cold restore may use the full 60s physical window.
+    prefer=channel.plan.get('stillRefinementPreferRayAt')
+    return (prefer is not None and (time.time()>=prefer or time.monotonic()>=channel.refinement_preferred_until)
+            and (channel.folder/'retained.bin').is_file() and (channel.folder/'retained.physical.json').is_file())
 
 
 def stop_still_producer(workers,channel):
@@ -377,7 +389,7 @@ def select_retained_still(channel,reason):
         marker=work/'retained-selection.json'
         if marker.exists():
             saved=json.loads(marker.read_bytes())
-            if saved.get('reason') not in ('deadline','refinement-rejected'):raise ValueError('Invalid retained selection')
+            if saved.get('reason') not in ('deadline','refinement-rejected','ray-reserve'):raise ValueError('Invalid retained selection')
         else:
             tmp=marker.with_suffix('.tmp')
             with tmp.open('w') as out:
@@ -451,12 +463,12 @@ def _render(data,plan,work,stop,progress):
                '--python-exit-code','9','--python',str(HERE/'cycles_batch.py'),'--',str(work)]
         with contextlib.ExitStack() as workers:
             still=capture_proof.retained_allowed(plan)
-            retained_selected=still and ((work/'retained-selection.json').exists() or refinement_expired(channel))
+            retained_selected=still and ((work/'retained-selection.json').exists() or refinement_expired(channel) or reserve_due(channel))
             browser=None
             if prepared_still:
                 channel.index=1;channel.ready.set()
             elif retained_selected:
-                if not select_retained_still(channel,'deadline'):
+                if not select_retained_still(channel,'deadline' if refinement_expired(channel) else 'ray-reserve'):
                     raise CameraError('Physical refinement deadline reached; original shutter preserved, no verified ray geometry available.')
             else:browser=workers.enter_context(child(web,log))
             # Frame zero is a complete scene. Start the one Cycles worker
@@ -467,10 +479,11 @@ def _render(data,plan,work,stop,progress):
                 if stop.wait(0):raise Interrupted()
                 if ready:break
                 expired=still and refinement_expired(channel)
+                reserve=still and reserve_due(channel)
                 failed=channel.failed.is_set() or (browser is not None and browser.poll() is not None and channel.index<plan['frames'])
-                if expired or failed:
+                if expired or failed or reserve:
                     if still:stop_still_producer(workers,channel)
-                    if still and select_retained_still(channel,'deadline' if expired else 'refinement-rejected'):
+                    if still and select_retained_still(channel,'deadline' if expired else 'refinement-rejected' if failed else 'ray-reserve'):
                         retained_selected=True;break
                     raise CameraError('Physical refinement deadline reached; original shutter preserved, no verified ray geometry available.' if expired else
                         ('Physical refinement unresolved. Original shutter preserved.' if 'capturePhysical' in plan else 'Could not reconstruct the captured scene.'))
