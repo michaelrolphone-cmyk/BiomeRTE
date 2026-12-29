@@ -100,8 +100,15 @@ class PortableChannel(Channel):
         self.catalog=catalog;self.stopped=threading.Event();self.device=None;self.stop_lock=threading.Lock()
         self.active=threading.Event();self.peak_rss=0
         if available_memory()<catalog.memory:raise SessionUnavailable("Mac memory pressure before native CPU launch")
-        self.device=subprocess.Popen([str(catalog.binary)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+        trace=os.getenv("TEXTILE_NATIVE_HOST_PROFILE")=="1" and os.getenv("TEXTILE_NATIVE_ENERGY_TRACE")=="1"
+        self.device=subprocess.Popen([str(catalog.binary)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+            stderr=None if trace else subprocess.DEVNULL,
             env={"PATH":"/usr/bin:/bin","TEXTILE_GPU_BUFFER_BYTES":str(catalog.spec["buffer_bytes"]),
+                 "TEXTILE_NATIVE_ENERGY_TRACE":"1" if trace else "0",
+                 "TEXTILE_NATIVE_BLOCK_RETRY":"0" if os.getenv("TEXTILE_NATIVE_BLOCK_RETRY")=="0" else "1",
+                 "TEXTILE_NATIVE_REPLAY_PREFIX":"1" if os.getenv("TEXTILE_NATIVE_REPLAY_PREFIX")=="1" else "0",
+                 "ROOM_SKIN_COHERENCE":"0" if os.getenv("ROOM_SKIN_COHERENCE")=="0" else "1",
+                 "ROOM_SKIN_THREADS":os.getenv("ROOM_SKIN_THREADS",""),
                  "ROOM_PHYSICAL_SKIN_LOD":"1" if os.getenv("ROOM_PHYSICAL_SKIN_LOD","1")=="1" else "0",
                  "TEXTILE_NATIVE_HOST_PROFILE":"1" if os.getenv("TEXTILE_NATIVE_HOST_PROFILE")=="1" else "0"})
         try:

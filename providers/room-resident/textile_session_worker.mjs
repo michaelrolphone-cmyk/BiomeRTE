@@ -435,7 +435,7 @@ function attachSkinProfile(numerical){
  const p=numericalProfile()?.nativeHost;
  if(p?.skinLodEnabled!=null)numerical.skinLod={enabled:!!p.skinLodEnabled,sweeps:p.skinLodSweeps,
    inputs:p.skinLodInputs,leaves:p.skinLodLeaves,partitions:p.skinLodPartitions,
-   prepareMs:p.skinLodPrepareNs/1e6,solveMs:p.skinLodSolveNs/1e6};
+   prepareMs:p.skinLodPrepareNs/1e6,solveMs:p.skinLodSolveNs/1e6,host:p};
 }
 export function numericalProfile(){return accelerator?.profile?.()??null;}
 export function dispatchSessionFrame(q){return measure(q.kind,()=>dispatch(q));}

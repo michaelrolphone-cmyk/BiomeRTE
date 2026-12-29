@@ -4,6 +4,14 @@
 // create a surrogate capsule, occupancy raster or visual-only collider.
 #ifdef ROOM_PORTABLE_SKIN_LOD
 struct SkinSweep;
+// Witnesses are owned by one immutable start pose, material start sample,
+// orientation and radius. End positions, impulses, work and ranks stay live.
+struct SkinWitness {Vec normal;double weights[4];bool initial;};
+struct SkinCounters {
+ uint64_t queries=0,hits=0,visits=0,pairs=0,reverse=0,edges=0,contacts=0;
+ uint64_t initial=0,reused=0,windings=0,iterations=0,refitNs=0,searchNs=0,projectNs=0;
+ uint64_t fallbacks=0,rebuilds=0;
+};
 static void refineSkinBranch(SkinSweep& sweep,bool edge,U node,const U* faces,const EdgeIds* edges);
 #endif
 struct SkinContactScene {
@@ -13,6 +21,8 @@ struct SkinContactScene {
  U* ranks; KinematicStats* result;
 #ifdef ROOM_PORTABLE_SKIN_LOD
  SkinSweep* demand=nullptr;
+ SkinWitness* witnesses=nullptr;
+ SkinCounters* counts=nullptr;
 #endif
 };
 HD static Vec at(const ContactScene& c,U i,double t){return c.prev[i]+(c.p[i]-c.prev[i])*t;}
@@ -56,12 +66,18 @@ HD static double skinWindingSum(SkinContactScene s,Vec point,double time,bool wa
  return sum;
 }
 HD static bool insideSkin(SkinContactScene s,Vec point,double time,bool warp=false){
+#ifdef ROOM_PORTABLE_SKIN_LOD
+ if(s.counts)++s.counts->windings;
+#endif
  return skinWindingSum(s,point,time,warp)/(4*3.14159265358979323846)>.5;
 }
 HD static bool skinSweep(SkinContactScene s,const U* ids,U split,bool bodyFirst,const Vec* old,const Vec* travel,Vec& normal,double* w,double& toi,bool warp=false){
  if(!s.signedSurface)return swept(old,travel,split,0,0,s.cloth.radius,normal,w,toi,int(bodyFirst?!s.positive:s.positive));
  constexpr double tol=1e-8;double t=0;
  for(U iteration=0;;iteration++){
+#ifdef ROOM_PORTABLE_SKIN_LOD
+   if(s.counts)++s.counts->iterations;
+#endif
    Vec now[4];for(U i=0;i<4;i++)now[i]=old[i]+travel[i]*t;
    normal=split==1?closestFace(now,w):closestEdges(now,w);
    double gap=sqrt(normal.sq()),side=bodyFirst?-1:1;
@@ -92,7 +108,24 @@ HD static U skinProjection(SkinContactScene s,const U* ids,U split,bool bodyFirs
    bool skin=(i<split)==bodyFirst;const ContactScene& c=skin?s.skin:s.cloth;
    p[i]=c.p[ids[i]];old[i]=c.prev[ids[i]];travel[i]=p[i]-old[i];if(!skin)inv[i]=c.inv[ids[i]];
  }
- if(!skinSweep(s,ids,split,bodyFirst,old,travel,normal,w,toi,warp))return 0;
+#ifdef ROOM_PORTABLE_SKIN_LOD
+ if(s.witnesses&&s.witnesses->initial){
+   normal=s.witnesses->normal;
+   for(U j=0;j<4;j++)w[j]=s.witnesses->weights[j];
+   if(s.counts)++s.counts->reused;
+ }else
+#endif
+ {
+   if(!skinSweep(s,ids,split,bodyFirst,old,travel,normal,w,toi,warp))return 0;
+#ifdef ROOM_PORTABLE_SKIN_LOD
+   if(s.witnesses&&toi==0){
+     s.witnesses->normal=normal;
+     for(U j=0;j<4;j++)s.witnesses->weights[j]=w[j];
+     s.witnesses->initial=true;
+     if(s.counts)++s.counts->initial;
+   }
+#endif
+ }
  if(toi<0)report.uncertain++;
  Vec d{},q{};double effective=0,target=s.cloth.radius;
  for(U i=0;i<4;i++){effective+=w[i]*w[i]*inv[i];d+=p[i]*w[i];q+=travel[i]*w[i];}
@@ -122,6 +155,9 @@ HD static void publishSkin(SkinContactScene s,const U* ids,U mask){
 HD static void crossSkinPair(SkinContactScene s,const U* ids,U split,bool bodyFirst,ContactStats& report){publishSkin(s,ids,skinProjection(s,ids,split,bodyFirst,report));}
 HD static void skinScan(SkinContactScene s,const ContactNode* nodes,const Bounds* bounds,U count,Bounds box,U a,U b,bool edge,bool bodyFirst,ContactStats& report){
  for(U i=0;i<count;){
+#ifdef ROOM_PORTABLE_SKIN_LOD
+   if(s.counts)++s.counts->visits;
+#endif
    ContactNode node=nodes[i];
    if(overlap(box,bounds[i])){
      if(!node.leaf){
@@ -134,6 +170,9 @@ HD static void skinScan(SkinContactScene s,const ContactNode* nodes,const Bounds
      }
      U ids[4];if(edge){ids[0]=a;ids[1]=b;ids[2]=node.ids[0];ids[3]=node.ids[1];}
      else{ids[0]=a;ids[1]=node.ids[0];ids[2]=node.ids[1];ids[3]=node.ids[2];}
+#ifdef ROOM_PORTABLE_SKIN_LOD
+     if(s.counts){++s.counts->pairs;s.counts->reverse+=bodyFirst;s.counts->edges+=edge;}
+#endif
      crossSkinPair(s,ids,edge?2:1,bodyFirst,report);
    }
    i=node.next;
@@ -144,6 +183,12 @@ HD static void orderedSkin(SkinContactScene s){
  for(U i=0;i<a.n;i++)skinScan(s,b.triTree,b.triangles,b.triNodes,a.points[i],i,0,false,false,report);
  for(U i=0;i<a.edges;i++){EdgeIds e=a.edge[i];skinScan(s,b.edgeTree,b.edgeBounds,b.edgeNodes,joinBounds(a.points[e.a],a.points[e.b]),e.a,e.b,true,false,report);}
  for(U i=0;i<b.n;i++)skinScan(s,a.triTree,a.triangles,a.triNodes,b.points[i],i,0,false,true,report);
+#ifdef ROOM_PORTABLE_SKIN_LOD
+ if(s.counts){
+   s.counts->queries+=size_t(a.n)+a.edges+b.n;
+   s.counts->contacts+=report.vertexFace+report.edgeEdge;
+ }
+#endif
  s.result->force+=report.normalImpulseNs/a.dt;s.result->work+=report.workBoundJ;s.result->signedWork+=report.signedWorkJ;
 }
 
@@ -151,6 +196,12 @@ HD static void orderedSkin(SkinContactScene s){
 // constraint depends on all potentially writable cloth nodes, even if
 // narrow phase later rejects. No contact ordering or constitutive change.
 struct SkinPair {U ids[4],split,bodyFirst,level,mask;};
+#ifdef ROOM_PORTABLE_SKIN_LOD
+static U portableSkinProjection(SkinContactScene s,const SkinPair& q,size_t,ContactStats& row){
+ if(s.witnesses)s.witnesses+=q.level;
+ return skinProjection(s,q.ids,q.split,bool(q.bodyFirst),row);
+}
+#endif
 struct SkinPlan {U count,levels,overflow,reserved;};
 struct SkinWorkspace {
  U queries,capacity;U* counts;U* offsets;SkinPair* pairs;ContactStats* rows;

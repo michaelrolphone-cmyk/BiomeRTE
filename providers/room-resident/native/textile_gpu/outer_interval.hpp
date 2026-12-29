@@ -34,17 +34,157 @@ struct NativeOuter {
  void save(U token){if(!saveAll(token))throw OuterMemory{};}
  void commit(){if(coupled)coupled->commit(true);else w.commit();}
  static Header embedded(){HostScope cost(HostPhase::Input,sizeof(Header));Header r{};require(fread(&r,sizeof(r),1,stdin)==1&&r.magic==MAGIC,"Missing native outer interval");return r;}
- Trial trial(double seconds,U passes,double start,double from,double to){
+ static bool switched(const char* name){const char* s=std::getenv(name);return s&&!std::strcmp(s,"1");}
+ // Opt-in replay diagnostics only. Never change the binary protocol and
+ // never download device geometry to inspect an in-flight trial.
+#if !defined(__CUDACC__) && !defined(BIOME_METAL)
+ bool traceEnergy=switched("TEXTILE_NATIVE_ENERGY_TRACE");
+ struct Peak {
+   double value=0;U index=UINT32_MAX;
+   void add(U i,double amount){if(amount>value){value=amount;index=i;}}
+ };
+ // Cumulative since the last host report, including open parent scopes.
+ // This lets a slow or ultimately rejected interval be costed in flight.
+ void traceHost(){
+   if(!hostProfile)return;
+   auto samples=hostSamples;
+   auto now=HostScope::Clock::now();double active=0;
+   for(auto p=HostScope::current;p;p=p->parent){
+     auto& row=samples[p->row-hostSamples.data()];
+     const double ms=std::chrono::duration<double,std::milli>(now-p->started).count();
+     row.inclusive+=ms;row.exclusive+=ms-p->children-active;active=ms;
+   }
+   constexpr const char* names[]{"Startup","Orchestration","Input","Setup","Prepare","Allocation","Upload",
+      "Download","Copy","Solve","Output","OuterInterval","Trial","BeginInterval","Descend","LineSearch",
+      "Attachments","RefitContact","SolveContact","CrossContact","External","SolveSkin","FinishInterval"};
+   static_assert(sizeof(names)/sizeof(*names)==U(HostPhase::Count));
+   std::fprintf(stderr,"{\"energy\":\"host\",\"trial\":%u,\"stages\":{",report.trials);
+   bool first=true;
+   for(U i=0;i<samples.size();++i)if(samples[i].calls){
+     auto r=samples[i];
+     std::fprintf(stderr,"%s\"%s\":[%llu,%.9g,%.9g]",first?"":",",names[i],
+       (unsigned long long)r.calls,r.inclusive,r.exclusive);first=false;
+   }
+   std::fputs("}",stderr);
+   auto number=[](const char* name,uint64_t x){
+     std::fprintf(stderr,",\"%s\":%llu",name,(unsigned long long)x);
+   };
+   number("allocatedBytes",allocatedBytes);number("allocations",allocationCount);
+   number("peakLiveBytes",peakLiveBytes);
+   #define LOG_SKIN_COUNTER(k) number(#k,skinCounters.k)
+   LOG_SKIN_COUNTER(queries);LOG_SKIN_COUNTER(hits);LOG_SKIN_COUNTER(visits);
+   LOG_SKIN_COUNTER(pairs);LOG_SKIN_COUNTER(reverse);LOG_SKIN_COUNTER(edges);
+   LOG_SKIN_COUNTER(contacts);LOG_SKIN_COUNTER(initial);LOG_SKIN_COUNTER(reused);
+   LOG_SKIN_COUNTER(windings);LOG_SKIN_COUNTER(iterations);LOG_SKIN_COUNTER(refitNs);
+   LOG_SKIN_COUNTER(searchNs);LOG_SKIN_COUNTER(projectNs);LOG_SKIN_COUNTER(fallbacks);
+   LOG_SKIN_COUNTER(rebuilds);
+   #undef LOG_SKIN_COUNTER
+   std::fputs("}\n",stderr);
+ }
+ void traceTrial(double from,double to,Header r,U prefix,double start,OuterTrialWork total){
+   if(!traceEnergy)return;
+   traceHost();
+   std::fprintf(stderr,"{\"energy\":\"trial\",\"trial\":%u,\"from\":%.17g,\"to\":%.17g,\"dt\":%.17g,\"passes\":%u,\"prefix\":%u,"
+       "\"startJ\":%.17g,\"endJ\":%.17g,\"workJ\":%.17g,\"gainJ\":%.17g,\"handleWorkJ\":%.17g,\"articles\":[",
+       report.trials,from,to,r.dt,r.passes,prefix,start,total.end,total.work,total.gain,total.handleWork);
+   for(U k=0;k<count();k++){
+     auto& a=item(k);double membrane=0,bend=0,kinetic=0,gravity=0;
+     Peak face,hinge,node,stress;
+     auto skin=a.skinProtocol?*a.skinStats.data:KinematicStats{};
+     auto cap=a.capsuleProtocol?*a.capsuleStats.data:KinematicStats{};
+     for(U i=0;i<a.init.f;i++){
+       auto& f=a.faces.data[i];auto& m=a.mat.data[f.mat];auto& row=a.fw.data[i];
+       double force[3],diag[3];
+       double delta=row.energy-f.area*response(m,row.start,a.acceptedQ.data+3*i,force,diag);
+       membrane+=delta;face.add(i,delta);
+       response(m,row.e,a.q.data+3*i,force,diag);
+       for(double value:force)stress.add(i,fabs(value));
+     }
+     for(U i=0;i<a.init.h;i++){
+       auto& h=a.hinges.data[i];auto& row=a.hw.data[i];
+       double x=wrap(row.start-h.rest),y=wrap(row.theta-h.rest),delta=.5*h.k*(y*y-x*x);
+       bend+=delta;hinge.add(i,delta);
+     }
+     double g=coupled?coupled->headers[k].gravity:r.gravity;
+     for(U i=0;i<a.init.n;i++)if(double inv=a.inv.data[i]){
+       Vec old=a.acceptedP.data[i],p=a.p.data[i];
+       double delta=.5*((p-a.prev.data[i]).sq()/(inv*r.dt*r.dt)-(old-a.acceptedPrev.data[i]).sq()/(inv*a.prior*a.prior));
+       kinetic+=delta;gravity+=g*(p.y-old.y)/inv;node.add(i,delta);
+     }
+     U touching=0;
+     if(face.index!=UINT32_MAX&&a.skinProtocol)
+       for(U i:a.faces.data[face.index].idx)touching+=a.skinRanks.data[i]!=UINT32_MAX;
+     auto& c=*a.ctl.data;
+     std::fprintf(stderr,"%s{\"faces\":%u,\"membraneDeltaJ\":%.17g,\"bendDeltaJ\":%.17g,\"kineticDeltaJ\":%.17g,\"gravityDeltaJ\":%.17g,"
+       "\"peakFaceJ\":[%u,%.17g],\"peakFaceSkinNodes\":%u,\"peakHingeJ\":[%u,%.17g],\"peakNodeJ\":[%u,%.17g],\"peakStressNPerM\":[%u,%.17g],"
+       "\"skinN\":%.17g,\"skinNodes\":%u,\"skinWorkJ\":%.17g,\"skinBoundJ\":%.17g,\"capsuleN\":%.17g,\"capsuleWorkJ\":%.17g,\"capsuleBoundJ\":%.17g,"
+       "\"acceptedLines\":%u,\"lineVisits\":%u}",k?",":"",a.init.f,membrane,bend,kinetic,gravity,
+       face.index,face.value,touching,hinge.index,hinge.value,node.index,node.value,stress.index,stress.value,
+       skin.force,skin.sequence,skin.signedWork,skin.work,cap.force,cap.signedWork,cap.work,c.accepted,c.tries);
+   }
+   auto& a=coupled?coupled->shared:w;
+   Scene before{},after{};std::vector<Vec> points;
+   if(coupled&&a.links.n){
+     points.resize(coupled->n);
+     for(U i=0;i<count();i++)std::copy_n(item(i).acceptedP.data,item(i).init.n,points.data()+coupled->offsets[i]);
+     before.p=points.data();after.p=coupled->joinedP.data;
+   }else{before.p=a.acceptedP.data;after.p=a.p.data;}
+   double seam=0,handle=total.handleWork;Peak peak,force;
+   for(U i=0;i<a.links.n;i++){
+     auto& link=a.links.data[i];
+     // Both samples use the new goal. Signed actuator work above adds
+     // the potential change at the fixed old material location.
+     double delta=attachmentPotential(after,link,a.sampleTable())-attachmentPotential(before,link,a.sampleTable());
+     if(link.second){seam+=delta;peak.add(i,delta);}else handle+=delta;
+     force.add(i,link.lambda/(r.dt*r.dt));
+   }
+   std::fprintf(stderr,"],\"seamDeltaJ\":%.17g,\"handleDeltaJ\":%.17g,\"peakSeamJ\":[%u,%.17g],\"peakLinkN\":[%u,%.17g]}\n",
+                seam,handle,peak.index,peak.value,force.index,force.value);
+ }
+#else
+ static constexpr bool traceEnergy=false;
+ void traceTrial(double,double,Header,U,double,OuterTrialWork){}
+#endif
+ bool blockRetry=switched("TEXTILE_NATIVE_BLOCK_RETRY"),directional=false;
+ bool replayPrefix=switched("TEXTILE_NATIVE_REPLAY_PREFIX");
+ bool reusablePrefix(){
+#ifdef BIOME_METAL
+   // The Metal gate owns its own completion state.
+   return false;
+#else
+   // Continuation is local to one call to interval(), with no intervening
+   // subdivision, commit or change of external geometry. Last-pass-only
+   // projections or a pass-count-dependent self schedule break the prefix.
+   if(replayPrefix||!pending())return false;
+   for(U i=0;i<count();i++){
+     auto& p=item(i);
+     if(!p.pending||p.deferredFlags||(p.skinProtocol&&!p.skinEvery)||
+        (!coupled&&p.contactReady&&!p.checkEvery&&!h.h))return false;
+   }
+   return true;
+#endif
+ }
+ Trial trial(double seconds,U passes,double start,double from,double to,U prefix=0){
+   CPU_PHASE(Trial);
    Header r=h;r.dt=seconds;r.passes=passes;
    r.f=(h.f&2)|((!r.h&&!w.links.n&&w.onContinuousFloor())?1:0);
-   for(U i=0;i<count();i++){auto& p=item(i);p.resetIntervalConstraints();p.fine.trialOuter();p.updateOuterCapsules(from,to);if(!p.updateOuterSkin(from,to))throw OuterSkinOrdering{};}
-   const DrivenWork* d=nullptr;
+   for(U i=0;i<count();i++){
+     auto& p=item(i);p.fine.trialOuter();
+     if(prefix)continue;
+     p.resetIntervalConstraints();p.updateOuterCapsules(from,to);
+     if(!p.updateOuterSkin(from,to))throw OuterSkinOrdering{};
+   }
+   auto& owner=coupled?coupled->shared:w;
+   const DrivenWork* d=owner.drivenInputs.n?owner.drivenResult.data:nullptr;
+   if(!prefix){
+     if(coupled){owner.links.copy(owner.initialLinks);coupled->gather(true);}
+     d=owner.queueDriven(from,to,coupled?coupled->joinedP.data:nullptr);
+   }
    std::vector<Reply> x;
-   if(coupled){
-     auto& shared=coupled->shared;shared.links.copy(shared.initialLinks);coupled->gather(true);d=shared.queueDriven(from,to,coupled->joinedP.data);
-     x=coupled->stepPrepared(r);
-   }else{d=w.queueDriven(from,to);x.push_back(w.stepPrepared(r));}
-   report.trials++;report.sweeps+=passes;report.kernelMs+=x.front().deviceMs;for(U i=0;i<count();i++){report.metalDescents+=x[i].reserved&0x7fffffffu;fullMetal=fullMetal&&bool(x[i].reserved&0x80000000u);item(i).keepOuterEnvelope();}
+   if(coupled)x=coupled->stepPrepared(r,prefix);
+   else x.push_back(w.stepPrepared(r,prefix));
+   report.trials++;report.sweeps+=passes-prefix;report.kernelMs+=x.front().deviceMs;
+   for(U i=0;i<count();i++){report.metalDescents+=x[i].reserved&0x7fffffffu;fullMetal=fullMetal&&bool(x[i].reserved&0x80000000u);item(i).keepOuterEnvelope();}
    if(std::any_of(x.begin(),x.end(),[](auto& row){return row.status!=0;})||!pending())return {x,INFINITY,INFINITY,passes};
    if(!trialWork.n)trialWork.allocate(1);
    auto& potentialOwner=coupled?coupled->shared:w;
@@ -81,6 +221,7 @@ struct NativeOuter {
 #endif
    trialWork.download(&total);
    if(!isFinite(total.end)||!isFinite(total.gain))return {x,INFINITY,INFINITY,passes};
+   traceTrial(from,to,r,prefix,start,total);
    return {x,total.gain,total.end,passes,total.work,total.capWork,total.handleWork};
  }
  OuterObservation contactsReference(U owner,double from,double to){
@@ -195,33 +336,66 @@ struct NativeOuter {
    fullMetal=false;return contactsReference(owner,from,to);
  }
  bool interval(double from,double to,U level){
+   CPU_PHASE(OuterInterval);
    double dt=(to-from)*fullDt,tolerance=1e-8*(to-from),start=energy;
    const size_t historyStart=observations.size();U token=level+1;save(token);
    auto rewind=[&](){restore(token);energy=start;observations.resize(historyStart);};
+   // Extending the current candidate never rewinds the accepted state.
+   // No other path may reuse a prefix, even at a coincident timestep.
+   auto extend=[&](U done,U target){
+     report.iterationRetries++;
+     if(!reusablePrefix()){rewind();return trial(dt,target,start,from,to);}
+     if(coupled)coupled->pending=false;
+     for(U i=0;i<count();i++)item(i).pending=false;
+     return trial(dt,target,start,from,to,done);
+   };
    Trial best=trial(dt,h.passes,start,from,to),extra;bool haveExtra=false;
-   if(prefer&&best.gain>tolerance&&level<maxDepth){
-     rewind();report.iterationRetries++;extra=trial(dt,2*h.passes,start,from,to);haveExtra=true;
+   // A projection's kinetic cost grows as 1/dt² for an already present
+   // thickness deficit. Close measured local work at this horizon before
+   // shortening it. A positive residual still appears in the receipt.
+   bool compared=false;
+   if(directional&&best.gain>0){
+     U done=h.passes;
+     for(U factor=2;factor<=4&&best.gain>0;factor*=2){
+       Trial candidate=extend(done,factor*h.passes);done=candidate.passes;
+       if(candidate.gain<best.gain)best=candidate;
+     }
+     compared=true;
+     if((best.gain<=tolerance||level==maxDepth)&&best.passes!=done&&isFinite(best.gain)){
+       rewind();best=trial(dt,best.passes,start,from,to);
+     }
+   }
+   if(!compared&&prefer&&best.gain>tolerance&&level<maxDepth){
+     extra=extend(h.passes,2*h.passes);haveExtra=true;
      if(extra.gain<=tolerance)best=extra;
    }
    // Temporal refinement is exhausted, not spatial convergence. Keep
    // the same physical horizon and measured work test; try the existing
    // spatial retry choices from the exact leaf checkpoint.
-   if(prefer&&level==maxDepth&&best.gain>tolerance){
+   if(!compared&&prefer&&level==maxDepth&&best.gain>tolerance){
      for(U factor=2;factor<=4;factor*=2){
-       rewind();report.iterationRetries++;Trial candidate=trial(dt,factor*h.passes,start,from,to);
+       Trial candidate=extend((factor/2)*h.passes,factor*h.passes);
        bool chosen=candidate.gain<best.gain;if(chosen)best=candidate;
        if(best.gain<=tolerance||factor==4){if(!chosen&&isFinite(best.gain)){rewind();best=trial(dt,best.passes,start,from,to);}break;}
      }
    }
    U substeps=report.substeps,maxSweeps=report.maxSweeps;double saved=unresolved,priorWork=report.workBound,priorCapsule=report.capsuleWork,priorHandle=report.handleWork;
-   if(best.gain>tolerance&&(level<maxDepth||best.gain>fabs(start)+best.work)){
+   // A deepest preferred leaf has already compared all three
+   // candidates. Repeating the exact same attempts cannot improve it.
+   if(best.gain>tolerance&&(level<maxDepth||(!prefer&&best.gain>fabs(start)+best.work))){
      rewind();double middle=(from+to)/2;
      if(level<maxDepth)report.retries++;
      if(level<maxDepth&&interval(from,middle,level+1)&&unresolved-saved<=best.gain&&
        interval(middle,to,level+1)&&unresolved-saved<=best.gain)return true;
      if(haveExtra&&extra.gain<best.gain)best=extra;
-     for(U factor=haveExtra?4:2;factor<=4;factor*=2){
-       rewind();report.iterationRetries++;Trial candidate=trial(dt,factor*h.passes,start,from,to);
+     if(compared){
+       if(!isFinite(best.gain)){rewind();return false;}
+       rewind();best=trial(dt,best.passes,start,from,to);
+     }
+     else for(U factor=haveExtra?4:2;factor<=4;factor*=2){
+       Trial candidate;
+       if(factor==4&&!haveExtra)candidate=extend(2*h.passes,4*h.passes);
+       else{rewind();report.iterationRetries++;candidate=trial(dt,factor*h.passes,start,from,to);}
        bool chosen=candidate.gain<best.gain;if(chosen)best=candidate;
        if(best.gain<=tolerance||factor==4){
          // The current candidate must be the exact selected trial, not a
@@ -232,6 +406,8 @@ struct NativeOuter {
      }
    }
    if(!isFinite(best.gain)||!pending()){rewind();return false;}
+   if(traceEnergy)std::fprintf(stderr,"{\"energy\":\"select\",\"trial\":%u,\"level\":%u,\"from\":%.17g,\"to\":%.17g,\"slot\":%u,\"gainJ\":%.17g}\n",
+                               report.trials,level,from,to,substeps,best.gain);
    report.workBound=priorWork+best.work;report.capsuleWork=priorCapsule+best.capsuleWork;report.handleWork=priorHandle+best.handleWork;
    unresolved=saved+maxd(0,best.gain);report.substeps=substeps+1;
    report.maxSweeps=std::max(maxSweeps,best.passes);
@@ -254,6 +430,9 @@ struct NativeOuter {
        p.sharedAdmissionLinks=coupled->shared.links.data;
      }
      p.beginOuterSkin(moving);p.beginOuterEnvelope();p.outerAdmission=true;
+#ifdef ROOM_PORTABLE_SKIN_LOD
+     if(blockRetry&&cmd.h&&p.skinProtocol&&p.skinEvery&&!p.legacy){p.directionalAfter=h.passes;directional=true;}
+#endif
    }
    fullDt=h.dt;initial=energy=cmd.previousDt;maxDepth=cmd.f;prefer=cmd.h!=0;
    bool fineReady=true;for(U i=0;i<count();i++)fineReady=item(i).fine.beginOuter()&&fineReady;
@@ -270,6 +449,8 @@ struct NativeOuter {
    // Caller-specific exhausted-resolution/clearance checks remain there.
    valid=valid&&isFinite(unresolved)&&unresolved>=0&&isFinite(energy)&&report.netResidual<=report.tolerance&&
      observations.size()==size_t(report.substeps)*count()&&!observations.empty();
+   if(traceEnergy)std::fprintf(stderr,"{\"energy\":\"outer\",\"valid\":%u,\"substeps\":%u,\"trials\":%u,\"sweeps\":%u,\"netJ\":%.17g,\"unresolvedJ\":%.17g}\n",
+                               U(valid),report.substeps,report.trials,report.sweeps,report.netResidual,report.unresolved);
    if(valid){
      double finalDt=w.prior;
      for(U i=0;i<count();i++){auto& p=item(i);p.exchangeState();p.fine.candidateOuter();p.publishOuterEnvelope();}
@@ -287,6 +468,6 @@ struct NativeOuter {
      if(saved)restore(original);
      report.accepted=memory?2:ordering?3:fineFailure?4:0;emit(&report,1);
    }
-   for(U i=0;i<count();i++){auto& p=item(i);p.outerAdmission=false;p.outerSkinActive=false;p.sharedAdmissionLinks=nullptr;p.fine.finishOuter(valid);}flushOutput();
+   for(U i=0;i<count();i++){auto& p=item(i);p.directionalAfter=UINT32_MAX;p.outerAdmission=false;p.outerSkinActive=false;p.sharedAdmissionLinks=nullptr;p.fine.finishOuter(valid);}flushOutput();
  }
 };

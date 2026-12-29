@@ -285,3 +285,201 @@ static void runSkinParallel(SkinContactScene s,SkinWorkspace w,int blocks){
  }
 }
 #endif
+
+#ifdef ROOM_PORTABLE_SKIN_LOD
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+// Host command submission is serial. Only the narrow phase enters this
+// pool, after all demand BVH mutations and candidate emission have ended.
+// Keep workers asleep between commands; the invoking thread is lane zero.
+static U skinThreadCount(){
+ static const U count=[](){
+   const U available=std::max(1u,std::thread::hardware_concurrency());
+   if(const char* raw=std::getenv("ROOM_SKIN_THREADS")){
+     char* end=nullptr;
+     auto value=std::strtoul(raw,&end,10);
+     if(*raw>='1'&&*raw<='9'&&!*end&&value<=available)return U(value);
+   }
+   // Cohesive patches can spend more time scheduling than projecting.
+   // Opt in on hosts where matched workload timings justify it.
+   return 1u;
+ }();
+ return count;
+}
+struct SkinIslandPool {
+ std::mutex mutex;
+ std::condition_variable start,done;
+ std::vector<std::thread> workers;
+ size_t epoch=0;
+ U pending=0;
+ bool stop=false;
+ void* job=nullptr;
+ void (*step)(void*,U)=nullptr;
+ void worker(U lane){
+   size_t seen=0;
+   std::unique_lock<std::mutex> lock(mutex);
+   for(;;){
+     start.wait(lock,[&]{return stop||epoch!=seen;});
+     if(stop)return;
+     seen=epoch;
+     lock.unlock();
+     step(job,lane);
+     lock.lock();
+     if(!--pending)done.notify_one();
+   }
+ }
+ explicit SkinIslandPool(U count){
+   workers.reserve(count-1);
+   try{
+     for(U i=1;i<count;i++)workers.emplace_back(&SkinIslandPool::worker,this,i);
+   }catch(const std::exception&){
+     // Resource pressure can reduce worker count; no candidate has run.
+   }
+ }
+ ~SkinIslandPool(){
+   {std::lock_guard<std::mutex> lock(mutex);stop=true;}
+   start.notify_all();
+   for(auto& w:workers)w.join();
+ }
+ template<class F> void run(F& fn){
+   {
+     std::lock_guard<std::mutex> lock(mutex);
+     job=&fn;step=[](void* arg,U i){(*static_cast<F*>(arg))(i);};
+     pending=U(workers.size());epoch++;
+   }
+   start.notify_all();
+   fn(0);
+   std::unique_lock<std::mutex> lock(mutex);
+   done.wait(lock,[&]{return !pending;});
+ }
+};
+
+// Each run has the same mutable cloth addresses (never skin). Connect
+// every possible read/write to the preceding run at each address, even
+// when narrow phase may later reject it. All arcs point forward. As in
+// the CUDA projection graph each worker can continue directly into a
+// successor once its last incoming dependency completes.
+struct SkinIslands {
+ static constexpr U capacity=16384,slots=2*capacity;
+ struct Run {
+   U end,degree,successor[3],next,path;
+   std::atomic<U> pending;
+ };
+ Run runs[capacity];
+ U last[slots],roots[capacity],ready;
+ ContactStats rows[capacity];
+ SkinIslandPool pool;
+ std::vector<SkinCounters> counts;
+ explicit SkinIslands(U lanes):pool(lanes),counts(pool.workers.size()+1){}
+ bool schedule(SkinContactScene s,const SkinPair* pairs,U count){
+   std::fill_n(last,std::min(s.cloth.n,slots),UINT32_MAX);
+   ready=0;U longest=0;
+   for(U i=0;i<count;){
+     auto& run=runs[i];const auto& pair=pairs[i];
+     U end=i+1;
+     // Contiguous point and edge queries address identical cloth nodes.
+     if(!pair.bodyFirst)while(end<count&&!pairs[end].bodyFirst&&
+        pairs[end].split==pair.split&&pairs[end].ids[0]==pair.ids[0]&&
+        (pair.split==1||pairs[end].ids[1]==pair.ids[1]))end++;
+     U ids[3],n=skinMutableNodes(s,pair,ids),degree=0;
+     run.end=end;run.degree=0;run.path=0;
+     for(U j=0;j<n;j++){
+       // Upper addresses may alias a slot. This can serialize additional
+       // rows, but never drops a dependency or splits a shared address.
+       U& prev=last[ids[j]%slots];
+       if(prev==i)continue;
+       if(prev!=UINT32_MAX){
+         auto& parent=runs[prev];
+         parent.successor[parent.degree++]=i;
+         run.path=std::max(run.path,parent.path);
+         degree++;
+       }
+       prev=i;
+     }
+     run.path+=end-i;longest=std::max(longest,run.path);
+     run.pending.store(degree,std::memory_order_relaxed);
+     if(!degree)roots[ready++]=i;
+     i=end;
+   }
+   // A long critical path leaves too little independent work to pay
+   // for worker wake-up, synchronization and the serial receipt pass.
+   return ready>1&&longest<=count/2;
+ }
+ void execute(SkinContactScene s,SkinPair* pairs,size_t base,U lane,U lanes){
+   SkinCounters counters{};
+   if(s.counts)s.counts=&counters;
+   U begin=U(size_t(ready)*lane/lanes),end=U(size_t(ready)*(lane+1)/lanes);
+   for(U j=begin;j<end;j++){
+     U head=roots[j];runs[head].next=UINT32_MAX;
+     while(head!=UINT32_MAX){
+       auto& run=runs[head];
+       for(U i=head;i<run.end;i++){
+         auto& q=pairs[base+i];auto& row=rows[i];row={};
+         q.mask=portableSkinProjection(s,q,base+i,row);
+       }
+       head=run.next;
+       // The last decrement acquires all predecessors' writes. It alone
+       // owns the now-ready successor and its local stack link.
+       for(U k=0;k<run.degree;k++){
+         U next=run.successor[k];auto& successor=runs[next];
+         if(successor.pending.fetch_sub(1,std::memory_order_acq_rel)==1){
+           successor.next=head;head=next;
+         }
+       }
+     }
+   }
+   counts[lane]=counters;
+ }
+};
+static void runSkinParallel(SkinContactScene s,SkinPair* pairs,size_t count,ContactStats& report){
+ auto serial=[&](size_t begin,size_t end){
+   for(size_t i=begin;i<end;i++){
+     auto& q=pairs[i];
+     q.mask=portableSkinProjection(s,q,i,report);
+     publishSkin(s,q.ids,q.mask);
+   }
+ };
+ // Small batches avoid the cost of launching a parallel region. This is
+ // a scheduling choice only; the same projection runs on every pair.
+ constexpr U minBatch=1024;
+ if(count<minBatch||skinThreadCount()==1){serial(0,count);return;}
+ // Reserve bounded host scratch once. The optional resource fallback is
+ // before the first projection, never a replay over already-mutated nodes.
+ static thread_local std::unique_ptr<SkinIslands> scratch;
+ if(!scratch){
+   try{scratch=std::make_unique<SkinIslands>(skinThreadCount());}
+   catch(const std::bad_alloc&){serial(0,count);return;}
+ }
+ auto& work=*scratch;
+ const U lanes=U(work.counts.size());
+ if(lanes==1){serial(0,count);return;}
+ for(size_t base=0;base<count;){
+   U n=U(std::min<size_t>(count-base,SkinIslands::capacity));
+   if(n<minBatch||!work.schedule(s,pairs+base,n))serial(base,base+n);
+   else{
+     auto project=[&](U lane){work.execute(s,pairs,base,lane,lanes);};
+     work.pool.run(project);
+     if(s.counts)for(const auto& c:work.counts){
+       s.counts->initial+=c.initial;s.counts->reused+=c.reused;
+       s.counts->windings+=c.windings;s.counts->iterations+=c.iterations;
+     }
+     // Preserve first-touch rank and the original binary64 left folds
+     // across every candidate and window. Do not sum lane subtotals.
+     for(U i=0;i<n;i++){
+       auto& q=pairs[base+i];const auto& row=work.rows[i];
+       publishSkin(s,q.ids,q.mask);
+       report.vertexFace+=row.vertexFace;report.edgeEdge+=row.edgeEdge;
+       report.uncertain+=row.uncertain;
+       report.maxCorrectionM=maxd(report.maxCorrectionM,row.maxCorrectionM);
+       report.normalImpulseNs+=row.normalImpulseNs;
+       report.workBoundJ+=row.workBoundJ;
+       report.signedWorkJ+=row.signedWorkJ;
+     }
+   }
+   base+=n;
+ }
+}
+#endif
