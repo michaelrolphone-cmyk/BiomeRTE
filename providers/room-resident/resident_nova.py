@@ -187,6 +187,123 @@ def _defer_field_direction(world, goal, update, observed, ticket, now, dependenc
     return FIELD_DIRECTION_DEFERRED
 
 
+STRATEGY_DIRECTION_DEFERRED = "Physical strategy deferred until its current native operation has a receipt."
+
+
+def strategic_direction_current(world, observation, update):
+    """A prospective outcome may change amid routine observed receipts."""
+    import resident_reconcile
+    g = _goal(world)
+    before = observation.get("novaGoal") or {}
+    if (not isinstance(update,dict) or not g.get("id") or g.get("state")!="active"
+            or before.get("state")!="active"
+            or resident_reconcile.goal_identity(before)!=resident_reconcile.goal_identity(g)
+            or update.get("state","active")!="active" or update.get("change")=="replace"
+            or (update.get("goalId") and update["goalId"]!=g["id"])):
+        return False
+    # These typed fields describe an outcome, milestone or destination, not
+    # the input coordinates or a claim about the current screen.
+    if not any(isinstance(update.get(k),str) and update[k].strip()!=(g.get(k) or "")
+               for k in ("goal","objective","targetPackage","milestoneId")):
+        return False
+    turns=observation.get("roomTurns")
+    if not isinstance(turns,dict):
+        return False
+    for sender,key in (("owner","latestOwnerMessageId"),("coach","latestCoachMessageId")):
+        if key not in turns or world.db.execute(
+                "SELECT max(id) FROM messages WHERE sender=?",(sender,)).fetchone()[0]!=turns[key]:
+            return False
+    return True
+
+
+def _strategy_dependencies(goal):
+    # Already admitted operations, not a generic busy flag or screen age.
+    return [r["operation"] for r in _pending(goal) if r.get("operation")
+            and r.get("goalId")==goal.get("id") and r.get("goalRevision")==goal.get("revision")]
+
+
+def _strategy_receipt_dependency(world,goal):
+    # The native receipt may terminate before its matching paired observation.
+    # Only the exact current delegated accepted operation can own this wait.
+    evidence=getattr(getattr(world,"device",None),"action_evidence",None)
+    receipt=(getattr(evidence,"current",None) or {})
+    op=receipt.get("operation")
+    if not op or receipt.get("status")!="input accepted; effect pending":
+        return None
+    if any(r.get("operation")==op and r.get("goalId")==goal.get("id")
+           and r.get("goalRevision")==goal.get("revision")
+           and r.get("editVersion")==goal.get("editVersion",0)
+           and r.get("action")=="phone" and r.get("executed") is True
+           and r.get("status")=="input-accepted" for r in goal.get("recent",())):
+        return op
+    return None
+
+
+def _strategy_snapshot(observation, intention):
+    # Store only original authority/version/citation information required to
+    # reapply the selected typed direction. No old image or current-state claim.
+    import resident_working_memory
+    g=observation["novaGoal"]
+    keys=("id","revision","editVersion","state","outcomes","inFlight","concurrentOperations",
+          "evidenceVersion","intentionId")
+    noted=(observation.get("residentMind") or {}).get("workingMemory",{}).get("intentions",{})
+    ids={intention,g.get("intentionId")}
+    versions={i:{"plan":{"version":(noted[i].get("plan") or {}).get("version")}}
+              for i in ids if i and i in noted}
+    return dict(novaGoal={k:deepcopy(g[k]) for k in keys if k in g},
+                roomTurns={k:observation["roomTurns"][k] for k in ("latestOwnerMessageId","latestCoachMessageId")},
+                inputEvents=list(resident_working_memory.source_events(observation).values()),
+                residentMind={"workingMemory":{"intentions":versions}},transportNovaReview=None)
+
+
+def public_strategy_direction(record):
+    return {k:deepcopy(record[k]) for k in ("thoughtId","at","currentGoal","observedGoal",
+            "dependencyOperations","status","proposal","executed","meaning") if k in record}
+
+
+def _defer_strategy_direction(world, goal, update, observation, ticket, now, intention, intent):
+    import resident_reconcile
+    pending=_strategy_dependencies(goal)
+    linked=_strategy_receipt_dependency(world,goal)
+    if linked and linked not in pending:pending.append(linked)
+    record=dict(thoughtId=ticket,at=now,currentGoal=resident_reconcile.goal_identity(goal),
+        observedGoal=resident_reconcile.goal_identity(observation.get("novaGoal")),
+        dependencyOperations=pending,status="pending native receipt",
+        proposal=resident_reconcile.proposal_view(update),executed=False,
+        meaning="Model-selected prospective direction. Current admitted native operations continue unchanged. Apply the direction only after their receipts, if the same goal, owner input and plan still govern.",
+        edit=deepcopy(update),snapshot=_strategy_snapshot(observation,intention),intention=intention,intent=intent)
+    goal["deferredStrategyDirection"]=record
+    history.put(world.db,dict(kind="physical strategy proposal deferred",eventId=ticket+":strategy-deferred",
+                goalId=goal["id"],goalRevision=goal["revision"],**public_strategy_direction(record)))
+    return STRATEGY_DIRECTION_DEFERRED
+
+
+def _settle_strategy_direction(world, now):
+    # Existing correlated observation boundary, before another motor choice.
+    # Apply a previously model-selected goal edit, never a native input.
+    g=_goal(world)
+    record=g.get("deferredStrategyDirection")
+    if not record:
+        return None
+    if _strategy_dependencies(g):
+        return "awaiting current native strategy dependency"
+    g.pop("deferredStrategyDirection",None)
+    old_id,old_revision=g["id"],g["revision"]
+    observation=record["snapshot"]
+    update=record["edit"]
+    if strategic_direction_current(world,observation,update):
+        result=apply(world,update,observation,record["thoughtId"],now,
+                     record.get("intention"),record.get("intent"),strategy_receipt_ready=True)
+    else:
+        result="Strategy authority changed since proposal; not applied."
+    history.put(world.db,dict(kind="physical strategy proposal settled",
+                at=now,goalId=old_id,goalRevision=old_revision,thoughtId=record["thoughtId"],
+                dependencyOperations=record["dependencyOperations"],status=result,
+                executed=False,meaning="Goal-edit receipt only, not a native action or outcome."))
+    world.persist()
+    return "strategy handoff settled"
+
+
 def _scroll_feedback(mapping):
     # Native measured scroll identities survive in the action journal. Do not
     # infer a region from coincident endpoints or the current screen.
@@ -282,7 +399,7 @@ def _prior_result(row):
     result = {k:deepcopy(row[k]) for k in
               ("operation", "goalId", "goalRevision", "action", "target", "at", "status", "effect",
                "confidence", "executed", "goalOutcome", "observationSource", "deviceEvidence",
-               "intentionId", "milestoneId", "planVersion", "objective")
+               "intentionId", "milestoneId", "planVersion", "objective", "scrollRegion")
               if k in row}
     # Keep the original assertion in the journal, not as a fresh observation.
     if "observation" in row and row.get("observationSource") != "model selection report":
@@ -344,10 +461,12 @@ def view(mind, now, availability=None, device=None):
     for k in ("id", "goal", "state", "expectedEffect", "reviewEvery", "reviewSeconds", "outcomes", "measurements",
               "updated", "intentionId", "inFlight", "pendingOperation", "concurrentOperations", "attentionEventId", "mapStatus",
               "originalIntent", "intentSource", "sourceMessageIds", "priorWork", "statusCounts", "fieldPurpose", "audience",
-              "guidance", "reason", "editVersion", "evidenceVersion", "deferredFieldDirection", *delegation.VIEW_FIELDS):
+              "guidance", "reason", "editVersion", "evidenceVersion", "deferredFieldDirection", "strategyHandoff", *delegation.VIEW_FIELDS):
         if k in g:
             result[k] = deepcopy(g[k])
     deferred=result.get("deferredFieldDirection") or {}
+    if g.get("deferredStrategyDirection"):
+        result["deferredStrategyDirection"]=public_strategy_direction(g["deferredStrategyDirection"])
     if deferred.get("status")=="pending field outcome":
         pending_row=next((p for p in _pending(g) if p.get("operation")==deferred.get("dependencyOperation")),None)
         if pending_row and pending_row.get("status")=="awaiting field readback":
@@ -418,7 +537,7 @@ def view(mind, now, availability=None, device=None):
     return result
 
 
-def apply(world, update, observation, ticket, now, intention=None, intent=None):
+def apply(world, update, observation, ticket, now, intention=None, intent=None, *, strategy_receipt_ready=False):
     """Observe review delivery once. Only explicit resident edits change a goal."""
     g = _goal(world)
     observed = observation.get("novaGoal") or {}
@@ -487,20 +606,32 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     switching = bool(intention and g.get("intentionId") and intention!=g["intentionId"]
                      and (requested or "goal" in update))
     replacing = not g or update.get("change") == "replace" or switching or (changed and not continuing)
+    strategy_handoff=None
     if g and update.get("state") not in ("paused", "ended"):
         if observed.get("editVersion", 0) != g.get("editVersion", 0):
             return "Newer guidance is in effect. This proposal was superseded."
         dependency=field_direction_dependency(world,update,intention)
         if dependency:
             return _defer_field_direction(world,g,update,observed,ticket,now,dependency)
-        # A slow lane reasoning from an obsolete outcome cannot silently
-        # redirect work. Explicit switches of undertaking remain possible.
-        if (changed or any(k in update for k in ("guidance","fieldPurpose","audience","sourceMessageIds",*delegation.FIELDS)) or update.get("state") == "active") and (
-                observed.get("outcomes", 0) != g["outcomes"] or observed.get("inFlight") != g.get("inFlight")
+        # Prospective direction is not a stale input. Route the next real
+        # choice through fresh observation and actual intervening receipts.
+        strategic=not switching and strategic_direction_current(world,observation,update)
+        if strategic and (_strategy_dependencies(g) or
+                (not strategy_receipt_ready and _strategy_receipt_dependency(world,g))):
+            return _defer_strategy_direction(world,g,update,observation,ticket,now,intention,intent)
+        advanced=(observed.get("outcomes", 0) != g["outcomes"] or observed.get("inFlight") != g.get("inFlight")
                 or observed.get("concurrentOperations") != g.get("concurrentOperations")
-                or observed.get("evidenceVersion", 0) != g.get("evidenceVersion", 0)
-                ) and update.get("change") != "replace":
-            return "Physical progress changed since observation. Reconsider with current evidence."
+                or observed.get("evidenceVersion", 0) != g.get("evidenceVersion", 0))
+        if (changed or any(k in update for k in ("guidance","fieldPurpose","audience","sourceMessageIds",*delegation.FIELDS)) or update.get("state") == "active") and (advanced or strategy_receipt_ready) and update.get("change") != "replace":
+            if not strategic:
+                return "Physical progress changed since observation. Reconsider with current evidence."
+            # This authority is the current undertaking, not an implicit
+            # replacement based on rewording. Explicit replacement or a
+            # different intention still follows the existing identity rules.
+            replacing=False
+            strategy_handoff=dict(observedThrough=observed.get("outcomes",0),admittedThrough=g["outcomes"],
+                 observedEvidenceVersion=observed.get("evidenceVersion",0),admittedEvidenceVersion=g.get("evidenceVersion",0),
+                 meaning="Quinn chose this future direction before all of these later receipts. Use current observations and linked actual outcomes for the next choice; the strategy's premises are not verified facts.")
 
     state = update.get("state", "active" if replacing else g["state"])
     if state not in ("active", "paused", "ended", "yielded"):
@@ -613,6 +744,10 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     # A subsequent accepted direction is authoritative; the previous unapplied
     # alternative and exact field outcome remain in the experience journal.
     new.pop("deferredFieldDirection",None)
+    new.pop("deferredStrategyDirection",None)
+    new.pop("strategyHandoff",None)
+    if strategy_handoff:
+        new["strategyHandoff"]=strategy_handoff
     if isinstance(update.get("reason"), str) and update["reason"].strip():
         new["reason"] = update["reason"].strip()
     else:
@@ -634,6 +769,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
                 intentionId=new.get("intentionId"), expectedEffect=new.get("expectedEffect"), sourceMessageIds=new.get("sourceMessageIds"),
                 previousGoalId=g.get("id"), outcome=state, guidance=new.get("guidance"),
                 reason=new.get("reason"), editVersion=new["editVersion"], redirect=redirects,
+                 **({"strategyHandoff":strategy_handoff} if strategy_handoff else {}),
                 **{k:new[k] for k in delegation.VIEW_FIELDS if k in new}))
     return "Physical goal " + state
 
@@ -920,6 +1056,8 @@ def _episode(goal, results, evidence):
                                "Measure progress from actual effects. Missing confirmation alone is no reason to repeat input.")
     episode = dict(goal=goal["goal"], revision=goal["revision"], steps=_feedback(results), summary=summary)
     episode.update(delegation.remote(goal))
+    if goal.get("strategyHandoff"):
+        episode["strategyHandoff"]=deepcopy(goal["strategyHandoff"])
     if goal.get("guidance"):
         episode["guidance"] = goal["guidance"]
     last = next((r for r in reversed(results) if r.get("operation")), None)
@@ -1035,6 +1173,19 @@ def step(service, provider=None):
             return "asleep"
         if g.get("state") != "active" or service.stop.is_set() or w.s["paused"]:
             return "idle"
+        if g.get("deferredStrategyDirection"):
+            if _strategy_dependencies(g):
+                return "awaiting current native strategy dependency"
+            # Same post-receipt observation dependency as the ordinary worker.
+            # Applying a model-selected direction does not itself need provider
+            # compute or an unrelated physical solver to finish.
+            now=time.time()
+            current=_current_android_snapshot(service,now,hybrid)
+            current_device=w.device.action_evidence.context(w.s.get("residentPendingAndroid") or w.s.get("activity"))
+            current_results=_results(w.s["residentMind"],current_device)
+            if _owned_post_input_wait(g,current,current_results):
+                return "awaiting current Android observation"
+            return _settle_strategy_direction(w,now)
         occupied = _occupied(w)
         if occupied:
             if not _independent_android(w) or not hybrid.readiness(service)["matched"]:

@@ -342,8 +342,13 @@ class Reconsideration(unittest.TestCase):
         self.assertIsNone(resident_reconcile.changed(old,proposed(state='paused'),f.w))
         self.assertIsNone(resident_reconcile.changed(old,proposed(state='ended'),f.w))
         self.assertIsNone(resident_reconcile.changed(old,proposed(goal='Another reference',change='replace'),f.w))
+        # A same-authority prospective strategy can survive routine progress.
+        self.assertIsNone(resident_reconcile.changed(old,proposed(goal='A different approach'),f.w))
+        self.assertIsNone(resident_reconcile.changed(old,dict(action='delegate',novaGoal={'goal':'Another approach'}),f.w))
+        no_cursor=deepcopy(old);no_cursor.pop("roomTurns")
+        self.assertEqual(resident_reconcile.changed(no_cursor,proposed(goal='A different approach'),f.w)['conflict'],'progress changed')
+        f.w.inbox("New owner input", "newer-source-cursor", time.time())
         self.assertEqual(resident_reconcile.changed(old,proposed(goal='A different approach'),f.w)['conflict'],'progress changed')
-        self.assertEqual(resident_reconcile.changed(old,dict(action='delegate',novaGoal={'goal':'Another approach'}),f.w)['conflict'],'progress changed')
         self.assertIsNone(resident_reconcile.changed(old,dict(operation=dict(action='delegate',delegation={'goal':'A'}),novaGoal={'goal':'B'}),f.w))
 
         f.edit(goal='A genuinely different undertaking',change='replace')

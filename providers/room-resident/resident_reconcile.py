@@ -90,6 +90,10 @@ def unapplied(edit, observation, live, reason, ticket):
     if (deferred.get("thoughtId")==ticket and deferred.get("executed") is False
             and deferred.get("dependencyOperation")):
         return dict(deferred,conflict="field operation unresolved",receipt=reason)
+    strategy=live.get("deferredStrategyDirection") or {}
+    if strategy.get("thoughtId")==ticket and strategy.get("executed") is False:
+        import resident_nova
+        return dict(resident_nova.public_strategy_direction(strategy),conflict="native operation unresolved",receipt=reason)
     if not change or not proposal:
         return None
     return dict(thoughtId=ticket,observedGoal=goal_identity(observation.get('novaGoal')),
@@ -145,6 +149,12 @@ def _relation(observation, proposal):
     return None
 
 
+def _same_intention(proposal,live):
+    value=proposal.get("intention")
+    return (not isinstance(value,dict) or
+            (not value.get("new") and value.get("id") in (None,live.get("intentionId"))))
+
+
 def changed(observation, proposal, world):
     """Compare the admitted snapshot with just the live receipt counters."""
     before = observation.get("novaGoal") or {}
@@ -170,6 +180,9 @@ def changed(observation, proposal, world):
             # A first-class delegate uses the same optional, single fresh
             # reconsideration path even across goal IDs. The old proposal is
             # never applied and the current goal remains authoritative.
+            if _same_intention(proposal,live) and resident_nova.strategic_direction_current(world,observation,explicit):
+                # Another long inference would chase routine progress.
+                return None
             why=delegation_conflict(observation,live,explicit)
             if not why:
                 return None
@@ -179,6 +192,9 @@ def changed(observation, proposal, world):
                         previousOutcomes=before.get('outcomes',0),
                         previousEvidenceVersion=before.get('evidenceVersion',0))
         if goal_identity(before)!=goal_identity(live):
+            return None
+        import resident_nova
+        if _same_intention(proposal,live) and resident_nova.strategic_direction_current(world,observation,proposal.get("novaGoal")):
             return None
         # Worker activity, in-flight dispatch, review timers and unrelated
         # scene updates cannot trigger reconsideration. evidenceVersion
