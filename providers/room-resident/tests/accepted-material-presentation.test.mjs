@@ -33,14 +33,23 @@ test('actual room accepts intermediate material presentation without changing fi
    if(c?.acceptedBoundary){
      receipts.push(structuredClone(c.quilt));
      assert.deepEqual(c.quilt.positions,quant(a.quiltPhysics.sheet.p));
-     assert.equal(c.quilt.seq,22);
+     // Each accepted intermediate snapshot is also a durable checkpoint.
+     assert.equal(c.quilt.seq,22+receipts.length);
+     assert.equal(c.checkpoint.quilt.seq,c.quilt.seq);
+     assert.equal(c.checkpoint.quilt.mechanics.accepted,true);
+     assert.deepEqual(c.checkpoint.quilt.positions,c.quilt.positions);
    }
  });
  b.update(s,{wall:3.1*H},()=>({}),true);
- assert.ok(receipts.length>=1,JSON.stringify(a.quiltPhysics.materialClock));
+ assert.equal(receipts.length,2,JSON.stringify(a.quiltPhysics.materialClock));
  assert.deepEqual(receipts.map(x=>x.materialClock.acceptedSteps),receipts.map((_,i)=>i+1));
  const fa=a.quiltPhysics.pending(),fb=b.quiltPhysics.pending();
- assert.equal(fa.seq,fb.seq);assert.equal(fa.materialClock.acceptedSteps,fb.materialClock.acceptedSteps);
+ assert.equal(fb.seq,23);assert.equal(fa.seq,fb.seq+receipts.length);
+ for(const f of [fa,fb]){
+   assert.equal(f.mechanics.accepted,true);
+   assert.equal(f.materialClock.acceptedSteps,3);
+   assert.equal(f.materialClock.attemptedSteps,3);
+ }
  assert.deepEqual(fa.positions,fb.positions);assert.deepEqual(fa.previous,fb.previous);
  assert.deepEqual(fa.dynamics,fb.dynamics);
 });
@@ -58,7 +67,18 @@ test('durable non-authoritative first view does not consume or accrue room physi
  assert.equal(a.quiltPhysics.pending(),null);
  assert.deepEqual(a.textileSensors.readings(),[]);
  assert.equal(a.textiles.shop.seq,2);
- for(const room of [a,b])await room.updateAsync(s,{wall:10},()=>({}),true,()=>{});
- assert.deepEqual(a.quiltPhysics.pending(),b.quiltPhysics.pending());
+ const packets=[];
+ for(const room of [a,b]){
+   const begin=Date.now()/1000;
+   await room.updateAsync(s,{wall:10},()=>({}),true,()=>{});
+   const packet=structuredClone(room.quiltPhysics.pending());
+   assert.equal(packet.mechanics.accepted,true);
+   const clock=packet.materialClock;
+   assert.ok(clock.acceptedAt>=begin&&clock.acceptedAt<=Date.now()/1000);
+   // Independent simulations complete at different wall times.
+   delete clock.acceptedAt;
+   packets.push(packet);
+ }
+ assert.deepEqual(packets[0],packets[1]);
  assert.deepEqual(a.textiles.shop.snapshot(),b.textiles.shop.snapshot());
 });

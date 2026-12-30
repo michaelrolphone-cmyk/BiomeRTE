@@ -977,6 +977,13 @@ export function quiltController(pivot,catalog,items,sleepConfig={}){
    const saved=state.quiltSurface,held=state.fabricHold;
    materialClock={...emptyClock(),...saved?.materialClock};
    if(saved){cloth=new Sheet(vectors(saved.positions),vectors(saved.previous),PRESETS.quilt,null,saved.dynamics);seq=saved.seq||0;
+     // A pristine authored sheet can be serialized before its first
+     // static placement. Do not turn its initial bed overlap into an
+     // impulse or reposition a previously accepted or moving sheet.
+     if(saved.dynamics&&!saved.mechanics?.accepted&&materialClock.acceptedSteps===0&&!saved.grip&&!held&&
+         !cloth.mesh.relaxedStrain?.some(x=>x!==0)&&
+         cloth.mesh.referenceP.every((p,i)=>p.equals(cloth.p[i])&&p.equals(cloth.prev[i])))
+       cloth.needsPlacement=true;
      restoreSleep=saved.settled&&saved.mechanics?.accepted&&saved.mechanics?.checked&&!saved.grip&&saved.dynamics&&
        saved.sleepState?.checkpoint?.seq===saved.seq&&saved.sleepState?.checkpoint?.acceptedSteps===materialClock.acceptedSteps?saved.sleepState:null;
      if(restoreSleep)cloth.retainedSleep={contacts:saved.contacts,mechanics:saved.mechanics};
