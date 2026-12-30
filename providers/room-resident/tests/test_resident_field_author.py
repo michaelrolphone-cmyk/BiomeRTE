@@ -95,12 +95,17 @@ class FieldAuthor(unittest.TestCase):
     def test_strict_identity_content_and_no_commands(self):
         value = "  🐝\nالسلام عليكم! e\u0301"
         self.assertEqual(author.decode(response(value), "editor-search")["text"], value)
+        # Authorship may include a separate explanation. Only the exact text
+        # reaches the bound editor transaction, never the auxiliary reason.
+        self.assertEqual(author.decode(response(value, reason="Why this wording"), "editor-search"),
+                         dict(status="authored", text=value, reason=""))
+        self.assertEqual(author.decode(response(value, reason="navigate"), "editor-search")["text"], value)
         for reason in ("insufficient_context", "changed"):
             refusal = response("", status=reason, reason="More evidence needed")
             self.assertEqual(author.decode(refusal, "editor-search")["status"], reason)
         for invalid in (response(operationId="other"), response(action="phone"), response(novaGoal={}),
                         response(status="unavailable"), response(status="changed", reason="Stale"),
-                        response(""), response("\ud800"), response(12), response(reason="navigate")):
+                        response(""), response("\ud800"), response(12), response(reason=12), response(status="changed",reason="")):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 author.decode(invalid, "editor-search")
 

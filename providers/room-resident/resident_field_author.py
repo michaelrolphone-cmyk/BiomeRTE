@@ -60,9 +60,13 @@ def decode(reply, operation_id):
     for value in reply.values():
         value.encode("utf-8")
     if reply["status"] == "authored":
-        if not reply["text"] or reply["reason"]:
-            raise ValueError("Expected only authored text")
-    elif reply["text"] or not reply["reason"].strip():
+        if not reply["text"]:
+            raise ValueError("Expected authored text")
+        # The schema also admits an explanatory reason for authored text.
+        # It is not part of the native field value and must not invalidate
+        # a valid authored payload. Preserve the raw completion in model_log.
+        return dict(status="authored", text=reply["text"], reason="")
+    if reply["text"] or not reply["reason"].strip():
         raise ValueError("Expected only a reason")
     return {k: reply[k] for k in ("status", "text", "reason")}
 
