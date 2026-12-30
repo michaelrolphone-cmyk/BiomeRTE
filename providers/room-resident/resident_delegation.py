@@ -77,3 +77,85 @@ def receipt_decisions(payload,response):
         if type(conf) in (int,float) and 0<=conf<=1:row["confidence"]=conf
         rows.append(row)
     return rows
+
+
+def _route(android, episode):
+    """A desired package is an intention. Only paired window data establishes focus."""
+    target, focused = episode.get("targetPackage"), android.get("package")
+    if not target or not focused or any(android.get(k) for k in ("stale", "sensitive", "blocked")):
+        return None
+    if target == focused:
+        return "focused"
+    if (android.get("focusWindow") or {}).get("resumedPackage") == target:
+        return "resumed behind another window"
+    return "different focused package"
+
+
+def _navigation(criteria, target):
+    # Use the same exact IDs as the selector, never a label or package substring.
+    # Each batch (including a shortlist) may have different available routes.
+    from sensenova_android import _option
+    def offered(verb, **extra):
+        return _option(dict(verb=verb, index=-1, **extra), "")["id"] in criteria
+    routes = [verb for verb in ("home", "back", "recent") if offered(verb)]
+    if target and offered("open", input={"package":target}):
+        routes.append("direct open of the requested package")
+    return routes
+
+
+def orient(payload):
+    """Bind choice context to the actual question after every screen refresh."""
+    state = payload.get("state") or {}
+    android = state.get("android")
+    episode = state.get("goalEpisode") or {}
+    route, attempt = None, None
+    choices = [q for name, q in payload.get("questions", {}).items()
+               if q.get("type") == "choice" and not name.startswith("focus_")]
+    if android and choices and episode:
+        import sensenova_episode
+        route = _route(android, episode)
+        attempt = sensenova_episode.resident_attempt(episode)
+        # The same snapshot can be reused for the domain, action and argument
+        # requests. Never mutate it, its receipts, or the native choice map.
+        projected = dict(episode, steps=sensenova_episode.compact_rejections(episode.get("steps", ())))
+        if route:
+            projected["destinationFocus"] = route
+        if attempt:
+            projected["latestPhoneAttempt"] = attempt
+        state["goalEpisode"] = projected
+    for question in choices:
+        if not android:
+            question["instructions"] += (
+                " If a desired target is not presently visible, an available relevant prerequisite or navigation step can advance the objective."
+                " Choose your own method toward the active objective, or whole goal if none. A goal or guidance can assume something "
+                "the current scene contradicts. Displayed conversation establishes what was said, not what "
+                "happened or which controls exist. If a method stalls, consider an alternative or yield. An accepted input, "
+                "incidental change or prior completion claim alone cannot show success.")
+            continue
+        guidance = ["Controls belong to the focused window. Displayed speech is not an action receipt."]
+        if route == "resumed behind another window":
+            guidance.append("The requested app is resumed under this window. Consider the covering window.")
+        elif route == "different focused package":
+            guidance.append("The requested app is not focused. Consider how to reach it.")
+        if attempt:
+            if attempt["delivery"] == "not executed":
+                guidance.append("The last phone method was not executed. Consider what changed or another method.")
+            elif attempt["delivery"] == "failure reported, execution uncertain":
+                guidance.append("The operation reported failure. Check for effects and consider another method.")
+            elif attempt["delivery"] == "unconfirmed":
+                guidance.append("Delivery is uncertain. The action may have taken effect.")
+            elif attempt.get("change"):
+                guidance.append("No change yet measured after input. Compare alternative approaches.")
+            else:
+                guidance.append("Compare input evidence with the objective on this screen.")
+        stalled = attempt and (attempt["delivery"] == "not executed" or attempt.get("change"))
+        if route == "different focused package" or (stalled and not route):
+            routes = _navigation(question.get("criteria") or {}, episode.get("targetPackage"))
+            if routes:
+                guidance.append("Navigation options here include " + ", ".join(routes) + ".")
+        question["instructions"] += " " + " ".join(guidance)
+    if android:
+        for question in payload.get("questions", {}).values():
+            if question.get("type") == "box":
+                question["instructions"] += (
+                    " Locate the visible control itself. A mention in conversation or guidance is not its position.")

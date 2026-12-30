@@ -153,3 +153,133 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.m['novaGoal']['originalIntent'],'Look at the shelf')
         self.assertEqual(self.m['novaGoal']['intentSource'],'initial delegation')
         self.assertNotIn('sourceMessageIds',self.m['novaGoal'])
+
+    def revise(self,ident,edit,ticket):
+        snapshot=self._observation()
+        with self.w.db:
+            wm.apply(self.m,{'intention':{'id':ident,'plan':edit}},snapshot,2,ticket,time.time())
+            self.w.persist()
+
+    def test_selected_prerequisites_retain_evidence_after_a_later_yield(self):
+        ident=self.author()
+        self.assertEqual(self.f.step(),'started')
+        op=self.f.finish()
+        self.f.provider=Provider(None)
+        self.assertEqual(self.f.step(),'yielded')
+        rows=deepcopy(self.plan['milestones'])
+        rows[1]['assessment']='I already did this'
+        self.revise(ident,dict(milestones=rows,selectedMilestone='read'),'next')
+        p=resident_plan.view(self.m,self.f.view())
+        review=p['prerequisiteReview']
+        self.assertEqual(review['forMilestone'],'read')
+        self.assertEqual(review['evidenceById']['arrange'],'no linked report')
+        self.assertEqual(review['evidenceById']['survey'],'execution recorded')
+        self.assertNotIn(rows[1]['assessment'],json.dumps(p))
+        self.assertTrue(p['milestones'][1]['assessmentAvailable'])
+        original=self.w.query_context(p['contextLookupId'])['record']['intention']
+        self.assertEqual(original['plan']['milestones'][1]['assessment'],rows[1]['assessment'])
+        evidence=p['milestones'][0]['observedEvidence']
+        self.assertEqual(evidence['latestReport']['status'],'no-action-selected')
+        self.assertEqual(evidence['lastExecutedOperation']['operation'],op)
+        self.assertEqual(self.m['novaGoal']['milestoneId'],'survey')
+
+    def test_reused_id_never_inherits_old_execution_or_a_late_receipt(self):
+        ident=self.author()
+        self.assertEqual(self.f.step(),'started')
+        self.revise(ident,dict(milestones=self.plan['milestones'][1:]),'remove')
+        self.revise(ident,dict(milestones=self.plan['milestones']),'restore')
+        op=self.f.finish()
+        p=resident_plan.view(self.m,self.f.view())
+        self.assertTrue(p['lastDelegationBinding']['supersededMilestone'])
+        self.assertNotIn(op,json.dumps(p['milestones']))
+        self.assertIn(op,json.dumps(self.w.query_context('intention:'+ident)))
+        # A new explicit binding to the restored name must acquire a new
+        # revision even if both its id and its outcome have the same text.
+        g=self.m['novaGoal']
+        with self.w.db:
+            nova.apply(self.w,dict(milestoneId='survey'),self._observation(),'again',time.time(),ident)
+        self.assertGreater(self.m['novaGoal']['revision'],g['revision'])
+        self.assertEqual(self.m['novaGoal']['planVersion'],3)
+
+    def test_old_lane_cannot_redirect_through_a_rewritten_milestone(self):
+        ident=self.author()
+        old=self._observation()
+        rows=deepcopy(self.plan['milestones'])
+        rows[1]['outcome']='Open a different reference'
+        self.revise(ident,dict(milestones=rows),'replacement')
+        with self.w.db:
+            change=nova.apply(self.w,dict(milestoneId='arrange'),old,'slow',time.time(),ident)
+        self.assertIn('changed',change)
+        self.assertEqual(self.m['novaGoal']['milestoneId'],'survey')
+        # A current decision can choose the revised item directly.
+        with self.w.db:
+            nova.apply(self.w,dict(milestoneId='arrange'),self._observation(),'fresh',time.time(),ident)
+        self.assertEqual(self.m['novaGoal']['objective'],rows[1]['outcome'])
+
+    def test_independent_objective_and_unknown_link_cannot_borrow_the_old_one(self):
+        self.author()
+        with self.w.db:
+            nova.apply(self.w,dict(expectedEffect='I will see an empty chair'),self._observation(),'guess',time.time())
+            nova.apply(self.w,dict(objective='Find the room light'),self._observation(),'new',time.time())
+        g=self.m['novaGoal']
+        self.assertEqual(g['objective'],'Find the room light')
+        for key in ('planVersion','milestoneId','expectedEffect'):self.assertNotIn(key,g)
+        self.assertEqual(self.f.step(),'started')
+        op=self.f.finish()
+        self.assertNotIn(op,json.dumps(resident_plan.view(self.m,self.f.view())['milestones']))
+        with self.w.db:
+            nova.apply(self.w,dict(milestoneId='arrange'),self._observation(),'known',time.time())
+            nova.apply(self.w,dict(milestoneId='unknown'),self._observation(),'missing',time.time())
+        self.assertEqual(self.m['novaGoal']['unresolvedMilestoneId'],'unknown')
+        self.assertNotIn('objective',self.m['novaGoal'])
+
+    def test_equal_text_in_different_intentions_keeps_original_receipt_owner(self):
+        first=self.author()
+        self.assertEqual(self.f.step(),'started')
+        before=self._observation()
+        g=self.m['novaGoal']
+        with self.w.db:
+            other=wm.apply(self.m,{'intention':dict(new=True,description=g['goal'],
+                plan={'milestones':[dict(id='survey',outcome='Inspect the new bookcase')]})},
+                before,1,'other',time.time())
+            nova.apply(self.w,dict(milestoneId='survey'),before,'other',time.time(),other)
+        self.assertEqual(self.m['novaGoal']['intentionId'],other)
+        self.assertEqual(self.m['novaGoal']['objective'],'Inspect the new bookcase')
+        op=self.f.finish()
+        self.assertNotIn(op,json.dumps(resident_plan.view(self.m,self.f.view())['milestones']))
+        self.assertIn(op,json.dumps(self.w.query_context('intention:'+first)))
+
+
+class PhonePlan(unittest.TestCase):
+    def test_correlated_device_evidence_survives_sensenova_completion_report(self):
+        from test_resident_nova_feedback import Delegation
+        f=Delegation()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        record=dict(id='local',description='Select a book',outcomes=[],plan=dict(version=1,
+            selectedMilestone='choose',milestones=[
+                dict(id='catalog',outcome='Locate the catalogue'),
+                dict(id='choose',outcome='Select a book',prerequisites=['catalog'])]))
+        wm.get(f.mind)['intentions']['local']=record
+        with f.w.db:
+            nova.apply(f.w,dict(milestoneId='catalog'),{'novaGoal':f.view()},'issue',f.now,'local')
+        self.assertEqual(f.choose('tap #'),'started')
+        cmd=f.pair(f.ui)
+        f.now+=1
+        f.w.ack(dict(id=cmd['id'],ok=True),f.now)
+        def evidence():
+            return resident_plan.view(f.mind,f.view())['prerequisiteReview']['evidenceById']['catalog']
+        self.assertEqual(evidence(),'execution recorded')
+        successor=dict(f.ui,package='org.sample.shelf',view='b'*64)
+        f.pair(dict(successor,afterReceipt='different'))
+        self.assertEqual(evidence(),'execution recorded')
+        f.pair(dict(successor,afterReceipt=cmd['id']))
+        observed=f.now
+        self.assertEqual(f.choose('Current intermediate objective visibly achieved'),'yielded')
+        self.assertEqual(evidence(),'operation with post-input observation')
+        facts=resident_plan.view(f.mind,f.view())['milestones'][0]['observedEvidence']
+        self.assertEqual(facts['latestReport']['status'],'objective-reported-complete')
+        self.assertFalse(facts['latestReport']['executed'])
+        self.assertEqual(facts['lastExecutedOperation']['operation'],cmd['id'])
+        self.assertEqual(facts['postInputObservation']['observedAt'],observed)
+        self.assertEqual(facts['postInputObservation']['after'],{'package':'org.sample.shelf'})

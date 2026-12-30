@@ -76,6 +76,11 @@ def correspondence(c, budget, cue):
     turns = c.get('roomTurns') or {}
     current = (c.get('ownerRequests') or {}).get('current') or {}
     important = set(current.get('ids') or [])
+    # The current plan can outlive a conversational follow-up. Rank the
+    # actual source alongside its interpretation, even after a worker yield.
+    for source in (c.get('novaGoal'), c.get('workingPlan')):
+        if source and source.get('state') != 'ended':
+            important.update(source.get('sourceMessageIds') or [])
     important.update(turns.get(k) for k in ('latestOwnerMessageId','latestCoachMessageId','latestResidentMessageId'))
     important.update(r.get('messageId') for r in turns.get('threads',[]) if r.get('state')=='open')
     rows = [(k,r) for k in MESSAGES for r in c.get(k,[]) if isinstance(r,dict)]
@@ -227,6 +232,13 @@ def project(source, allowance, *, core=False):
                 page['coverage']='Partial display. Omission does not establish absence. Use detailLookup.android for all entries.'
             page[field] = select(value,portion,cue,recent=key not in ('android','spatialAttention'))
             page[field+'Total'] = len(value)
+        if key == 'android' and 'appsTotal' in page:
+            # Keep each retained PackageManager label paired with its measured
+            # opaque ID. A selected label alone cannot supply a missing app.
+            selected = set(page['apps'])
+            selected.update(row.get('package') for row in page.get('appIdentities') or []
+                            if isinstance(row, dict))
+            page['apps'] = [p for p in obj['apps'] if p in selected]
         replace(key,page)
     # Summarize oversized target lists, retaining every offered action
     # and its full validation schema. Targets can be inspected by cursor.

@@ -75,8 +75,14 @@ class DecisionContext(unittest.TestCase):
             self.assertEqual(before['response_format'], after['response_format'])
             self.assertEqual(before['messages'][::-1][:2], after['messages'][-2:])
             self.assertEqual(before['messages'][:-2], after['messages'][:-2])
-            fields = after['response_format']['json_schema']['schema']['properties']
-            self.assertEqual(list(fields)[:2], ['operation','novaGoal'])
+            schema = after['response_format']['json_schema']['schema']
+            alternatives = schema.get('oneOf', [schema])
+            self.assertTrue(any('novaGoal' in v['properties'] for v in alternatives))
+            for variant in alternatives:
+                fields = list(variant['properties'])
+                self.assertEqual(fields[0], 'operation')
+                if 'novaGoal' in fields:
+                    self.assertEqual(fields[1], 'novaGoal')
         for name in ('reader','disconnected'):
             view = cognition_history.last_content(trials[name+'-candidate']['messages'])
             self.assertEqual(view['online'], name=='reader')

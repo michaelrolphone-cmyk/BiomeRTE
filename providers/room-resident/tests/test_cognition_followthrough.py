@@ -50,7 +50,7 @@ class FollowThrough(unittest.TestCase):
                 self.assertEqual(result["executed"], 0)
 
     def test_observed_endpoint_is_not_a_sticky_score(self):
-        model = Selector("tap #1", "tap #0", "tap #1", "back")
+        model = Selector("tap #1", "tap #0", "tap #1", "Android Back")
         result = list(bench.trial(model, "reader", "Read", 0, 4))[-1]
         self.assertEqual(result["stop"], "window")
         self.assertTrue(result["firstReached"])

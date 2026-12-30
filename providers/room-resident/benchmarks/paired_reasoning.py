@@ -24,10 +24,13 @@ def previous_layout(body):
     if messages[-1]['content'].startswith('Room message #'):
         messages[-1], messages[-2] = messages[-2], messages[-1]
     schema = prior['response_format']['json_schema']['schema']
-    fields = schema['properties']
-    order = [k for k in _BOOKKEEPING if k in fields]
-    order.extend(k for k in fields if k not in _BOOKKEEPING and k != 'novaGoal')
-    schema['properties'] = {k: fields[k] for k in [*order, 'novaGoal']}
+    for variant in schema.get('oneOf', [schema]):
+        fields = variant['properties']
+        order = [k for k in _BOOKKEEPING if k in fields]
+        order.extend(k for k in fields if k not in _BOOKKEEPING and k != 'novaGoal')
+        if 'novaGoal' in fields:
+            order.append('novaGoal')
+        variant['properties'] = {k: fields[k] for k in order}
     return prior
 
 

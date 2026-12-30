@@ -65,6 +65,13 @@ def _delegation(goal):
     if not goal.get('id') and 'goal' not in goal and 'state' not in goal:
         return {}
     result = _pick(goal, 'id', 'revision', 'state', 'outcomes')
+
+    def current(row):
+        # Revisions can change the objective in place. Older receipts still
+        # belong in the historical review, never in this revision's evidence.
+        return (row and (not row.get('goalId') or row['goalId'] == goal.get('id'))
+                and (row.get('goalRevision') is None or goal.get('revision') is None
+                     or row['goalRevision'] == goal['revision']))
     if 'goal' in goal:
         # The full exact issued instruction stays in novaGoal.goal once.
         # Repeating it in an evidence summary promotes an intention into facts.
@@ -73,10 +80,19 @@ def _delegation(goal):
     if not result:
         return {}
     if goal.get('state') == 'yielded':
-        result['executionState'] = 'Yielded; no current execution established. Keeping the same instruction without a state edit leaves the yield unchanged.'
+        result['executionState'] = 'Yielded. Resuming requires an active state edit.'
     pending = [goal.get('pendingOperation'), *(goal.get('concurrentOperations') or [])]
     if any(pending):
-        result['pending'] = [_report(p) for p in pending if p]
+        result['pending'] = []
+        for p in pending:
+            if not p:
+                continue
+            report = _report(p)
+            if not current(p):
+                report['operationScope'] = 'different goal or revision'
+            elif p.get('goalRevision') is None:
+                report['operationScope'] = 'revision unknown'
+            result['pending'].append(report)
     elif goal.get('inFlight'):
         result['pending'] = [{'operation': goal['inFlight']}]
     # A review moves latest into its last row. A subsequent yield or model
@@ -84,17 +100,35 @@ def _delegation(goal):
     # describe an entirely different goal after a switch.
     review = (goal.get('review') or {}).get('results') or []
     rows = [r for r in [*review, goal.get('latest')]
-            if r and (not r.get('goalId') or r['goalId'] == goal.get('id'))]
+            if current(r)]
     latest = rows[-1] if rows else None
     if latest:
         result['latestReport'] = _report(latest)
+        if not latest.get('operation'):
+            result['reportOnly'] = 'Selection or yield. No operation attributed to this report.'
     operation = next((r for r in reversed(rows) if r.get('operation')), None)
     fallback = goal.get('lastOperation') or {}
-    if not operation and fallback.get('operation') and goal.get('id') and fallback.get('goalId') == goal['id']:
+    if not operation and current(fallback) and fallback.get('operation') and goal.get('id') and fallback.get('goalId') == goal['id']:
         operation = fallback
     if operation and operation is not latest:
         result['lastOperation'] = _report(operation)
-    if goal.get('outcomes') == 0 and not latest and not operation:
+    elif not operation:
+        # Retain evidence for the larger undertaking, without using it as
+        # the delivery state of the replacement objective. A legacy row with
+        # no goal ID needs the exact operation in this goal's own batch.
+        previous = next((r for r in reversed([fallback, *review, goal.get('latest')])
+                         if r and r.get('operation') and type(r.get('goalRevision')) is int
+                         and type(goal.get('revision')) is int and r['goalRevision'] < goal['revision']
+                         and (r.get('goalId') == goal.get('id') if r is fallback
+                              else r.get('goalId') in (None, goal.get('id')))), None)
+        if previous and goal.get('id'):
+            result['lastOperation'] = _report(previous)
+            result['operationScope'] = 'earlier revision'
+    if operation and goal.get('revision') is not None and operation.get('goalRevision') is None:
+        result['operationScope'] = 'revision unknown'
+    if not latest and not operation and (review or goal.get('latest') or fallback):
+        result['evidence'] = 'No matching current revision result in this excerpt. Earlier receipts remain historical.'
+    elif goal.get('outcomes') == 0 and not latest and not operation:
         result['evidence'] = 'No outcome reported for this delegation yet.'
     else:
         result['evidence'] = 'Outcomes count reports, including yields. Execution and desired effect are separate.'
@@ -134,8 +168,11 @@ def summary(context):
             for key in ('foregroundAppIdentity','resumedAppIdentity','appIdentitiesObservedAt'):
                 if key in ui:phone[key]=deepcopy(ui[key])
             if 'nodes' in ui:
-                phone['visibleControlCount'] = len(ui['nodes'] or [])
-            phone['basis'] = ('Foreground and supplied controls describe this display. A message about a control '
+                phone['displayedNodeCount'] = len(ui['nodes'] or [])
+                phone['knownInteractiveNodeIndices'] = [
+                    i for i, node in enumerate(ui['nodes'] or []) if isinstance(node, dict)
+                    and (node.get('clickable') is True or node.get('editable') is True)]
+            phone['basis'] = ('Indices refer to android.nodes. Only explicit interactive flags are counted. A message about a control '
                               'is speech, not the control. Inventory lists installations only.')
             if ui.get('appIdentities') or ui.get('foregroundAppIdentity'):
                 phone['basis']+=' PackageManager app labels identify packages, not screen branding or proof of a usable app.'
@@ -170,16 +207,14 @@ def summary(context):
     if actions:
         channels['operation.action'] = actions
     if (context.get('sensorimotorRouting') or {}).get('mode') == 'sensenova':
-        channels['novaGoal.goal'] = ('Optional simultaneous edit alongside another operation. To make delegation itself the action use operation delegate with its delegation object. '
-                                     'SenseNova chooses the method. Omit novaGoal while useful work continues. '
+        channels['novaGoal.goal'] = ('Optional alongside another action. Use delegate to issue work directly. '
+                                     'SenseNova chooses how. Omit while work continues. '
                                      'Revise it when the goal or evidence warrants a change.')
     if channels:
         result['channels'] = channels
     if result:
-        result['basis'] = ('Reason from what each source can establish. A statement repeated in history, memory or a '
-                           'screenshot is still one claim. Prefer current measurements for present state. An operation '
-                           'can succeed without achieving its goal. Recognize a supported result, revise a mistaken '
-                           'premise, or leave the unknown open. Choose what would advance the purpose.')
+        result['basis'] = ('Use current measurements for present state. Repetition is one claim. '
+                           'Compare observed effects to the purpose and revise unsupported premises.')
     return result
 
 
@@ -278,6 +313,7 @@ def _historical_record(row):
         for field in ('reason', 'guidance'):
             row.pop(field, None)
     if row.get('kind') == 'retained episode' and type(row.get('noteId')) is int:
+        row.pop('observation', None)  # legacy episode prose, not a sensor
         row['contextLookupId'] = 'memory:' + str(row['noteId'])
         row['confidence'] = 'historical note, not a new observation'
 
@@ -328,6 +364,9 @@ def _history(context):
         context['novaGoal'] = goal
     _recollections(context, goal)
     _hypothesis_fields(goal)
+    if 'reason' in goal:
+        goal.pop('reason')
+        context.setdefault('detailLookup', {})['novaGoal'] = 'detail:novaGoal:0'
     prior = goal.get('priorWork') or {}
     _hypothesis_fields(prior)
     prior.pop('goal', None)  # IDs, state and genuine latest result remain.
@@ -536,6 +575,8 @@ def correspondence(turns, projection):
         linked = {mid for msg in message_ids.values() if msg.get('from') in ('owner', 'coach')
                   for mid in msg.get('replyToMessageIds') or []}
         projection['reportedRoomSpeech'] = [r for r in speech if r is speech[-1] or r['messageId'] in linked]
+        from resident_decision_state import link_visible_speech
+        link_visible_speech(projection, linked)
     # An actually answered older turn is source context, not a new
     # conversational demand. Preserve its exact text and author/ID, rather
     # than presenting the same task as a fresh user turn on every inference.
@@ -561,6 +602,10 @@ def correspondence(turns, projection):
                              replyMessageIds=list(linked),
                              meaning="Earlier actual input already answered in Room. The reply is not evidence of any requested activity being completed."))
     if retained:projection["retainedRoomInput"]=retained
+    # Only verbatim incoming/linked human words can supply app mentions
+    # absent an issued target. Never mine self speech or screenshot prose.
+    from resident_decision_state import source_mentions
+    source_mentions(projection, humans)
     return active_humans, projection
 
 
@@ -715,4 +760,7 @@ def compact_active(data):
 
 
 def active_projection(context):
-    return compact_active(project(context))
+    if context.get('sleepWindow'):
+        return context
+    from resident_decision_state import relate
+    return relate(compact_active(project(context)))

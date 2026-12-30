@@ -1,0 +1,191 @@
+"""Relate a waking observation to the issued purpose without choosing a policy.
+
+The data here is rebuilt from one admitted snapshot. It is never saved as a
+new observation, transferred as private speech, or used to allow/deny input.
+"""
+import re
+
+
+def link_visible_speech(data, replies):
+    """Use the visible source once, even on a handset with no Room nodes.
+
+    Only an attached matching frame with exactly one authenticated local
+    source can replace an implicit quote. Explicit replies, uncertain authors,
+    missing images and deliberate context lookups retain the original words.
+    """
+    ui = data.get('android') or {}
+    frame = data.get('roomScreenEvidence') or {}
+    if ((data.get('androidImageEvidence') or {}).get('attached') is not True
+            or any(frame.get(k) != ui.get(k) for k in ('package','capturedAt','frameSequence'))
+            or (ui.get('capturedAt') is None and ui.get('frameSequence') is None)):
+        return
+    by_bounds = {}
+    for region in frame.get('matches') or []:
+        bounds = tuple(region.get('bounds') or ())
+        if len(bounds) == 4:
+            by_bounds.setdefault(bounds, []).extend(region.get('matchingRoomMessages') or [])
+    visible = {rows[0].get('messageId'): list(bounds) for bounds, rows in by_bounds.items()
+               if len(rows) == 1 and rows[0].get('author') == 'resident'}
+    for quote in data['reportedRoomSpeech']:
+        mid = quote['messageId']
+        if mid in visible and mid not in replies and 'quotedPastSpeech' in quote:
+            quote.pop('quotedPastSpeech')
+            quote.update(contextLookupId='message:' + str(mid), displayedAt=visible[mid],
+                         meaning='My earlier words are visible here. This is one source.')
+
+
+def _resident_echoes(data):
+    """Collapse only independently paired, unambiguous copies of self speech.
+
+    Exact wording on its own is insufficient (a real control might have that
+    name). Require the paired Room bubble bounds AND the same message ID.
+    Keep the actual image, positions, message lookup and conversational turn.
+    """
+    ui = data.get('android') or {}
+    screen = data.get('roomScreenEvidence') or {}
+    if (not screen.get('matches') or not ui.get('package')
+            or any(screen.get(k) != ui.get(k) for k in ('package', 'capturedAt', 'frameSequence'))
+            or (ui.get('capturedAt') is None and ui.get('frameSequence') is None)):
+        return
+    regions = {}
+    for region in screen['matches']:
+        bounds = tuple(region.get('bounds') or ())
+        if len(bounds) == 4:
+            regions.setdefault(bounds, []).extend(region.get('matchingRoomMessages') or [])
+    nodes = ui.get('nodes') or []
+    for match in (data.get('displayedWording') or {}).get('matches', []):
+        index = match.get('nodeIndex')
+        if type(index) is not int or not 0 <= index < len(nodes):
+            continue
+        node = nodes[index]
+        if (node.get('clickable') is not False or node.get('editable') or node.get('focused')
+                or node.get('selected') or 'checked' in node or not node.get('label')):
+            continue
+        sources = regions.get(tuple(node.get('bounds') or ()), [])
+        if not sources or any(src.get('author') != 'resident' for src in sources):
+            continue
+        ids = sorted({src['messageId'] for src in sources if type(src.get('messageId')) is int})
+        if ids and ids == sorted(match.get('messageIds') or []):
+            node.pop('label')
+            node['displayedSelfSpeech'] = ['message:' + str(mid) for mid in ids]
+
+
+def _mentioned_apps(ui, text):
+    """Exact installed-name mentions, never an inferred goal or a launch."""
+    from phone_control import APP_IDENTITY_SOURCE
+    if not text:
+        return []
+    matches = []
+    for row in ui.get('appIdentities') or []:
+        if not isinstance(row, dict) or row.get('source') != APP_IDENTITY_SOURCE:
+            continue
+        label, package = row.get('label'), row.get('package')
+        if not isinstance(label, str) or not label.strip() or not package or package not in (ui.get('apps') or []):
+            continue
+        if re.search(r'(?<!\w)' + re.escape(label) + r'(?!\w)', text, re.IGNORECASE):
+            matches.append(dict(package=package, label=label))
+    return matches
+
+
+def source_mentions(data, humans):
+    """Bind ambiguous names to their speaker before correspondence is folded."""
+    ui = data.get('android') or {}
+    if not ui.get('appIdentities'):
+        return
+    from resident_grounding import current_device
+    if not current_device(ui):
+        return
+    wanted = {row.get('id') for row in data.get('incomingMessages') or [] if isinstance(row, dict)}
+    wanted.update(((data.get('ownerRequests') or {}).get('current') or {}).get('ids') or [])
+    wanted.update((data.get('workingPlan') or {}).get('sourceMessageIds') or [])
+    wanted.update((data.get('novaGoal') or {}).get('sourceMessageIds') or [])
+    for turn in humans:
+        header, _, body = turn['content'].partition(chr(10))
+        mid = header.split('#', 1)[-1].split(' ', 1)[0]
+        if mid.isdecimal() and int(mid) in wanted:
+            matches = _mentioned_apps(ui, body)
+            if matches:
+                data.setdefault('appMentionsByMessage', {})[mid] = matches
+
+
+def _goal_evidence(data, ui, goal):
+    """State only comparisons supported by the current package and window."""
+    package = ui.get('package')
+    if not package:
+        return
+    if goal.get('state') in ('paused', 'ended'):
+        goal = {}
+    text = ' '.join(v for v in (goal.get('objective'), goal.get('goal')) if isinstance(v, str))
+    explicit = goal.get('targetPackage')
+    mentions = [] if explicit else _mentioned_apps(ui, text)
+    sources = data.pop('appMentionsByMessage', {})
+    if not explicit and not mentions and not sources:
+        return
+    window = ui.get('focusWindow') if isinstance(ui.get('focusWindow'), dict) else {}
+    focused = window.get('package') or package
+    result = {'focusedPackage': focused}
+    if explicit:
+        result['destinationFromInstruction'] = explicit
+    if mentions:
+        result['installedNamesInInstruction'] = mentions
+    if sources:
+        result['installedNamesByMessage'] = sources
+    if mentions or sources:
+        result['interpretation'] = 'Names can be ambiguous. A mention does not select a destination.'
+    choices = [explicit] if explicit else [m['package'] for m in mentions]
+    choices.extend(m['package'] for rows in sources.values() for m in rows)
+    result['focusComparison'] = {
+        app: ('focused' if app == focused else
+              'resumed behind focused window' if app == window.get('resumedPackage') else
+              'not focused') for app in choices}
+    if (explicit and focused != explicit) or focused not in choices:
+        result['controlScope'] = ('This display supplies controls for the focused window. '
+                                  'If another app is needed, reaching a usable view of it can be a separate objective.')
+        routing = data.get('sensorimotorRouting') or {}
+        delegated = routing.get('mode') == 'sensenova'
+        actions = ((routing.get('delegatedAffordances') or {}).get('androidActions') if delegated
+                   else (data.get('available') or {}).get('phone'))
+        if isinstance(actions, list):
+            result['availableToSenseNova' if delegated else 'availableDirectly'] = [
+                action for action in actions if action in ('open', 'back', 'home', 'recent')]
+    else:
+        result['controlScope'] = 'Focus establishes location only. Inspect the actual screen for the desired result.'
+    return result
+
+
+def relate(data):
+    """Attach comparisons to their source, never to a narrative history."""
+    evidence = data.get('decisionEvidence') or {}
+    phone = evidence.get('android') or {}
+    goal = data.get('novaGoal') or {}
+    ui = data.get('android') or {}
+    if phone.get('package') and phone['package'] == ui.get('package'):
+        _resident_echoes(data)
+        route = _goal_evidence(data, ui, goal)
+        if route:
+            phone['goalComparison'] = route
+    delegation = evidence.get('delegation')
+    if delegation:
+        latest = delegation.get('latestReport') or {}
+        op = delegation.get('lastOperation') or latest
+        if op.get('operation') and not delegation.get('operationScope'):
+            measured = op.get('deviceEvidence') or {}
+            if op.get('executed') is False:
+                delegation['delivery'] = 'Did not execute'
+            elif op.get('executed') is not True:
+                delegation['delivery'] = 'Unknown. The operation may have taken effect.'
+            elif op.get('action') == 'phone':
+                if measured.get('observedAt') is None or not measured.get('after'):
+                    delegation['delivery'] = 'Executed. No linked later display in this excerpt.'
+                elif not measured.get('before'):
+                    delegation['delivery'] = 'Executed. The linked display lacks a comparable earlier view.'
+                elif measured.get('changed') in (False, []) or (
+                        'changed' not in measured and measured.get('status') == 'input accepted; effect pending'):
+                    delegation['delivery'] = 'Executed. No change measured at the linked observation.'
+                else:
+                    delegation['delivery'] = 'Executed. Compare the linked observation with the intended result.'
+    if data.get('intent'):
+        data['previousProposedIntent'] = data.pop('intent')
+    if data.get('recent'):
+        data['historicalJournal'] = data.pop('recent')
+    return data

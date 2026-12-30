@@ -63,13 +63,14 @@ class RealityProjection(unittest.TestCase):
                 self.assertEqual(o['continuity']['thoughts'][0]['contextLookupId'],'continuity:thought1')
                 self.assertEqual(o['residentMind']['continuityNoteReference'],'continuity:note')
                 self.assertEqual(o['spatialAttention']['regions'][0]['eventId'],47)
-                self.assertIn('Room message #8',body['messages'][-1]['content'])
+                self.assertIn('Room message #8',body['messages'][-2]['content'])
+                self.assertEqual(body['messages'][-1]['content'],observation_content(body['messages']))
                 self.assertNotIn('assistant',[m['role'] for m in body['messages']])
                 self.assertEqual(body['messages'][0]['content'],'Owner editable')
 
     def test_new_human_turn_can_refer_to_prior_actual_speech(self):
         c=self.context('partial')
-        c['conversation'].append(room_message({'id':10,'from':'owner','text':'Which library did you mean?'}))
+        c['incomingMessages']=[room_message({'id':10,'from':'owner','text':'Which library did you mean?'})]
         b,_=brain.resident_wire({},'Guide',c,[])
         self.assertEqual(b['messages'][-1]['content'],'Room message #10 — Room owner:\nWhich library did you mean?')
         o=expand(json.loads(observation_content(b['messages'])))

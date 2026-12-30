@@ -213,3 +213,61 @@ def project(rows,latest,goal,integrity="complete",target_bytes=DEFAULT_HISTORY_B
     projection["viewIdentity"]={alias:{"device":key[0],"package":key[1]} for key,alias in states.items() if alias in visible}
     projection["summary"]["omittedDurablyRetained"]=projection["omittedSteps"]
     return projection
+
+
+def resident_attempt(episode):
+    """Compare only the latest phone method in this delegation revision.
+
+    The resident supplies operation-joined feedback, unlike manual episodes.
+    An ordinal locates a report, not an instruction to replay its coordinates.
+    Never infer a hit, target identity or goal progress from a repeated gesture.
+    """
+    revision = episode.get("revision")
+    if revision is None:
+        return None
+    row = next((r for r in reversed(episode.get("steps", ()))
+                if r.get("goalRevision") == revision and r.get("action") == "phone"), None)
+    if not row or not row.get("target") or not row.get("ordinal"):
+        return None
+    result = dict(report=row["ordinal"], method=row["target"])
+    device = row.get("device") or {}
+    if row.get("executed") is False:
+        if row.get("observationSource") == "model selection report":
+            return None
+        result["delivery"] = "not executed"
+    elif row.get("executed") is not True:
+        result["delivery"] = "failure reported, execution uncertain" if row.get("status") == "operation-failed" else "unconfirmed"
+    else:
+        result["delivery"] = "input accepted" if row.get("confidence") == "input accepted" else "executed"
+        before, after = device.get("before") or {}, device.get("after") or {}
+        # The device records comparable captures and later changes separately.
+        # A current screen alone cannot supply the missing half of a pair.
+        if before.get("package") and after.get("package") and device.get("observedAt") is not None:
+            result["observedPackages"] = [before["package"], after["package"]]
+            if device.get("changed"):
+                result["changed"] = device["changed"]
+            elif device.get("status") == "input accepted; effect pending" and before["package"] == after["package"]:
+                result["change"] = "none yet measured"
+    return result
+
+
+def compact_rejections(steps):
+    """Fold consecutive equivalent native refusals in the wire copy only.
+
+    Preserve the last report and every earlier ordinal. Matching redacted
+    parameters describe the method, never identity of screens or controls.
+    """
+    compact = []
+    prior = None
+    for row in steps:
+        key = None
+        if (row.get("action") == "phone" and row.get("executed") is False
+                and row.get("observationSource") in ("native operation admission", "current native availability")
+                and row.get("goalRevision") is not None and type(row.get("ordinal")) is int):
+            key = {k: v for k, v in row.items() if k not in ("ordinal", "at")}
+        if key is not None and key == prior and row["ordinal"] == compact[-1]["ordinal"] + 1:
+            old = compact.pop()
+            row = dict(row, earlierMatchingRefusals=[*old.get("earlierMatchingRefusals", ()), old["ordinal"]])
+        compact.append(row)
+        prior = key
+    return compact

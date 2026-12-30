@@ -258,14 +258,25 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     if not same:
         return "A newer physical goal is in effect. This proposal was superseded."
     goal = update.get("goal", g.get("goal"))
+    memory=world.s.get("residentMind",{}).get("workingMemory",{})
+    records=memory.get("intentions",{})
+    requested=update["milestoneId"].strip() if isinstance(update.get("milestoneId"),str) else None
+    if requested:
+        import resident_plan
+        plan_id=intention or g.get("intentionId")
+        if resident_plan.superseded(memory,plan_id,requested,observation,ticket):
+            # A stale name cannot supply a different operation. An explicit
+            # objective or stop still stands on its own without that link.
+            if not update.get("objective") and update.get("state") not in ("paused","ended"):
+                return "Milestone changed since observation. Reconsider with the current plan."
+            requested=""
     # An explicit selection of a known milestone in an explicitly chosen
     # intention can provide its exact authored larger outcome. No guessed
     # owner task, hidden auto-advance or action when selection is omitted.
-    if "goal" not in update and intention and intention!=g.get("intentionId") and isinstance(update.get("milestoneId"),str):
-        import resident_plan
-        record=world.s.get("residentMind",{}).get("workingMemory",{}).get("intentions",{}).get(intention) or {}
-        if resident_plan.resolve(record,update["milestoneId"].strip()) and record.get("description"):
-            goal=record["description"]
+    if "goal" not in update and intention and intention!=g.get("intentionId") and requested:
+        record=records.get(intention) or {}
+        if resident_plan.resolve(record,requested):goal=record.get("description")
+        elif g.get("intentionId"):goal=None
     if not isinstance(goal, str) or not goal.strip():
         return "No physical goal supplied. Existing state unchanged."
     goal = goal.strip()
@@ -273,7 +284,11 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     changed = goal != g.get("goal")
     continuing = (update.get("change") == "revise" or
                   (intention and intention == g.get("intentionId") and update.get("change") != "replace"))
-    replacing = not g or update.get("change") == "replace" or (changed and not continuing)
+    # Different intentions can use identical wording and local milestone IDs.
+    # Keep earlier dispatches and their pending receipts with their own goal.
+    switching = bool(intention and g.get("intentionId") and intention!=g["intentionId"]
+                     and (requested or "goal" in update))
+    replacing = not g or update.get("change") == "replace" or switching or (changed and not continuing)
     if g and update.get("state") not in ("paused", "ended"):
         if observed.get("editVersion", 0) != g.get("editVersion", 0):
             return "Newer guidance is in effect. This proposal was superseded."
@@ -356,12 +371,12 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
         if source_quote and new.get("originalIntent") in (None,"delegate","think"):
             new.update(originalIntent=source_quote,intentSource="explicit source message quotation")
     delegation.update(new,update,world)
-    if isinstance(update.get("milestoneId"),str):
-        import resident_plan
-        requested=update["milestoneId"].strip()
+    if requested is not None or new.get("objective")!=g.get("objective"):
+        # A newly authored independent objective cannot inherit the previous
+        # milestone. An unresolved or cleared ID cannot keep its old outcome.
+        if new.get("milestoneId") and "objective" not in update:new.pop("objective",None)
         for key in ("milestoneId","planVersion","unresolvedMilestoneId"):new.pop(key,None)
         if requested:
-            records=world.s.get("residentMind",{}).get("workingMemory",{}).get("intentions",{})
             # Explicitly attach a newly chosen plan to an unbound existing
             # delegation for future selections only; old receipts remain unbound.
             if not new.get("intentionId") and intention and resident_plan.resolve(records.get(intention),requested):
@@ -377,7 +392,8 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
                 if "objective" not in update:new["objective"]=item["outcome"]
             else:new["unresolvedMilestoneId"]=requested
     objective_changed=new.get("objective")!=g.get("objective")
-    milestone_changed=new.get("milestoneId")!=g.get("milestoneId")
+    milestone_changed=any(new.get(k)!=g.get(k) for k in ("milestoneId","planVersion"))
+    if objective_changed or milestone_changed:new.pop("expectedEffect",None)
     if objective_changed and g and not replacing and not changed:
         new["priorWork"]={k:g[k] for k in ("id","revision","goal","state","objective") if k in g}
         new["priorWork"]["meaning"]="Earlier intended objective, not an observed result."
@@ -443,6 +459,8 @@ def started(world, activity, origin, now):
     parameters = _parameters(activity)
     row = dict(operation=op, action=activity["action"], target=activity.get("target"),
                parameters=parameters, at=now, status="started, awaiting receipt")
+    row.update({k:origin[k] for k in ("goalId","goalRevision","intentionId","milestoneId","planVersion")
+                if k in origin})
     _set_pending(g, _pending(g)+[row])
     memory.link_operation(world.s["residentMind"], origin.get("intentionId"), op, origin["thoughtId"], activity["action"],origin=origin)
     history.put(world.db, dict(kind="decision and dispatch result", source="resident SenseNova",
@@ -620,18 +638,7 @@ class _ObservedProvider:
         with self.service.world.lock:
             if not _current(self.service, self.stamp):
                 raise Superseded()
-        # Applied to resident choices in every domain, never manual commands.
-        for name, question in payload.get("questions", {}).items():
-            if question.get("type") == "choice" and not name.startswith("focus_"):
-                question["instructions"] += " If a desired target is not presently visible, an available relevant prerequisite or navigation step can advance the objective."
-                question["instructions"] += (
-                    " Choose your own method toward the active objective, or whole goal if none. A goal or guidance can assume something "
-                    "the current scene contradicts. Displayed conversation establishes what was said, not what "
-                    "happened or which controls exist. If a method stalls, consider an alternative or yield. An accepted input, "
-                    "incidental change or prior completion claim alone cannot show success.")
-            elif question.get("type") == "box" and (payload.get("state") or {}).get("android"):
-                question["instructions"] += (
-                    " Locate the visible control itself. A mention in conversation or guidance is not its position.")
+        delegation.orient(payload)
         response = self.provider.predict(payload)
         transport = response.get("transportMetrics") or {}
         if transport.get("requestId"):
