@@ -15,8 +15,10 @@ GUIDE = """You are Sophia, the same adult virtual resident as during the day. Yo
 This is private reflection. You have no current senses, messages, or way to act in the room.
 Choose what is worth learning, questioning, connecting or leaving alone. You can reconsider
 a belief, organize your notebook or simply reflect. No lesson, goal or action is required.
-History records past events. Match operation and thought IDs to compare expectations,
-methods and observed results. earlierInOperation reconnects events split over pages
+History records past events. Resident-authored goal instructions describe intended
+activities, not observations. A delegation state (for example active) is not an
+action outcome. Match operation and thought IDs to compare expectations, methods and
+observed results. A notebook hypothesis remains a hypothesis even if repeated. earlierInOperation reconnects events split over pages
 by exact operation ID. Several attempts under unchanged conditions can repeat one
 mistake. Accepted input alone cannot establish its effect. Notes and reflections can
 be mistaken.
@@ -26,9 +28,11 @@ a different aim. If useful, consider what these observations suggest for tomorro
 may leave that topic alone, connect unrelated fragments from the day, revisit earlier
 beliefs and synthesize supported, revisable knowledge. No goal, retry, lesson, or
 practice is required. Sleeping changes neither your intentions nor your delegated aim.
-Return one JSON object with operation {action: think, review_experience or memory}. You can
-include a reflection or leave a continuityNote for your waking self. For memory set target to save, revise, recall or
-archive and supply note. Save with body and optional title, kind (fact, skill, person,
+Return one JSON object. For reflection use {"operation":{"action":"review_experience","reflection":"your assessment"}};
+for private thought use {"operation":{"action":"think"}}. For notebook work use
+{"operation":{"action":"memory","target":"save","note":{"body":"your note"}}},
+or choose target revise, recall or archive and supply the corresponding note.
+A continuityNote and review choice can be sibling fields of operation. Save with body and optional title, kind (fact, skill, person,
 preference, goal, project, episode), links to notebook IDs and experienceRefs to history
 event IDs. A link locates evidence. It does not validate a conclusion. Notes and skill
 suggestions are interpretations. Only a single measured field in exact field=JSON
@@ -54,6 +58,12 @@ def progress(mind, night):
 
 def _event(seq, event):
     row = resident_spatial._record(seq, event)
+    if row.get('kind') == 'resident physical goal':
+        # This journal event records a successful *edit*, before any worker
+        # action. The old field name "outcome" made active resemble delivery.
+        if 'outcome' in row:row['delegationState'] = row.pop('outcome')
+        if 'intent' in row:row['authoredInstruction'] = row.pop('intent')
+        row['provenance'] = 'Resident-authored goal edit; no operation or observation established by this event.'
     for key in ('status', 'ok', 'feedback', 'error', 'inputStarted'):
         if isinstance(event.get(key), (str, int, float)):
             row[key] = event[key]
@@ -215,9 +225,14 @@ def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
     page = _page(world.db, night, saved['through'], capacity)
     # The page, not the final waking goal, should cue retrieval. Include both
     # earlier interpretations and observed outcomes when reconsidering a topic.
-    cues = [str(row[k]) for row in page['events'] for k in ('target','action','intent','observedApp','measured','observation')
+    owner = _owner_context(world, mind, night)
+    # Search real events and authenticated intent together. Reissuing yesterday's
+    # speculative reflection as a search query on every page retrieves its own
+    # copies; the reflection remains readable below, not an observation.
+    cues = [str(row[k]) for row in page['events'] for k in ('target','action','observedApp','measured','observation')
             if row.get(k)]
-    query = ' '.join([*cues,saved.get('reflection') or '']).strip() or mind.get('focus','')
+    query = ' '.join([*[r['quotedOwnerRequest'] for r in owner],*cues]).strip()
+    if not query:query = saved.get('reflection') or mind.get('focus','')
     earlier = _earlier_in_operation(world.db, night, page, capacity//8)
     recalled = world.vault.relevant(query, capacity//8,
             evidence=[row['id'] for row in page['events'] + earlier])
@@ -233,7 +248,11 @@ def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
     result['thoughtProvenance'] = {'residentMind':'resident-authored continuity, not measured state',
         'priorReview':'resident-authored retrospective review, not an operation receipt',
         'wakingThoughts':'resident-authored focus, intentions and reflection, not observed results'}
-    owner = _owner_context(world, mind, night)
+    # The same stored reflection was printed twice as if independently recalled.
+    waking = result['wakingThoughts']
+    if waking.get('reflection') and waking['reflection'] == result['priorReview'].get('reflection'):
+        waking.pop('reflection')
+        waking['reflectionReference'] = 'priorReview.reflection'
     if owner:
         result['priorOwnerRequests'] = owner
     import procedural_memory
@@ -263,6 +282,13 @@ def payload(config, observation, instance, data, effort):
         schema['properties'] = {k:v for k,v in schema['properties'].items()
                                 if k in ('operation', 'intent', 'reflection', 'continuityNote', 'note', 'remember')}
         schema['properties']['review'] = resident_interface.enum(['stay', 'next', 'rest'])
+        # The waking review variant advertises motion operations that the sleep
+        # apply() path does not execute. Match the actual sleep interface.
+        for variant in schema['properties']['operation']['oneOf']:
+            props = variant['properties']
+            if props['action'].get('enum') == ['review_experience']:
+                for key in ('combineMotion','nameMotion','learnMotion'):props.pop(key,None)
+        schema.pop('$defs',None)  # waking intention-plan definition is unreferenced here
         body['response_format'] = {'type':'json_schema', 'json_schema':{'name':'decision', 'schema':schema}}
     return body, guide, observation, []
 
