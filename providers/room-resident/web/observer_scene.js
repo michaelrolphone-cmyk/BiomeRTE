@@ -321,8 +321,6 @@ export function posePlayer(root,afterPose){
   }
   return {accept,present};
 }
-// A viewer subscribes to a projection, never to the resident's camera
-// feedback loop. Motor control and captures remain consumers on their own.
 export function captureDemand(state) {
   return {eyes:!!(state.execution?.eyeDemand||state.motor||state.fitMotion),
     phone:!!(state.shutter||state.recording||state.execution?.phoneDemand)};
@@ -330,18 +328,27 @@ export function captureDemand(state) {
 export function publisher({resident=false,onDemand=false,localSession=null,report=()=>{}}={}){
   // A resident display stays on this machine. Retain one immutable completed
   // pose while its presentation process is starting or drawing a prior pose.
-  let queued,sequence=0,waitingSequence=0,acknowledged=0,childID=null;
+  let queued,sequence=0,waitingSequence=0,acknowledged=0,childID=null,waitingSource=null,displayedSource=null;
   const poseWaiters=new Set();
   const signalPose=()=>{for(const check of [...poseWaiters])check()};
   function flush(){
     if(!queued||waiting||!ready||!channel)return;
-    waitingSequence=queued.publication;channel.postMessage(queued);waiting=true;queued=undefined;
+    waitingSequence=queued.publication;waitingSource=queued.acceptedPose?.captureSource?.id??null;channel.postMessage(queued);waiting=true;queued=undefined;
   }
   let channel,ready=false,waiting=false,painted=false,beat=0,opened=-Infinity,lastDemand=0,nodes,lastNodeCount;
+  let lastPaint=-Infinity,paintedGeneration,expiry;
+  // A heartbeat or a prior camera's successful upload cannot prove this
+  // camera is receiving images. Allow authority fallback at once on a
+  // camera switch or after several missed one-second still refreshes.
+  function paintedFor(demand){
+    return painted&&(!localSession||!demand||
+      paintedGeneration===demand.id&&performance.now()-lastPaint<4000);
+  }
   const stop=()=>{
+    clearTimeout(expiry);expiry=undefined;
     if(childID)report("channel-stop",{child:childID});
     channel?.postMessage({stop:true});channel?.close();
-    channel=null;ready=waiting=painted=false;nodes=null;queued=undefined;waitingSequence=0;signalPose();
+    channel=null;ready=waiting=painted=false;nodes=null;queued=undefined;waitingSequence=0;waitingSource=displayedSource=null;signalPose();
   };
   function start(){
     if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
@@ -354,8 +361,10 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
         if(data?.error){report('channel-error',{child:childID,error:data.error});console.warn('Independent observer failed:',data.error);stop();return}
         beat=performance.now();
         if(data?.ready){ready=true;waiting=false;report("channel-ready",{child:childID});}
-        if(data?.ack&&waiting){acknowledged=waitingSequence;waiting=false;report("pose-ack",{child:childID,publication:acknowledged});}
-        if(data?.painted)painted=true;
+        if(data?.ack&&waiting){acknowledged=waitingSequence;displayedSource=waitingSource??displayedSource;waitingSource=null;waiting=false;report("pose-ack",{child:childID,publication:acknowledged});}
+        if(data?.painted){
+          painted=true;paintedGeneration=data.generation;lastPaint=beat;
+        }
         flush();signalPose();
       };
       // No opener allows an independent renderer process. The random
@@ -370,19 +379,27 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
     const now=performance.now();
     if(!state.observer&&(!resident||onDemand)){
-      if(channel&&now-lastDemand>(onDemand?8000:30000)){
-        stop();
-        if(onDemand)opened=-Infinity; // Deliberate idle release, not a failed launch.
-      }
+      if(channel&&now-lastDemand>(onDemand?8000:30000)){stop();if(onDemand)opened=-Infinity;}
       return false;
     }
     lastDemand=now;
     // Shader compilation on a heavily loaded Mac can take seconds.
     // Keep the authority serving fallback JPEGs until the first frame.
     // After a synchronous local solve the child's heartbeats may all be
-    // queued behind the current JS task. Let waitForPose yield to the
-    // channel before deciding whether that renderer is still available.
-    if(channel&&!localSession&&now-beat>(painted?6000:50000))stop();
+    // queued behind the current JS task. Recheck after yielding, without
+    // blocking publication or letting a dead display keep its lease forever.
+    if(channel&&now-beat>(painted?6000:50000)){
+      if(!localSession)stop();
+      else if(expiry===undefined){
+        const previous=beat;
+        expiry=setTimeout(()=>{
+          expiry=undefined;
+          if(beat===previous){
+            stop();opened=-Infinity;start();
+          }
+        },1500);
+      }
+    }
     start();
     if(!channel||(!resident&&!ready))return false;
     if(!waiting||resident){
@@ -398,11 +415,11 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
       const packet={...readPose(nodes),state:snapshot,identity,publication:++sequence,immediate:resident||immediate,
         acceptedPose:{poseAt:materialView?.poseAt??Date.now()/1000,bodyClock:materialView?.poseClock??state.clock,materialPending:!!materialView?.pending,captureSource:materialView?.captureSource??null}};
       if(!ready||waiting){queued=structuredClone(packet);report("pose-queued",{child:childID,publication:packet.publication,...packet.acceptedPose});}
-      else{waitingSequence=packet.publication;channel.postMessage(packet);waiting=true;}
+      else{waitingSequence=packet.publication;waitingSource=packet.acceptedPose?.captureSource?.id??null;channel.postMessage(packet);waiting=true;}
     }
-    return painted;
+    return paintedFor(state.observer);
   }
-  // A long solve on either execution host must not starve the ready/ack callback for
+  // The next long local solve must not starve the ready/ack callback for
   // an actually accepted pose. A healthy child may take as long as needed;
   // its existing 50s startup heartbeat lease supplies failure/fallback.
   function waitForPose(){
@@ -425,14 +442,20 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     });
   }
   window.addEventListener('pagehide',stop,{once:true});
-  return {start,publish,stop,waitForPose,get painted(){return painted}};
+  return {start,publish,stop,waitForPose,paintedFor,sourcePins:()=>[waitingSource,displayedSource,queued?.acceptedPose?.captureSource?.id].filter(Boolean),get painted(){return painted}};
 }
 // A retained camera redraw is only the last accepted pose. The physical
 // authority is still solving separately, with its own revision and clock.
 // Complete the real JPEG uploads before re-entering a potentially long solve.
 // Owner feedback leads; lens and eye publication remain their own receipts.
-export async function publishAcceptedFrames({observer,phone,eyes}){
-  for(const publish of [observer,phone,eyes])if(publish)await publish();
+export async function publishAcceptedFrames({observer,phone,eyes,independent=false,shutter=false}){
+  if(!independent){for(const publish of [observer,phone,eyes])if(publish)await publish();return;}
+  // Each producer snapshots actual pixels and immutable source/camera metadata
+  // synchronously before yielding to JPEG/HTTP. Only a real shutter requires
+  // the parent to await its delivery; a slow preview must not stall physics.
+  const started=[observer,phone,eyes].map(publish=>{try{return publish?Promise.resolve(publish()):null;}catch(error){return Promise.reject(error);}});
+  for(const [i,task] of started.entries())if(task&&!(shutter&&i===1))void task.catch(console.warn);
+  if(shutter&&started[1])await started[1];
 }
 export function samePresentationCamera(a,b){
   return !!a&&!!b&&['id','lens','yaw','pitch','zoom','aspect','panX','panY','dermisContrast'].every(key=>(a[key]??null)===(b[key]??null));
@@ -481,7 +504,7 @@ export function presentationChannel(nonce,receive,close,resident=false){
     catch(e){finish(e)}
   };
   channel.postMessage({ready:true});
-  finish.painted=()=>{if(!closed)channel.postMessage({painted:true})};
+  finish.painted=generation=>{if(!closed)channel.postMessage({painted:true,generation})};
   return finish;
 }
 

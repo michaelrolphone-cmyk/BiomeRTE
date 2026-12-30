@@ -48,7 +48,13 @@ def receive(world, data, now, source='renderer'):
             or data.get('outfit') != s['outfit'] or type(clock) not in (int, float)
             or data.get('fitMotionId', '') != (world.fit.motion or {}).get('id', '')):
         return False
-    lag = s['clock'] + (0. if s['paused'] else max(0., now - s['time'])) - clock
+    # Passive body proposals and receipts use the accepted material owner
+    # clock. Wall seconds consumed computing it are not elapsed motion.
+    checkpoint=s.get('_wardrobeCheckpoint') or {}
+    passive=not action and not world.fit.motion and checkpoint.get('sha256')
+    accepted=checkpoint.get('frameClock')
+    reference=max(s['clock'],accepted) if passive and type(accepted) in (int,float) and math.isfinite(accepted) else s['clock']+(0. if s['paused'] else max(0.,now-s['time']))
+    lag=reference-clock
     if not -.05 <= lag <= 1.5:
         return False
     prior = getattr(world, 'fit_source', None)
