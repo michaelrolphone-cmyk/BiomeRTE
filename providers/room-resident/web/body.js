@@ -1,3 +1,4 @@
+import {acceptedPassiveInterval} from './physical_recovery.js';
 // The resident's pose is expressed in metres relative to her feet. +Y is up,
 // +Z is forward. Both the built-in character and imported skins use this pose.
 import * as T from 'three';
@@ -1283,7 +1284,7 @@ async function bindPortrait(gltf,physics,kit){
         readings[key]=edits[name][axis]/range[axis];
       }
     }
-    const coat=outfitSlots(outfit).top==='Blush',elapsed=time-previousTime;
+    const coat=outfitSlots(outfit).top==='Blush',passiveInterval=acceptedPassiveInterval(state,time),elapsed=passiveInterval??(time-previousTime);
     // A slow live renderer can take longer than a playback seek threshold.
     // Bound its integration step below, preserving the current drape even
     // if every frame takes longer than 1.5 seconds.
@@ -1296,7 +1297,9 @@ async function bindPortrait(gltf,physics,kit){
     // An absent timestamp would otherwise ask awake tactile tissue to
     // substitute wall time, which includes loading the portrait.
     const observed=fabric?.firstInterval??elapsed;
-    const dt=dermis.frameTime(observed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
+    const naturalInterval=fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15));
+    const retainedInterval=!reset&&fabric&&state.silk?passiveInterval:null;
+    const dt=dermis.frameTime(retainedInterval??observed,retainedInterval??naturalInterval,reset);
     previousTime=time;
     // Silk writes free vertices directly in the same frame as its joint
     // matrices. Apply the room transform just once, after all contacts,
