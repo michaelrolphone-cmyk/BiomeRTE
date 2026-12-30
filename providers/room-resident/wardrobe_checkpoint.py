@@ -4,7 +4,7 @@ A snapshot is a private opaque physical checkpoint; never include its arrays
 in World state, model prompts, owner-facing state or media. Its identity is the
 coherent accepted body/material boundary, not a current wall-clock target.
 """
-import gzip,hashlib,json,math,sqlite3,base64,io,binascii,struct,os,tempfile
+import gzip,hashlib,json,math,sqlite3,base64,io,binascii,struct,os,tempfile,mmap
 from pathlib import Path
 from copy import deepcopy
 import articulation,physical_state
@@ -90,32 +90,94 @@ def prepare(row):
 
 _WIDTH={'Float32Array':4,'Float64Array':8,'Int32Array':4,'Int16Array':2,'Int8Array':1,'Uint32Array':4,'Uint16Array':2,'Uint8Array':1,'Uint8ClampedArray':1}
 
-def binary_parts(raw):
+def _full_parts(raw,metadata=True):
     raw=memoryview(raw)
     if len(raw)<12 or bytes(raw[:4])!=b'BRP1':raise ValueError('Invalid binary checkpoint')
     m,n=struct.unpack_from('<II',raw,4);start=12+4*n
     if start+m>len(raw):raise ValueError('Invalid binary metadata')
-    meta=json.loads(raw[start:start+m].tobytes());offset=start+m;parts=[]
+    meta=json.loads(raw[start:start+m].tobytes()) if metadata else None
+    offset=start+m;parts=[]
     for i in range(n):
         size=struct.unpack_from('<I',raw,12+4*i)[0]
         if offset+size>len(raw):raise ValueError('Invalid binary array span')
         parts.append(raw[offset:offset+size]);offset+=size
     if offset!=len(raw):raise ValueError('Unexpected binary bytes')
+    return meta,parts
+
+def delta_identity(raw):
+    if bytes(raw[:4])!=b'BRD1':return None
+    if len(raw)<76:raise ValueError('Invalid binary delta')
+    digest=bytes(raw[12:76]).decode('ascii')
+    if len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):raise ValueError('Invalid binary delta base')
+    return digest
+
+def binary_parts(raw,base=None,*,validate_only=False,base_lengths=None):
+    raw=memoryview(raw);base_digest=delta_identity(raw)
+    if base_digest is None:
+        meta,parts=_full_parts(raw)
+        lengths=[len(p) for p in parts]
+    else:
+        if base_lengths is not None and validate_only:
+            prior=None
+        else:
+            if base is None:raise ValueError('Missing exact binary base')
+            _,prior=_full_parts(base,False)
+            base_lengths=[len(p) for p in prior]
+        m,n=struct.unpack_from('<II',raw,4);start=76+12*n
+        if start+m>len(raw):raise ValueError('Invalid binary delta metadata')
+        meta=json.loads(raw[start:start+m].tobytes());offset=start+m;parts=[];lengths=[]
+        for i in range(n):
+            length,size,mode=struct.unpack_from('<III',raw,76+12*i)
+            if offset+size>len(raw):raise ValueError('Invalid binary delta span')
+            lengths.append(length)
+            if mode==1:
+                if size!=length:raise ValueError('Invalid raw delta span')
+                if not validate_only:parts.append(raw[offset:offset+size])
+            else:
+                if i>=len(base_lengths) or base_lengths[i]!=length:raise ValueError('Changed binary base part shape')
+                if mode==0:
+                    if size:raise ValueError('Invalid unchanged delta span')
+                    if not validate_only:parts.append(prior[i])
+                else:
+                    count=(length+31)//32;mask_bytes=4*count
+                    if mode!=2 or size<mask_bytes or size>=length:raise ValueError('Invalid sparse delta span')
+                    masks=raw[offset:offset+mask_bytes]
+                    if count and length%32 and struct.unpack_from('<I',masks,mask_bytes-4)[0]>>(length%32):raise ValueError('Invalid sparse delta index')
+                    if int.from_bytes(masks,'little').bit_count()!=size-mask_bytes:raise ValueError('Invalid sparse delta length')
+                    if not validate_only:
+                        out=bytearray(prior[i])
+                        try:import numpy as np
+                        except ImportError:np=None
+                        if np is not None:
+                            # Exact byte XOR, never floating-point conversion.
+                            mask=np.unpackbits(np.frombuffer(masks,dtype=np.uint8),bitorder='little')[:length].view(np.bool_)
+                            dst=np.frombuffer(out,dtype=np.uint8)
+                            dst[mask]^=np.frombuffer(raw[offset+mask_bytes:offset+size],dtype=np.uint8)
+                        else:
+                            cursor=offset+mask_bytes
+                            for k,(bits,) in enumerate(struct.iter_unpack('<I',masks)):
+                                while bits:
+                                    bit=bits&-bits;j=bit.bit_length()-1
+                                    out[32*k+j]^=raw[cursor];cursor+=1;bits^=bit
+                        parts.append(memoryview(out))
+            offset+=size
+        if offset!=len(raw):raise ValueError('Unexpected binary delta bytes')
+        if sum(lengths)+12+4*n+m>LIMIT:raise ValueError('Expanded binary checkpoint exceeds inherited resource envelope')
     def check(x):
         if isinstance(x,list):
             for v in x:check(v)
         elif isinstance(x,dict):
             if x.get('$room') in _WIDTH:
                 k=x.get('part');count=x.get('length')
-                if type(k) is not int or not 0<=k<len(parts) or type(count) is not int or count<0 or len(parts[k])!=count*_WIDTH[x['$room']]:
+                if type(k) is not int or not 0<=k<len(lengths) or type(count) is not int or count<0 or lengths[k]!=count*_WIDTH[x['$room']]:
                     raise ValueError('Invalid binary array descriptor')
             else:
                 for v in x.values():check(v)
     check(meta)
-    return meta,parts
+    return meta,None if validate_only else parts
 
-def binary_materialize(raw):
-    meta,parts=binary_parts(raw)
+def binary_materialize(raw,base=None):
+    meta,parts=binary_parts(raw,base)
     def expand(x):
         if isinstance(x,list):return [expand(v) for v in x]
         if isinstance(x,dict):
@@ -132,6 +194,28 @@ def _binary_file(data,digest):
     if not isinstance(digest,str) or len(digest)!=64 or any(c not in '0123456789abcdef' for c in digest):raise ValueError('Invalid patch digest')
     return Path(data)/'.wardrobe-patches'/(digest+'.bin')
 
+_validated_base=None
+
+def validated_base_lengths(path,digest):
+    # One currently used immutable full source. Its actual file identity
+    # fences reuse; a changed inode, size or write time requires new byte
+    # verification. Recovery always verifies retained bytes independently.
+    global _validated_base
+    with path.open('rb') as f:
+        st=os.fstat(f.fileno())
+        key=(str(path),digest,st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+        if _validated_base and _validated_base[0]==key:return _validated_base[1]
+        malformed=False
+        with mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as base:
+            try:
+                if _sha(base)!=digest:raise ValueError('Changed binary base bytes')
+                _,parts=_full_parts(base,False);lengths=tuple(len(p) for p in parts);del parts
+            except (TypeError,ValueError,KeyError,OverflowError,struct.error):
+                malformed=True
+        if malformed:raise ValueError('Invalid binary base')
+        _validated_base=(key,lengths)
+        return lengths
+
 def prepare_binary_request(raw,data):
     # One request and one immutable file: no base64/gzip copy of the dynamic
     # arrays, no second SQLite BLOB write. Exact owner/frame validation is
@@ -141,12 +225,25 @@ def prepare_binary_request(raw,data):
         m=struct.unpack_from('<I',raw,0)[0]
         if not 0<m<len(raw)-4:raise ValueError('Invalid binary request')
         packet=json.loads(raw[4:m+4]);row=packet['wardrobeState'];part=row['interactive'];payload=memoryview(raw)[m+4:]
-        if set(part)-{'anchorDigest','patchDigest','patchEncoding','anchorPacked'} or part.get('patchEncoding')!='binary/1' or row.get('blob') is not None or row.get('packed') is not None:raise ValueError('Invalid binary reference')
-        ad,pd=part['anchorDigest'],part['patchDigest']
+        transport=part.get('patchEncoding')
+        if set(part)-{'anchorDigest','patchDigest','patchEncoding','anchorPacked','baseDigest'} or transport not in ('binary/1','binary/2') or row.get('blob') is not None or row.get('packed') is not None:raise ValueError('Invalid binary reference')
+        ad,pd=part['anchorDigest'],part['patchDigest'];base_digest=delta_identity(payload)
+        actual=_sha(payload)
+        if transport=='binary/2':
+            # The authenticated renderer transfers an immutable binary Blob.
+            # One actual content hash here supplies its accepted identity,
+            # rather than forcing a second contiguous copy in the renderer.
+            if pd is not None or row.get('sha256') is not None:raise ValueError('Invalid assigned binary identity')
+            pd=actual;part['patchDigest']=pd;part['patchEncoding']='binary/1';row['sha256']=_sha((ad+':'+pd).encode())
         dest=_binary_file(data,pd);_binary_file(data,ad)
         digest=_sha((ad+':'+pd).encode())
-        if digest!=row['sha256'] or _sha(payload)!=pd:raise ValueError('Changed binary checkpoint')
-        meta,_=binary_parts(payload)
+        if digest!=row['sha256'] or actual!=pd:raise ValueError('Changed binary checkpoint')
+        if base_digest!=part.get('baseDigest'):raise ValueError('Changed binary delta base identity')
+        if base_digest:
+            base_path=_binary_file(data,base_digest)
+            lengths=validated_base_lengths(base_path,base_digest)
+            meta,_=binary_parts(payload,validate_only=True,base_lengths=lengths)
+        else:meta,_=binary_parts(payload,validate_only=True)
         if meta.get('format')!=FORMAT or (meta.get('pattern') or {}).get('format')!='wardrobe-interactive-pattern/1' or not isinstance(meta.get('native'),dict):raise ValueError('Invalid binary wardrobe shape')
         anchor=None
         if 'anchorPacked' in part:
@@ -229,7 +326,13 @@ def store(world,row,portrait,*,prepared=_UNPREPARED):
                     matched=parsed['signature']
                     world.db.execute('INSERT OR IGNORE INTO wardrobe_anchor_identity VALUES(?,?)',(ad,matched))
                 if matched!=signature:return False
-                compact=dict(anchorDigest=ad,patchDigest=pd,anchorBytes=known[0],**({'patchEncoding':'binary/1'} if binary_temp else {}))
+                base_digest=row['interactive'].get('baseDigest')
+                if base_digest:
+                    if not binary_temp or base_digest==pd:return False
+                    init_interactive_patches(world.db)
+                    owner=world.db.execute('SELECT length(payload) FROM wardrobe_interactive_patch WHERE digest=?',(base_digest,)).fetchone()
+                    if not owner or owner[0]!=0 or world.db.execute('SELECT 1 FROM wardrobe_interactive_delta WHERE digest=?',(base_digest,)).fetchone():return False
+                compact=dict(anchorDigest=ad,patchDigest=pd,anchorBytes=known[0],**({'patchEncoding':'binary/1'} if binary_temp else {}),**({'baseDigest':base_digest} if base_digest else {}))
         # Keep the previous verified material+body boundary if anything fails.
         prior=deepcopy(a.get('physicalFrame'))
         if moving and not physical_state.capture(s,a,{'physicalEpoch':frame['epoch'],'physicalFrame':frame}):return False
@@ -248,6 +351,10 @@ def store(world,row,portrait,*,prepared=_UNPREPARED):
                         try:os.fsync(dfd)
                         finally:os.close(dfd)
                     world.db.execute('INSERT OR IGNORE INTO wardrobe_interactive_patch VALUES(?,?,?)',(compact['patchDigest'],size,packed))
+                    if compact.get('baseDigest'):
+                        world.db.execute('INSERT OR IGNORE INTO wardrobe_interactive_delta VALUES(?,?)',(compact['patchDigest'],compact['baseDigest']))
+                        actual=world.db.execute('SELECT base FROM wardrobe_interactive_delta WHERE digest=?',(compact['patchDigest'],)).fetchone()
+                        if not actual or actual[0]!=compact['baseDigest']:raise ValueError('Changed immutable binary base')
                     packed=b'' # Current owner references the same immutable patch used by captures.
                 world.db.execute('INSERT OR REPLACE INTO wardrobe_physical_checkpoint VALUES(1,?,?)',(_json(marker),packed))
         except BaseException:
@@ -262,6 +369,7 @@ def store(world,row,portrait,*,prepared=_UNPREPARED):
 
 def init_interactive_patches(db):
     db.execute('CREATE TABLE IF NOT EXISTS wardrobe_interactive_patch (digest TEXT PRIMARY KEY, bytes INTEGER NOT NULL, payload BLOB NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS wardrobe_interactive_delta (digest TEXT PRIMARY KEY, base TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS owner_capture_source_wardrobe (source TEXT PRIMARY KEY, anchor TEXT NOT NULL, patch TEXT NOT NULL)')
 
 def pin_interactive_source(db,source,marker):
@@ -274,6 +382,15 @@ def pin_interactive_source(db,source,marker):
     db.execute('INSERT OR IGNORE INTO owner_capture_source_wardrobe VALUES(?,?,?)',(source,part['anchorDigest'],part['patchDigest']))
     actual=db.execute('SELECT anchor,patch FROM owner_capture_source_wardrobe WHERE source=?',(source,)).fetchone()
     if tuple(actual)!=(part['anchorDigest'],part['patchDigest']):raise ValueError('Changed accepted wardrobe reference')
+
+def read_delta_base(db,raw,digest):
+    base_digest=delta_identity(raw)
+    if not base_digest:return None
+    row=db.execute('SELECT base FROM wardrobe_interactive_delta WHERE digest=?',(digest,)).fetchone()
+    if not row or row[0]!=base_digest:raise ValueError('Missing retained binary base identity')
+    base=_binary_file(_db_data(db),base_digest).read_bytes()
+    if _sha(base)!=base_digest or base[:4]!=b'BRP1':raise ValueError('Changed retained binary base')
+    return base
 
 def read_interactive_source(db,source,reference):
     row=db.execute('SELECT anchor,patch FROM owner_capture_source_wardrobe WHERE source=?',(source,)).fetchone()
@@ -290,7 +407,7 @@ def read_interactive_source(db,source,reference):
     else:
         raw=_binary_file(_db_data(db),pd).read_bytes()
         if len(raw)!=b[0] or _sha(raw)!=pd:raise ValueError('Changed retained binary wardrobe bytes')
-        patch=binary_materialize(raw)
+        patch=binary_materialize(raw,read_delta_base(db,raw,pd))
     return unpack(a,ad),patch
 
 def prune_interactive(db):
@@ -298,8 +415,16 @@ def prune_interactive(db):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wardrobe_interactive_anchor'").fetchone():return
     item=db.execute('SELECT marker FROM wardrobe_physical_checkpoint WHERE id=1').fetchone()
     part=(json.loads(item[0]).get('interactive') or {}) if item else {}
-    obsolete=db.execute("SELECT digest FROM wardrobe_interactive_patch WHERE digest<>? AND digest NOT IN (SELECT patch FROM owner_capture_source_wardrobe) AND length(payload)=0",(part.get('patchDigest',''),)).fetchall()
-    db.execute("DELETE FROM wardrobe_interactive_patch WHERE digest<>? AND digest NOT IN (SELECT patch FROM owner_capture_source_wardrobe)",(part.get('patchDigest',''),))
+    init_interactive_patches(db)
+    current=part.get('patchDigest','')
+    # Current and every original shutter pin their direct full base.
+    # A base cannot itself be a delta; therefore no recursive retention
+    # or chain traversal is required at recovery or pruning.
+    keep="SELECT patch FROM owner_capture_source_wardrobe UNION SELECT base FROM wardrobe_interactive_delta WHERE digest=? OR digest IN (SELECT patch FROM owner_capture_source_wardrobe)"
+    where=f"digest<>? AND digest NOT IN ({keep})"
+    obsolete=db.execute(f"SELECT digest FROM wardrobe_interactive_patch WHERE {where} AND length(payload)=0",(current,current)).fetchall()
+    db.execute(f"DELETE FROM wardrobe_interactive_patch WHERE {where}",(current,current))
+    db.execute("DELETE FROM wardrobe_interactive_delta WHERE digest NOT IN (SELECT digest FROM wardrobe_interactive_patch)")
     db.execute("DELETE FROM wardrobe_interactive_anchor WHERE digest<>? AND digest NOT IN (SELECT anchor FROM owner_capture_source_wardrobe)",(part.get('anchorDigest',''),))
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wardrobe_anchor_identity'").fetchone():
         db.execute("DELETE FROM wardrobe_anchor_identity WHERE digest NOT IN (SELECT digest FROM wardrobe_interactive_anchor)")
@@ -334,13 +459,16 @@ def load_current(world,portrait):
         if not anchor:return None
         packed=item[0]
         if marker['interactive'].get('patchEncoding')=='binary/1':
-            try:packed=_binary_file(_db_data(world.db),marker['interactive']['patchDigest']).read_bytes()
-            except FileNotFoundError:return None
+            try:
+                packed=_binary_file(_db_data(world.db),marker['interactive']['patchDigest']).read_bytes()
+                base=read_delta_base(world.db,packed,marker['interactive']['patchDigest'])
+                if delta_identity(packed)!=marker['interactive'].get('baseDigest'):return None
+            except (FileNotFoundError,ValueError):return None
         elif not packed:
             row=world.db.execute('SELECT payload FROM wardrobe_interactive_patch WHERE digest=?',(marker['interactive']['patchDigest'],)).fetchone()
             if not row:return None
             packed=row[0]
-        return marker,packed,anchor[0]
+        return (marker,packed,anchor[0],base) if marker['interactive'].get('baseDigest') else (marker,packed,anchor[0])
     return marker,item[0]
 
 def decode_current(item):
@@ -357,7 +485,13 @@ def decode_current(item):
             if len(raw)!=marker['bytes'] or len(raw)>LIMIT or _sha(raw)!=pd or _sha((ad+':'+pd).encode())!=marker['sha256']:return None
             with gzip.GzipFile(fileobj=io.BytesIO(item[2])) as f:anchor=f.read(LIMIT+1)
             if len(anchor)!=part['anchorBytes'] or len(anchor)>LIMIT or _sha(anchor)!=ad:return None
-            return dict(sha256=marker['sha256'],frameClock=marker['frameClock'],frameElapsed=marker['frameElapsed'],pose=marker['pose'],interactive=dict(anchorDigest=ad,patchDigest=pd,anchorBlob=anchor.decode(),**({'patchEncoding':'binary/1','patchBinary':base64.b64encode(raw).decode()} if binary else {'patchBlob':raw.decode()})))
+            extra={}
+            if binary and part.get('baseDigest'):
+                base=item[3]
+                if _sha(base)!=part['baseDigest'] or delta_identity(raw)!=part['baseDigest']:return None
+                binary_parts(raw,base,validate_only=True)
+                extra=dict(baseDigest=part['baseDigest'],baseBinary=base64.b64encode(base).decode())
+            return dict(sha256=marker['sha256'],frameClock=marker['frameClock'],frameElapsed=marker['frameElapsed'],pose=marker['pose'],interactive=dict(anchorDigest=ad,patchDigest=pd,anchorBlob=anchor.decode(),**({'patchEncoding':'binary/1','patchBinary':base64.b64encode(raw).decode(),**extra} if binary else {'patchBlob':raw.decode()})))
         if len(raw)!=marker['bytes'] or len(raw)>LIMIT or _sha(raw)!=marker['sha256']:return None
         return dict(sha256=marker['sha256'],frameClock=marker['frameClock'],frameElapsed=marker['frameElapsed'],pose=marker['pose'],blob=raw.decode('utf-8'))
     except (TypeError,ValueError,KeyError,OverflowError,OSError,EOFError):return None

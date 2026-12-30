@@ -1,4 +1,4 @@
-import {encodePhysicalValue,decodePhysicalValue,mergeInteractivePattern,encodePhysicalBinary,decodePhysicalBinary,restorePhysical,cutOrigin} from './host_checkpoint.js';
+import {encodePhysicalValue,decodePhysicalValue,mergeInteractivePattern,encodePhysicalBinary,encodePhysicalDelta,physicalDeltaBase,decodePhysicalBinary,restorePhysical,cutOrigin} from './host_checkpoint.js';
 import {nativeContactSolver} from './native_contact_client.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
 import {LocalPhysicalDriver} from './textile_local_trial.js';
@@ -2405,7 +2405,7 @@ async function mount(){
   const physicalRecovery=new PhysicalRecovery();
   const byteDigest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
   const wardrobeDigest=blob=>byteDigest(new TextEncoder().encode(blob));
-  let wardrobeCache=null,wardrobeLastAck=null,wardrobeRestoreTiming=null,wardrobeAnchor=null;
+  let wardrobeCache=null,wardrobeLastAck=null,wardrobeRestoreTiming=null,wardrobeAnchor=null,wardrobeBase=null;
   async function packWardrobe(blob){
     const z=new Uint8Array(await new Response(new Blob([blob]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
     let packed='';for(let i=0;i<z.length;i+=8192)packed+=String.fromCharCode(...z.subarray(i,i+8192));
@@ -2418,17 +2418,22 @@ async function mount(){
     if(wardrobeCache?.key!==key){
       const started=performance.now(),material=body.interactiveWardrobeCheckpoint();if(!material)return null;
       const anchor=material.interactiveAnchor;delete material.interactiveAnchor;
-      const binary=anchor?encodePhysicalBinary(material):null;
+      // Local CPU full binary currently wins measured total custody cost.
+      // A host may explicitly choose tested delta transport when its
+      // actual transfer/retention measurements justify compression.
+      const useDelta=state.execution?.checkpointTransport==='delta/1';
+      const previousBase=useDelta&&anchor&&wardrobeAnchor?.blob===anchor&&wardrobeBase?.anchorDigest===wardrobeAnchor.digest?wardrobeBase:null;
+      const encoded=anchor?(useDelta?encodePhysicalDelta(material,previousBase):{blob:encodePhysicalBinary(material),delta:false}):null,binary=encoded?.blob??null;
       const blob=binary?null:JSON.stringify(encodePhysicalValue(material)),captureMs=performance.now()-started,packStart=performance.now();
       const part=binary?{size:binary.size}:await packWardrobe(blob);
       if(anchor&&wardrobeAnchor?.blob!==anchor){
-        const fresh=await packWardrobe(anchor);wardrobeAnchor={blob:anchor,digest:await wardrobeDigest(anchor),...fresh,durable:false};
+        const fresh=await packWardrobe(anchor);wardrobeAnchor={blob:anchor,digest:await wardrobeDigest(anchor),...fresh,durable:false};wardrobeBase=null;
       }
-      const packMs=performance.now()-packStart,digestStart=performance.now(),pd=binary?await byteDigest(await binary.arrayBuffer()):await wardrobeDigest(blob);
-      const sha256=anchor?await wardrobeDigest(wardrobeAnchor.digest+':'+pd):pd;
-      const interactive=anchor?{anchorDigest:wardrobeAnchor.digest,patchDigest:pd,patchEncoding:'binary/1',...(!wardrobeAnchor.durable?{anchorPacked:wardrobeAnchor.packed}:{})}:null;
+      const packMs=performance.now()-packStart,digestStart=performance.now(),binaryBytes=binary&&useDelta&&!encoded.delta?await binary.arrayBuffer():null,assigned=!!binary&&!binaryBytes,pd=assigned?null:binary?await byteDigest(binaryBytes):await wardrobeDigest(blob);
+      const sha256=assigned?null:anchor?await wardrobeDigest(wardrobeAnchor.digest+':'+pd):pd;
+      const interactive=anchor?{anchorDigest:wardrobeAnchor.digest,patchDigest:pd,patchEncoding:assigned?'binary/2':'binary/1',...(encoded.delta?{baseDigest:encoded.baseDigest}:{}),...(!wardrobeAnchor.durable?{anchorPacked:wardrobeAnchor.packed}:{})}:null;
       if(frameTiming)frameTiming.wardrobeEncodeMs=(frameTiming.wardrobeEncodeMs??0)+performance.now()-started;
-      wardrobeCache={key,sha256,packed:part.packed,binary,interactive,frameClock:frame.clock,revision:state.roomRevision,patternSignature:material.pattern.signature,durable:false,timing:{captureMs,packMs,digestMs:performance.now()-digestStart,rawBytes:(binary?.size??blob.length)+(interactive?.anchorPacked?anchor.length:0),packedBytes:part.size+(interactive?.anchorPacked?wardrobeAnchor.size:0)}};
+      wardrobeCache={key,sha256,packed:part.packed,binary,fullBytes:binaryBytes,interactive,frameClock:frame.clock,revision:state.roomRevision,patternSignature:material.pattern.signature,durable:false,timing:{captureMs,packMs,digestMs:performance.now()-digestStart,rawBytes:(binary?.size??blob.length)+(interactive?.anchorPacked?anchor.length:0),packedBytes:part.size+(interactive?.anchorPacked?wardrobeAnchor.size:0)}};
     }
     return {identity:{revision:state.roomRevision,actionId:state.actionId||'',portraitDigest:state.portraitDigest,
       outfit:state.outfit,patternVersion:state.outfitPatternVersion,fit:state.wardrobeFitScales??null,
@@ -2441,17 +2446,29 @@ async function mount(){
     const start=performance.now(),clientTiming={...((packet.wardrobeState?.packed||packet.wardrobeState?.interactive)?wardrobeCache?.timing:{}),...(wardrobeRestoreTiming??{}),...(wardrobeLastAck?{previousAckMs:wardrobeLastAck.ms}:{})};
     const metadata=JSON.stringify({...packet,clientTiming});
     let payload=metadata,contentType='application/json';
-    if(packet.wardrobeState?.interactive?.patchEncoding==='binary/1'){
-      if(!wardrobeCache?.binary||wardrobeCache.sha256!==packet.wardrobeState.sha256)throw Error('Missing exact binary wardrobe owner');
+    const assigned=packet.wardrobeState?.interactive?.patchEncoding==='binary/2';
+    if(assigned||packet.wardrobeState?.interactive?.patchEncoding==='binary/1'){
+      if(!wardrobeCache?.binary||wardrobeCache.sha256!==packet.wardrobeState.sha256||wardrobeCache.frameClock!==packet.wardrobeState.frame.clock||wardrobeCache.revision!==packet.wardrobeState.identity.revision)throw Error('Missing exact binary wardrobe owner');
       const meta=new TextEncoder().encode(metadata),header=new Uint8Array(4);new DataView(header.buffer).setUint32(0,meta.length,true);
       payload=new Blob([header,meta,wardrobeCache.binary]);contentType='application/vnd.biomerte.wardrobe-binary';
     }
     const receipt=await api('/api/wardrobe-checkpoint',{method:'PUT',headers:{'Content-Type':contentType},body:payload}).then(r=>r.json());
     wardrobeLastAck={ms:performance.now()-start};if(frameTiming){frameTiming.wardrobeMs=(frameTiming.wardrobeMs??0)+wardrobeLastAck.ms;frameTiming.wardrobeCommits=(frameTiming.wardrobeCommits??0)+1;}wardrobeRestoreTiming=null;metrics.wardrobeCheckpointTiming={...clientTiming,ackMs:wardrobeLastAck.ms,server:receipt?.timing};
-    const ok=receipt?.accepted&&(!packet.wardrobeState||receipt.sha256===packet.wardrobeState.sha256);
+    let assignedMatch=false;
+    if(assigned&&receipt?.accepted&&typeof receipt.patchDigest==='string'&&/^[0-9a-f]{64}$/.test(receipt.patchDigest)&&
+       wardrobeCache?.sha256===null&&wardrobeCache.frameClock===packet.wardrobeState.frame.clock){
+      assignedMatch=await wardrobeDigest(packet.wardrobeState.interactive.anchorDigest+':'+receipt.patchDigest)===receipt.sha256;
+      if(assignedMatch){wardrobeCache.sha256=receipt.sha256;wardrobeCache.interactive={...wardrobeCache.interactive,patchDigest:receipt.patchDigest,patchEncoding:'binary/1'};}
+    }
+    const ok=receipt?.accepted&&(assigned?assignedMatch:(!packet.wardrobeState||receipt.sha256===packet.wardrobeState.sha256));
     if(ok&&packet.wardrobeState&&wardrobeCache?.sha256===receipt.sha256){
       wardrobeCache.durable=true;
-      if(wardrobeCache.interactive&&wardrobeAnchor?.digest===wardrobeCache.interactive.anchorDigest)wardrobeAnchor.durable=true;
+      if(wardrobeCache.interactive&&wardrobeAnchor?.digest===wardrobeCache.interactive.anchorDigest){
+        wardrobeAnchor.durable=true;
+        // Only the actual accepted complete packet becomes a base. Every
+        // subsequent delta is independent of other intermediate packets.
+        if(wardrobeCache.fullBytes)wardrobeBase={...physicalDeltaBase(wardrobeCache.interactive.patchDigest,wardrobeCache.fullBytes),anchorDigest:wardrobeAnchor.digest};
+      }
     }
     return ok;
   }
@@ -2461,13 +2478,18 @@ async function mount(){
     if(!reply.available)return state;
     const row=reply.checkpoint,decodeStart=performance.now();
     if(row.interactive){
-      const {anchorBlob,patchBlob,anchorDigest,patchDigest,patchEncoding,patchBinary}=row.interactive;
+      const {anchorBlob,patchBlob,anchorDigest,patchDigest,patchEncoding,patchBinary,baseDigest,baseBinary}=row.interactive;
       if(patchEncoding==='binary/1')row.binaryBytes=Uint8Array.from(atob(patchBinary),c=>c.charCodeAt(0));
+      if(baseDigest){
+        const baseBytes=Uint8Array.from(atob(baseBinary),c=>c.charCodeAt(0));
+        if(await byteDigest(baseBytes)!==baseDigest)throw Error('Durable wardrobe base bytes changed');
+        row.binaryBase=physicalDeltaBase(baseDigest,baseBytes);
+      }
       if(await wardrobeDigest(anchorBlob)!==anchorDigest||(row.binaryBytes?await byteDigest(row.binaryBytes):await wardrobeDigest(patchBlob))!==patchDigest||await wardrobeDigest(anchorDigest+':'+patchDigest)!==row.sha256)throw Error('Durable interactive wardrobe bytes changed');
     }else if(await wardrobeDigest(row.blob)!==row.sha256)throw Error('Durable wardrobe bytes changed');
     if(state.actionId&&Number.isFinite(state.physicalElapsed)&&(row.frameElapsed!==state.physicalElapsed||row.frameClock!==state.clock))
       throw new DOMException('Durable wardrobe boundary changed','AbortError');
-    const decoded=row.binaryBytes?decodePhysicalBinary(row.binaryBytes):decodePhysicalValue(JSON.parse(row.interactive?.patchBlob??row.blob));
+    const decoded=row.binaryBytes?decodePhysicalBinary(row.binaryBytes,row.binaryBase):decodePhysicalValue(JSON.parse(row.interactive?.patchBlob??row.blob));
     if(row.interactive){
       const anchor=decodePhysicalValue(JSON.parse(row.interactive.anchorBlob)),patch=decoded.pattern;
       decoded.pattern=mergeInteractivePattern(anchor,patch,decoded.native);

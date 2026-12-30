@@ -32,7 +32,7 @@ function encode(x,parts=null){
   if(ArrayBuffer.isView(x)){
     const type=x.constructor.name;
     requireState(Object.hasOwn(arrays,type),type);
-    if(type.startsWith('Float'))requireState(x.every(Number.isFinite),'nonfinite '+type);
+    if(type.startsWith('Float'))for(let i=0;i<x.length;i++)if(!Number.isFinite(x[i]))throw RangeError('Physical checkpoint mismatch: nonfinite '+type);
     const bytes=littleEndian(bytesOf(x),x.BYTES_PER_ELEMENT);
     if(parts){const part=parts.length;parts.push(bytes);return {$room:type,length:x.length,part};}
     let data='';
@@ -66,7 +66,7 @@ function decode(x,parts=null){
   if(type==='-0')return -0;
   if(type==='dict')return Object.assign(Object.create(null),decode(x.data,parts));
   if(type==='set')return new Set(decode(x.data,parts));
-  if(type==='map')return new Map(decode(x.data));
+  if(type==='map')return new Map(decode(x.data,parts));
   if(type==='plane')return new T.Plane(decode(x.normal,parts),decode(x.constant,parts));
   if(type==='points'){
     const a=decode(x.data,parts);
@@ -80,11 +80,11 @@ function decode(x,parts=null){
   }
   requireState(Object.hasOwn(arrays,type),'array type');
   const C=arrays[type];
-  const bytes=parts?parts[x.part]?.slice():Uint8Array.from(atob(x.data),c=>c.charCodeAt(0));
+  const bytes=parts?(parts[x.part]&&new Uint8Array(parts[x.part])):Uint8Array.from(atob(x.data),c=>c.charCodeAt(0));
   requireState(bytes instanceof Uint8Array,'binary array part');
   requireState(bytes.byteLength===x.length*C.BYTES_PER_ELEMENT,'array size');
   const row=new C(littleEndian(bytes,C.BYTES_PER_ELEMENT).buffer);
-  if(type.startsWith('Float'))requireState(row.every(Number.isFinite),'nonfinite '+type);
+  if(type.startsWith('Float'))for(let i=0;i<row.length;i++)if(!Number.isFinite(row[i]))throw RangeError('Physical checkpoint mismatch: nonfinite '+type);
   return row;
 }
 
@@ -497,14 +497,18 @@ export function mergeInteractivePattern(anchor,patch,native=null){
 
 // Same portable physical codec, with byte arrays retained as binary parts
 // instead of roundtripping base64 and gzip through two local processes.
-export function encodePhysicalBinary(value){
- const parts=[],meta=new TextEncoder().encode(JSON.stringify(encode(value,parts)));
+const physicalBlob=(rows)=>new Blob(rows,{type:'application/vnd.biomerte.physical-binary'});
+function fullPhysicalBinary(meta,parts){
  const header=new Uint8Array(12+4*parts.length),view=new DataView(header.buffer);
  header.set([66,82,80,49]);view.setUint32(4,meta.length,true);view.setUint32(8,parts.length,true);
  for(let i=0;i<parts.length;i++)view.setUint32(12+4*i,parts[i].byteLength,true);
- return new Blob([header,meta,...parts],{type:'application/vnd.biomerte.physical-binary'});
+ return physicalBlob([header,meta,...parts]);
 }
-export function decodePhysicalBinary(value){
+export function encodePhysicalBinary(value){
+ const parts=[],meta=new TextEncoder().encode(JSON.stringify(encode(value,parts)));
+ return fullPhysicalBinary(meta,parts);
+}
+function physicalBinaryParts(value){
  const bytes=value instanceof Uint8Array?value:new Uint8Array(value),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
  requireState(bytes.length>=12&&bytes[0]===66&&bytes[1]===82&&bytes[2]===80&&bytes[3]===49,'binary header');
  const n=view.getUint32(8,true),m=view.getUint32(4,true),start=12+4*n;
@@ -512,5 +516,84 @@ export function decodePhysicalBinary(value){
  let offset=start+m;const parts=[];
  for(let i=0;i<n;i++){const len=view.getUint32(12+4*i,true);requireState(offset+len<=bytes.length,'binary part size');parts.push(bytes.subarray(offset,offset+len));offset+=len;}
  requireState(offset===bytes.length,'binary trailing bytes');
- return decode(JSON.parse(new TextDecoder().decode(bytes.subarray(start,start+m))),parts);
+ return {meta:bytes.subarray(start,start+m),parts};
+}
+export function physicalDeltaBase(digest,value){
+ requireState(typeof digest==='string'&&/^[0-9a-f]{64}$/.test(digest),'binary base identity');
+ return {digest,parts:physicalBinaryParts(value).parts};
+}
+// Exact independent deltas against a full immutable accepted packet. A
+// current typed array is stored raw if sparse XOR cannot reduce it. The
+// base is never another delta and no physical number is rounded.
+export function encodePhysicalDelta(value,base){
+ const parts=[],meta=new TextEncoder().encode(JSON.stringify(encode(value,parts)));
+ if(!base)return {blob:fullPhysicalBinary(meta,parts),delta:false};
+ const header=new Uint8Array(76+12*parts.length),view=new DataView(header.buffer),payload=[];
+ header.set([66,82,68,49]);view.setUint32(4,meta.length,true);view.setUint32(8,parts.length,true);
+ header.set(new TextEncoder().encode(base.digest),12);
+ let packed=header.length+meta.length,full=12+4*parts.length+meta.length,scratch=new Uint8Array(0);
+ for(const [i,current] of parts.entries()){
+   const prior=base.parts[i],len=current.byteLength,at=76+12*i;
+   let mode=1,rows=[current],size=len;
+   if(prior?.byteLength===len){
+     const count=Math.ceil(len/32),masks=new Uint32Array(count);let changed=0;
+     if(scratch.length<len)scratch=new Uint8Array(len);
+     // One reusable scratch, not one full-sized temporary per part.
+     const a=new DataView(prior.buffer,prior.byteOffset,len),b=new DataView(current.buffer,current.byteOffset,len);
+     for(let k=0;k<count;k++){
+       const begin=32*k,end=Math.min(len,begin+32);let mask=0,j=begin;
+       // Equal words require no four individual byte queries; byte
+       // masks remain exact for changed words and the final partial word.
+       for(;j+4<=end;j+=4){
+         const word=a.getUint32(j,true)^b.getUint32(j,true);
+         if(!word)continue;
+         for(let q=0;q<4;q++){const xor=(word>>>(8*q))&255;if(xor){mask|=1<<(j+q-begin);scratch[changed++]=xor;}}
+       }
+       for(;j<end;j++){const xor=prior[j]^current[j];if(xor){mask|=1<<(j-begin);scratch[changed++]=xor;}}
+       masks[k]=mask;
+     }
+     if(!changed){mode=0;rows=[];size=0;}
+     else if(masks.byteLength+changed<len){
+       const xor=scratch.slice(0,changed);
+       mode=2;rows=[littleEndian(bytesOf(masks),4),xor];size=masks.byteLength+xor.byteLength;
+     }
+   }
+   view.setUint32(at,len,true);view.setUint32(at+4,size,true);view.setUint32(at+8,mode,true);payload.push(...rows);packed+=size;full+=len;
+ }
+ // Content-dependent selection: a changed representation is immediately
+ // promoted to a full base if a delta is not smaller.
+ if(packed>=full)return {blob:fullPhysicalBinary(meta,parts),delta:false};
+ return {blob:physicalBlob([header,meta,...payload]),delta:true,baseDigest:base.digest};
+}
+function decodeDelta(value,base){
+ const bytes=value instanceof Uint8Array?value:new Uint8Array(value),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+ requireState(bytes.length>=76&&base?.parts,'binary delta base');
+ requireState(new TextDecoder().decode(bytes.subarray(12,76))===base.digest,'binary delta identity');
+ const n=view.getUint32(8,true),m=view.getUint32(4,true),start=76+12*n;
+ requireState(start+m<=bytes.length,'binary delta metadata');
+ let offset=start+m;const parts=[];
+ for(let i=0;i<n;i++){
+   const pos=76+12*i,len=view.getUint32(pos,true),size=view.getUint32(pos+4,true),mode=view.getUint32(pos+8,true),prior=base.parts[i];
+   requireState(offset+size<=bytes.length,'binary delta span');
+   if(mode===1){requireState(size===len,'raw delta span');parts.push(bytes.subarray(offset,offset+size));}
+   else{
+     requireState(prior?.length===len,'binary base part size');
+     if(mode===0){requireState(size===0,'unchanged delta span');parts.push(prior);}
+     else{
+       const count=Math.ceil(len/32),maskBytes=4*count;
+       requireState(mode===2&&size>=maskBytes&&size<len,'sparse delta span');
+       const result=new Uint8Array(prior);let cursor=offset+maskBytes;
+       for(let k=0;k<count;k++){let bits=view.getUint32(offset+4*k,true);while(bits){const j=31-Math.clz32(bits&-bits),q=32*k+j;requireState(q<len&&cursor<offset+size,'sparse delta index');result[q]^=bytes[cursor++];bits&=bits-1;}}
+       requireState(cursor===offset+size,'sparse delta bytes');parts.push(result);
+     }
+   }
+   offset+=size;
+ }
+ requireState(offset===bytes.length,'binary delta trailing bytes');
+ return {meta:bytes.subarray(start,start+m),parts};
+}
+export function decodePhysicalBinary(value,base=null){
+ const bytes=value instanceof Uint8Array?value:new Uint8Array(value);
+ const row=bytes[2]===68?decodeDelta(bytes,base):physicalBinaryParts(bytes);
+ return decode(JSON.parse(new TextDecoder().decode(row.meta)),row.parts);
 }

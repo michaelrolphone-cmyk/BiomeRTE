@@ -1482,6 +1482,7 @@ class Handler(BaseHTTPRequestHandler):
                         accepted=material_checkpoint.receive(w,packet,portrait_digest=getattr(service,'portrait',None),prepared_wardrobe=prepared,verified_restore=verified_restore)
                         if accepted:w.persist()
                         accepted_sha=(w.s.get('_wardrobeCheckpoint') or {}).get('sha256') if accepted else None
+                        accepted_patch=((w.s.get('_wardrobeCheckpoint') or {}).get('interactive') or {}).get('patchDigest') if accepted else None
                     except BaseException:
                         for k in fields:
                             if k in before:w.s[k]=before[k]
@@ -1490,7 +1491,7 @@ class Handler(BaseHTTPRequestHandler):
                 committed=time.monotonic()
                 timing={'decodeMs':1000*(decoded-started),'contentVerifyMs':1000*(verified-decoded),'lockWaitMs':1000*(locked-verified),'lockCommitMs':1000*(committed-locked)}
                 service.wardrobe_checkpoint_timing=dict(accepted=accepted,observedAt=time.time(),kind='restore' if verified_restore is not None else 'binary' if binary else 'full' if prepared is not None else 'reference',server=timing,client=client_timing)
-                return self.reply(200,{'accepted':accepted,'sha256':accepted_sha,'timing':timing})
+                return self.reply(200,{'accepted':accepted,'sha256':accepted_sha,'patchDigest':accepted_patch,'timing':timing})
             finally:
                 wardrobe_checkpoint.discard_prepared(prepared_binary)
         if p=='/api/room-material-checkpoint':
