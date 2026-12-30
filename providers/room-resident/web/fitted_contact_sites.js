@@ -68,11 +68,12 @@ export function fittedRefinementReceipt(mesh,spacing,prior,observed){
 }
 export function fittedContactSites(mesh,neighbors,priorSupport,spacing,attention={},refinement=null){
   if(!(spacing>0&&Number.isFinite(spacing)))throw RangeError('Invalid fitted support resolution');
-  const plan=planFor(mesh,neighbors,spacing),p=mesh.prev,sites=new Set(),refined=new Set();let detailed=0,refinedNodes=0,refinedPatches=0;
+  const plan=planFor(mesh,neighbors,spacing),p=mesh.prev,sites=new Set(),refined=new Set();let detailed=0,refinedNodes=0,refinedPatches=0,retainedSupportNodes=0;
   if(identity(mesh,spacing,refinement))for(const row of refinement.sites??[]){
     const i=row[0];if(Number.isInteger(i)&&i>=0&&i<p.length&&matchesCell(p[i],spacing,row))refined.add(i);
   }
   for(const patch of plan.patches){
+    for(const i of patch)if(priorSupport.has(i))retainedSupportNodes++;
     if(patch.some(i=>refined.has(i))){
       for(const i of patch)sites.add(i);refinedPatches++;refinedNodes+=patch.length;continue;
     }
@@ -88,8 +89,13 @@ export function fittedContactSites(mesh,neighbors,priorSupport,spacing,attention
       if(attended(p[i],attention)||attended(mesh.p[i],attention)){sites.add(i);detailed++;}
     }
     sites.add(best);
+    // Retain every previously measured support site for current skin
+    // remeasurement. A single representative cannot preserve spatially
+    // varying body displacement on an already supported curved patch.
+    // The contact kernel decides whether support still exists.
+    for(const i of patch)if(priorSupport.has(i))sites.add(i);
   }
-  return {sites,patches:plan.patches.length,selected:sites.size,total:p.length,detailed,reused:plan.reused,refinedNodes,refinedPatches,retainedWitnesses:refined.size};
+  return {sites,patches:plan.patches.length,selected:sites.size,total:p.length,detailed,reused:plan.reused,refinedNodes,refinedPatches,retainedWitnesses:refined.size,retainedSupportNodes};
 }
 export function isFittedContactFailure(error){
   return error?.fittedFallback===true||/Interactive endpoint outside measured contact resolution/.test(error?.message??'');

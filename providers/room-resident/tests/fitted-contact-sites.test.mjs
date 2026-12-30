@@ -28,3 +28,13 @@ test('complete sparse coverage does not suppress the distinct dense traversal or
  let calls=0;function* attempt(sparse){calls++;if(!sparse)return 'dense';const e=new RangeError('Actual fitted surface remains intersecting');e.fittedFallback=true;throw e;}
  assert.equal(fittedContactTrial(true,attempt,()=>false).next().value,'dense');assert.equal(calls,2);
 });
+
+test('all previously measured support sites are remeasured, with no fabricated support in neighboring cells',()=>{
+ const a=fittedContactSites(m,neighbors,new Set([0,1,4]),.035);
+ assert.deepEqual(new Set(a.sites),new Set([0,1,4]));assert.equal(a.retainedSupportNodes,3);
+ // New measured support replaces prior evidence at the next accepted
+ // boundary; a site no longer measured is not kept as an invented pin.
+ const b=fittedContactSites(m,neighbors,new Set([2]),.035);
+ assert(b.sites.has(2));assert.equal([0,1].filter(i=>b.sites.has(i)).length,0);
+ assert.equal([3,4].filter(i=>b.sites.has(i)).length,1);assert.equal(b.retainedSupportNodes,1);
+});
