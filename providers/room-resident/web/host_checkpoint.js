@@ -40,6 +40,14 @@ function encode(x,parts=null){
     return {$room:type,length:x.length,data:btoa(data)};
   }
   if(Array.isArray(x)){
+    // Large ordinary Number arrays are common in exact material history.
+    // Binary transport retains the original Array semantics and every
+    // Float64 bit instead of reconstructing decimal JSON characters.
+    if(parts&&x.length>=32){
+      let numeric=true;
+      for(let i=0;i<x.length;i++)if(typeof x[i]!=='number'){numeric=false;break;}
+      if(numeric)return {$room:'number-array',data:encode(Float64Array.from(x),parts)};
+    }
     if(x.length&&x[0]?.isVector3&&x.every(q=>q?.isVector3)){
       const a=new Float64Array(3*x.length);
       for(let i=0;i<x.length;i++)x[i].toArray(a,3*i);
@@ -68,6 +76,11 @@ function decode(x,parts=null){
   if(type==='set')return new Set(decode(x.data,parts));
   if(type==='map')return new Map(decode(x.data,parts));
   if(type==='plane')return new T.Plane(decode(x.normal,parts),decode(x.constant,parts));
+  if(type==='number-array'){
+    const a=decode(x.data,parts);
+    requireState(a instanceof Float64Array,'numeric Array');
+    return Array.from(a);
+  }
   if(type==='points'){
     const a=decode(x.data,parts);
     requireState(a instanceof Float64Array&&a.length%3===0,'XYZ');
@@ -462,7 +475,8 @@ export {encode as encodePhysicalValue,decode as decodePhysicalValue,mesh as chec
 // non-derived native and material history and never substitutes a rest cut.
 export function interactivePatternAnchor(full){
  return {format:'wardrobe-interactive-anchor/1',signature:full.signature,addresses:full.addresses,skinOrder:full.skinOrder,
-  entries:full.entries.map(e=>({slot:e.slot,itemId:e.itemId,itemKey:e.itemKey,material:e.material,draft:e.draft,adaptive:{format:e.adaptive.format,binding:e.adaptive.binding,fine:e.adaptive.fine},...(e.adaptive.binding===null&&e.physical?.topology?{physicalStatic:{topology:e.physical.topology,order:e.physical.order}}:{})}))};
+  entries:full.entries.map(e=>({slot:e.slot,itemId:e.itemId,itemKey:e.itemKey,material:e.material,draft:e.draft,adaptive:{format:e.adaptive.format,binding:e.adaptive.binding,fine:e.adaptive.fine},...(e.adaptive.binding===null&&e.physical?.topology?{physicalStatic:{topology:e.physical.topology,order:e.physical.order}}:{}),
+     ...(e.world?.mesh?.topology?{worldStatic:{topology:e.world.mesh.topology,order:e.world.mesh.order}}:{})}))};
 }
 export function mergeInteractivePattern(anchor,patch,native=null){
  if(anchor?.format!=='wardrobe-interactive-anchor/1'||patch?.format!=='wardrobe-interactive-pattern/1'||anchor.signature!==patch.signature||anchor.entries.length!==patch.entries.length)
@@ -493,19 +507,26 @@ export function mergeInteractivePattern(anchor,patch,native=null){
  }
  return {...dynamic,format:'wardrobe-physical/1',interactiveCompact:true,addresses:anchor.addresses,skinOrder:anchor.skinOrder,
   entries:patch.entries.map((e,i)=>{
-     const {physicalStatic,...identity}=anchor.entries[i];
+     const {physicalStatic,worldStatic,...identity}=anchor.entries[i];
      let physical=e.physical;
      if(physicalStatic){
        if(physical?.topology!==undefined&&!same(encode(physical.topology),encode(physicalStatic.topology)))throw Error('Fitted material topology changed');
        if(physical?.order!==undefined&&!same(encode(physical.order),encode(physicalStatic.order)))throw Error('Fitted material contact order changed');
        physical={...physicalStatic,...physical};
      }
+     let world=e.world;
+     if(worldStatic){
+       if(!world?.mesh)throw Error('Missing retained world material mesh');
+       for(const k of ['topology','order'])if(world.mesh[k]!==undefined&&!same(encode(world.mesh[k]),encode(worldStatic[k])))
+         throw Error('World material '+k+' changed');
+       world={...world,mesh:{...worldStatic,...world.mesh}};
+     }
      const adaptive={...identity.adaptive,...e.adaptive};
       // Durable adaptive checkpoints omit an absent LOD. Earlier compact
       // fitted patches carried it explicitly as undefined; normalize the
       // optional member before exact readback without changing any value.
       if(adaptive.lod===undefined)delete adaptive.lod;
-      return {...identity,...e,physical,adaptive};
+      return {...identity,...e,physical,adaptive,...(worldStatic?{world}:{})};
    })};
 }
 

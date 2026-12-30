@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Vector3} from 'three';
-import {encodePhysicalValue,decodePhysicalValue,interactivePatternAnchor,mergeInteractivePattern} from '../web/host_checkpoint.js';
+import {encodePhysicalValue,decodePhysicalValue,interactivePatternAnchor,mergeInteractivePattern,encodePhysicalBinary,decodePhysicalBinary} from '../web/host_checkpoint.js';
 const cycle=x=>decodePhysicalValue(JSON.parse(JSON.stringify(encodePhysicalValue(x))));
 test('interactive anchor carries immutable dense and source-address identity, patch restores ordered precise samples',()=>{
  const a=interactivePatternAnchor({signature:'x',addresses:new Uint32Array([3,7]),skinOrder:null,entries:[{slot:'top',draft:{layout:'original'},adaptive:{format:'sewn-adaptive/1',binding:{id:4},fine:{mesh:{}}}}]});
@@ -23,4 +23,22 @@ test('actual fitted unbound material retains immutable topology/order with exact
  assert.equal(Object.hasOwn(merged.entries[0].adaptive,'lod'),false);
  assert.equal(merged.entries[0].physical.values.p[0].z,.05);
  assert.throws(()=>mergeInteractivePattern(a,{...patch,entries:[{...patch.entries[0],physical:{...patch.entries[0].physical,topology:{id:'wrong'}}}]}),/Fitted material topology/);
+});
+
+test('binary representation preserves ordinary numeric Arrays and all exact Float64 bits',async()=>{
+ const values=Array.from({length:4096},(_,i)=>Math.sin(i)*.00012345678901234567);values[0]=-0;values[1]=Number.MIN_VALUE;values[2]=Number.MAX_VALUE;
+ const x={values,small:[1,2,-0],typed:Float64Array.from(values)};
+ const blob=encodePhysicalBinary(x),bytes=new Uint8Array(await blob.arrayBuffer()),restored=decodePhysicalBinary(bytes);
+ assert.ok(Array.isArray(restored.values));assert.ok(restored.values.every((v,i)=>Object.is(v,values[i])));
+ assert.ok(restored.typed instanceof Float64Array);assert.ok(restored.typed.every((v,i)=>Object.is(v,values[i])));
+ assert.ok(Object.is(restored.small[2],-0));assert.ok(blob.size<JSON.stringify(encodePhysicalValue(x)).length);
+});
+test('world-coupled topology and order retained once, dynamic arrays reconstructed exactly',()=>{
+ const mesh={topology:{id:'world',faces:[[0,1,2]],charts:[[0,'panel',[[0,0],[1,0],[0,1]]]]},order:null};
+ const anchor=interactivePatternAnchor({signature:'x',addresses:new Uint32Array([3]),skinOrder:null,entries:[{slot:'top',draft:{},adaptive:{format:'sewn-adaptive/1',binding:null,fine:null},physical:{topology:{id:'local'},order:null},world:{mesh}}]});
+ const body={values:{p:[new Vector3(.01,.02,.03)]}},world={frame:3,mesh:{values:{p:[new Vector3(.4,.3,.2)]},inverse:[2,3]}};
+ const patch={format:'wardrobe-interactive-pattern/1',signature:'x',positions:[new Vector3(1,2,3)],priorAddressOrder:'anchor',entries:[{physical:body,adaptive:{},world}]};
+ const row=mergeInteractivePattern(cycle(anchor),cycle(patch));assert.deepEqual(row.entries[0].world,{...world,mesh:{...mesh,...world.mesh}});
+ assert.throws(()=>mergeInteractivePattern(anchor,{...patch,entries:[{...patch.entries[0],world:{...world,mesh:{...world.mesh,topology:{id:'other'}}}}]}),/World material topology/);
+ assert.throws(()=>mergeInteractivePattern(anchor,{...patch,entries:[{...patch.entries[0],world:null}]}),/Missing retained world/);
 });

@@ -394,7 +394,11 @@ export function patternWear(sim){
     if(!built||!prior||!api.report?.accepted||api.report.quality!=='interactive-position'||(!api.report.fittedSurface&&!built.articles.every(a=>a.binding))) {
       interactiveAnchor=interactiveAnchorRefs=null;return null;
     }
-    const refs=[surface.faces,contactOrderIdentity(surface),...built.articles.flatMap(a=>[a.binding,a.draft,a.m.faces,a.dense.faces,a.binding?null:contactOrderIdentity(a.m)])];
+    const refs=[surface.faces,contactOrderIdentity(surface),...built.articles.flatMap(a=>{
+      const w=a.world?.mesh;
+      return [a.binding,a.draft,a.m.faces,a.dense.faces,a.binding?null:contactOrderIdentity(a.m),
+        w,a.world?.scale,w?.revision,w?.faces,w?.uv,w?.faceCharts,w?.referenceP,w?.material,w?.creases,w?contactOrderIdentity(w):null];
+    })];
     if(!interactiveAnchorRefs||refs.length!==interactiveAnchorRefs.length||refs.some((v,i)=>v!==interactiveAnchorRefs[i])){
       const full=captureDurable();
       interactiveAnchor=JSON.stringify(encodePhysicalValue(interactivePatternAnchor(full)));
@@ -429,7 +433,7 @@ export function patternWear(sim){
       ...(shared?(anchorOrder?{priorAddressOrder:'anchor'}:{priorAddresses}):{prior}),
       entries:built.articles.map(a=>({physical:checkpointMesh(a.m,{includeTopology:!!a.binding,includeOrder:!!a.binding}),links:a.m.links,
         adaptive:{...(a.lod&&{lod:a.lod}),extra:a.extra,contactActive:a.contactActive,refineRoom:a.refineRoom},
-        world:a.world&&{frame:a.world.frame,rejected:a.world.rejected,lastMatrix:a.world.lastMatrix,mesh:checkpointMesh(a.world.mesh)}}))};
+        world:a.world&&{frame:a.world.frame,rejected:a.world.rejected,lastMatrix:a.world.lastMatrix,mesh:checkpointMesh(a.world.mesh,{includeTopology:false,includeOrder:false})}}))};
     return {anchor:interactiveAnchor,patch};
   }
   function restoreDurable(row,axes,reuse=null){
