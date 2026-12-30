@@ -67,19 +67,22 @@ def prune_retained(world,data,keep):
     # Keep the current accepted source, actual delivered/acknowledged
     # viewer sources, and every durable click reference. No timer or
     # fixed source-count limit may delete a requested exposure.
-    with world.lock,world.db:
-        rows=world.db.execute("""SELECT id,receipt FROM owner_capture_sources
-            WHERE id NOT IN (SELECT source FROM owner_capture_source_refs)
-            AND id NOT IN (SELECT source FROM owner_capture_source_deliveries)""").fetchall()
-        for row in rows:
-            if row[0] in keep:continue
-            receipt=json.loads(row[1])
-            world.db.execute('DELETE FROM owner_capture_sources WHERE id=?',(row[0],))
-            world.db.execute('DELETE FROM owner_capture_source_wardrobe WHERE source=?',(row[0],))
-            _path(data,receipt['digest']).unlink(missing_ok=True)
-        import wardrobe_checkpoint
-        wardrobe_checkpoint.prune_interactive(world.db)
-
+    with world.lock:
+        obsolete=[]
+        with world.db:
+            rows=world.db.execute("""SELECT id,receipt FROM owner_capture_sources
+                WHERE id NOT IN (SELECT source FROM owner_capture_source_refs)
+                AND id NOT IN (SELECT source FROM owner_capture_source_deliveries)""").fetchall()
+            for row in rows:
+                if row[0] in keep:continue
+                receipt=json.loads(row[1])
+                world.db.execute('DELETE FROM owner_capture_sources WHERE id=?',(row[0],))
+                world.db.execute('DELETE FROM owner_capture_source_wardrobe WHERE source=?',(row[0],))
+                obsolete.append(_path(data,receipt['digest']))
+            import wardrobe_checkpoint
+            obsolete.extend(wardrobe_checkpoint.prune_interactive(world.db) or [])
+        # Only after durable reference removal, while owner lock still fences reuse.
+        for path in obsolete:path.unlink(missing_ok=True)
 
 def _overlay(data,digest):
     return _path(data,digest).with_suffix('.view.json')

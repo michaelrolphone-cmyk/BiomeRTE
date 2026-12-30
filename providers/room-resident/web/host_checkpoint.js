@@ -25,7 +25,7 @@ function littleEndian(bytes,width){
 }
 // Keep signed zero and undefined. Do not invoke Object3D.toJSON, copy GPU
 // resources, or silently drop a new nonportable contact representation.
-function encode(x){
+function encode(x,parts=null){
   if(x===undefined)return {$room:'undefined'};
   if(typeof x==='number')return Object.is(x,-0)?{$room:'-0'}:finite(x);
   if(x===null||typeof x==='string'||typeof x==='boolean')return x;
@@ -34,6 +34,7 @@ function encode(x){
     requireState(Object.hasOwn(arrays,type),type);
     if(type.startsWith('Float'))requireState(x.every(Number.isFinite),'nonfinite '+type);
     const bytes=littleEndian(bytesOf(x),x.BYTES_PER_ELEMENT);
+    if(parts){const part=parts.length;parts.push(bytes);return {$room:type,length:x.length,part};}
     let data='';
     for(let i=0;i<bytes.length;i+=8192)data+=String.fromCharCode(...bytes.subarray(i,i+8192));
     return {$room:type,length:x.length,data:btoa(data)};
@@ -42,43 +43,45 @@ function encode(x){
     if(x.length&&x[0]?.isVector3&&x.every(q=>q?.isVector3)){
       const a=new Float64Array(3*x.length);
       for(let i=0;i<x.length;i++)x[i].toArray(a,3*i);
-      return {$room:'points',data:encode(a)};
+      return {$room:'points',data:encode(a,parts)};
     }
-    return x.map(encode);
+    return x.map(v=>encode(v,parts));
   }
-  if(x instanceof Set)return {$room:'set',data:encode([...x])};
-  if(x instanceof Map)return {$room:'map',data:[...x].map(([k,v])=>[encode(k),encode(v)])};
-  if(x.isPlane)return {$room:'plane',normal:encode(x.normal),constant:encode(x.constant)};
-  for(const type in math)if(x['is'+type])return {$room:type,data:encode(x.toArray())};
+  if(x instanceof Set)return {$room:'set',data:encode([...x],parts)};
+  if(x instanceof Map)return {$room:'map',data:[...x].map(([k,v])=>[encode(k,parts),encode(v,parts)])};
+  if(x.isPlane)return {$room:'plane',normal:encode(x.normal,parts),constant:encode(x.constant,parts)};
+  for(const type in math)if(x['is'+type])return {$room:type,data:encode(x.toArray(),parts)};
   const proto=Object.getPrototypeOf(x);
   requireState((proto===Object.prototype||proto===null)&&!Object.hasOwn(x,'$room'),'unbound '+x.constructor?.name);
-  const row=Object.fromEntries(Object.entries(x).map(([k,v])=>[k,encode(v)]));
+  const row=Object.fromEntries(Object.entries(x).map(([k,v])=>[k,encode(v,parts)]));
   return proto===null?{$room:'dict',data:row}:row;
 }
-function decode(x){
+function decode(x,parts=null){
   if(typeof x==='number')return finite(x);
   if(!x||typeof x!=='object')return x;
-  if(Array.isArray(x))return x.map(decode);
+  if(Array.isArray(x))return x.map(v=>decode(v,parts));
   const type=x.$room;
-  if(type===undefined)return Object.fromEntries(Object.entries(x).map(([k,v])=>[k,decode(v)]));
+  if(type===undefined)return Object.fromEntries(Object.entries(x).map(([k,v])=>[k,decode(v,parts)]));
   if(type==='undefined')return;
   if(type==='-0')return -0;
-  if(type==='dict')return Object.assign(Object.create(null),decode(x.data));
-  if(type==='set')return new Set(decode(x.data));
+  if(type==='dict')return Object.assign(Object.create(null),decode(x.data,parts));
+  if(type==='set')return new Set(decode(x.data,parts));
   if(type==='map')return new Map(decode(x.data));
-  if(type==='plane')return new T.Plane(decode(x.normal),decode(x.constant));
+  if(type==='plane')return new T.Plane(decode(x.normal,parts),decode(x.constant,parts));
   if(type==='points'){
-    const a=decode(x.data);
+    const a=decode(x.data,parts);
     requireState(a instanceof Float64Array&&a.length%3===0,'XYZ');
     return Array.from({length:a.length/3},(_,i)=>new T.Vector3().fromArray(a,3*i));
   }
   if(Object.hasOwn(math,type)){
-    const row=decode(x.data),obj=new math[type]();
+    const row=decode(x.data,parts),obj=new math[type]();
     requireState(row.length===obj.toArray().length&&row.every(Number.isFinite),type);
     return obj.fromArray(row);
   }
   requireState(Object.hasOwn(arrays,type),'array type');
-  const C=arrays[type],bytes=Uint8Array.from(atob(x.data),c=>c.charCodeAt(0));
+  const C=arrays[type];
+  const bytes=parts?parts[x.part]?.slice():Uint8Array.from(atob(x.data),c=>c.charCodeAt(0));
+  requireState(bytes instanceof Uint8Array,'binary array part');
   requireState(bytes.byteLength===x.length*C.BYTES_PER_ELEMENT,'array size');
   const row=new C(littleEndian(bytes,C.BYTES_PER_ELEMENT).buffer);
   if(type.startsWith('Float'))requireState(row.every(Number.isFinite),'nonfinite '+type);
@@ -475,4 +478,24 @@ export function mergeInteractivePattern(anchor,patch){
  }
  return {...dynamic,format:'wardrobe-physical/1',interactiveCompact:true,addresses:anchor.addresses,skinOrder:anchor.skinOrder,
   entries:patch.entries.map((e,i)=>({...anchor.entries[i],...e,adaptive:{...anchor.entries[i].adaptive,...e.adaptive}}))};
+}
+
+// Same portable physical codec, with byte arrays retained as binary parts
+// instead of roundtripping base64 and gzip through two local processes.
+export function encodePhysicalBinary(value){
+ const parts=[],meta=new TextEncoder().encode(JSON.stringify(encode(value,parts)));
+ const header=new Uint8Array(12+4*parts.length),view=new DataView(header.buffer);
+ header.set([66,82,80,49]);view.setUint32(4,meta.length,true);view.setUint32(8,parts.length,true);
+ for(let i=0;i<parts.length;i++)view.setUint32(12+4*i,parts[i].byteLength,true);
+ return new Blob([header,meta,...parts],{type:'application/vnd.biomerte.physical-binary'});
+}
+export function decodePhysicalBinary(value){
+ const bytes=value instanceof Uint8Array?value:new Uint8Array(value),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+ requireState(bytes.length>=12&&bytes[0]===66&&bytes[1]===82&&bytes[2]===80&&bytes[3]===49,'binary header');
+ const n=view.getUint32(8,true),m=view.getUint32(4,true),start=12+4*n;
+ requireState(start+m<=bytes.length,'binary metadata size');
+ let offset=start+m;const parts=[];
+ for(let i=0;i<n;i++){const len=view.getUint32(12+4*i,true);requireState(offset+len<=bytes.length,'binary part size');parts.push(bytes.subarray(offset,offset+len));offset+=len;}
+ requireState(offset===bytes.length,'binary trailing bytes');
+ return decode(JSON.parse(new TextDecoder().decode(bytes.subarray(start,start+m))),parts);
 }

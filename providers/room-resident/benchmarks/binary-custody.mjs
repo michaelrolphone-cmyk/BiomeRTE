@@ -1,0 +1,11 @@
+import fs from 'node:fs';
+import {performance} from 'node:perf_hooks';
+import assert from 'node:assert/strict';
+import {encodePhysicalBinary,decodePhysicalBinary,encodePhysicalValue,decodePhysicalValue} from '../web/host_checkpoint.js';
+const raw=fs.readFileSync(process.argv[2],'utf8'),original=decodePhysicalValue(JSON.parse(raw));
+const start=performance.now(),blob=encodePhysicalBinary(original),encodeMs=performance.now()-start;
+const digestStart=performance.now(),bytes=await blob.arrayBuffer(),hash=await crypto.subtle.digest('SHA-256',bytes),digestMs=performance.now()-digestStart;
+const decodeStart=performance.now(),decoded=decodePhysicalBinary(bytes),decodeMs=performance.now()-decodeStart;
+assert.equal(JSON.stringify(encodePhysicalValue(decoded)),raw);
+if(process.argv[3])fs.writeFileSync(process.argv[3],new Uint8Array(bytes));
+console.log(JSON.stringify({rawBytes:raw.length,binaryBytes:blob.size,encodeMs,digestMs,decodeMs,exact:true,digest:Buffer.from(hash).toString('hex').slice(0,12)}));

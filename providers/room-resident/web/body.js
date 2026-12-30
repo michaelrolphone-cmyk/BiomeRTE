@@ -794,6 +794,7 @@ export function buildBody(scene,{preview=false,nativeContact=null,capture=false}
   return {root,phone,screen,eyes,update,updateAsync,loadModel,loadPortrait,posePoints,fabricBody,
     wardrobeRecovery:()=>rig?.wardrobeRecovery?.(lastState),
     wardrobeCheckpoint:durableWardrobe,
+    physicalTiming:()=>rig?.physicalTiming?.(),
     interactiveWardrobeCheckpoint:()=>durableWardrobe(true),
     wardrobeCheckpointRevision:()=>rig?.wardrobeCheckpointRevision?.(),
     wardrobeCheckpointFrame:()=>rig?.physicalFrame?.(lastState,true),
@@ -1191,7 +1192,7 @@ async function bindPortrait(gltf,physics,kit,nativeContact){
   const fabric=garmentControls(kit,sim);
   const finishClothes=wardrobeFinish(model,list,joints,sim);
 
-  let physicalEpoch,currentHair,previousTime,currentLayers,previousChange,previousProgress,articulationReading=null;
+  let physicalEpoch,currentHair,previousTime,currentLayers,previousChange,previousProgress,articulationReading=null,physicalTiming=null;
   // Keep the physical-space transform and the existing finally block
   // across GPU readback, native IPC and cooperative garment sweeps.
   function apply(...args){
@@ -1199,6 +1200,7 @@ async function bindPortrait(gltf,physics,kit,nativeContact){
     if(!step.done)return step.value.then(()=>pose.next(),error=>pose.throw(error));
   }
   function* solvePose(body,makeup,phone,hold,tap,state,time,eyes,outfit,compute){
+    const profileStart=performance.now(),timing={};
     ensureWardrobeCombination(wardrobe,outfit);
     ensureWardrobeCombination(wardrobe,state.outfit);
     if(state.action==='change')ensureWardrobeCombination(wardrobe,state.target);
@@ -1429,11 +1431,12 @@ async function bindPortrait(gltf,physics,kit,nativeContact){
         joints.Pelvis.position.fromArray(recoveryPose,4*motorBones.length);
         sim.root.updateMatrixWorld(true);sim.skel.update();measuredSupport=null;
       }
+      timing.poseMs=performance.now()-profileStart;let phase=performance.now();
       sim.contact=true;
-      sim.integrate(dt,reset);
+      sim.integrate(dt,reset);timing.integrateMs=performance.now()-phase;phase=performance.now();
       sim.handFrame=motion?frame:540;
-      sim.deform(true,coat);
-      settleHair?.(hairState,dt,reset,physicalModelMatrix);
+      sim.deform(true,coat);timing.deformMs=performance.now()-phase;phase=performance.now();
+      settleHair?.(hairState,dt,reset,physicalModelMatrix);timing.hairMs=performance.now()-phase;phase=performance.now();
       const look=detail?{...state,expression:'Rest',expressionStrength:1,faceChannels:channels}:state;
       dermis.beforeFace();
       facial?.apply(look,time);
@@ -1442,8 +1445,9 @@ async function bindPortrait(gltf,physics,kit,nativeContact){
         const sampled=kit.sampleRoomFace(look).values;
         for(const key of Object.keys(channels))if(Number.isFinite(sampled[key]))readings[key]=sampled[key];
       }
+      timing.faceMs=performance.now()-phase;phase=performance.now();
       const pending=fabric?.finish(state,t,dt,readings,outfit,lowerKey,compute);
-      if(pending)yield pending;
+      if(pending)yield pending;timing.garmentMs=performance.now()-phase;phase=performance.now();
       // During a staged swap the incoming top precedes the new lower panel.
       finishClothes(outfit,lowerKey,layers,state.motor?.layer==='upper',state,dt,fabric?.openPanelContact);
       if(state.wardrobeCheckpoint?.native){
@@ -1461,6 +1465,7 @@ async function bindPortrait(gltf,physics,kit,nativeContact){
         // Rebind fresh process authority only; physical histories are exact.
         physicalEpoch=state.physicalEpoch;
       }
+      timing.finishMs=performance.now()-phase;
       // After native integration, measure true rig geometry; do not report
       // the numerical command as if it were the resulting physical pose.
       articulationReading={progress:state.actionId?t:1,policyGeneration:state.policyGeneration,policyFaceRequest:state.policyFaceRequest,bodyPoseRequest:bodyTarget?.raw??null,bodyPoseConstraints,
@@ -1486,6 +1491,7 @@ async function bindPortrait(gltf,physics,kit,nativeContact){
     const q=parent.getWorldQuaternion(Q()).invert().multiply(head.getWorldQuaternion(Q()));
     const p=parent.worldToLocal(head.getWorldPosition(V()));
     setPose(eyes,offset(p,q,0,.057,.103),q.multiply(rot(0,PI)));
+    physicalTiming={...timing,rigMs:performance.now()-profileStart};
   }
   function quiltClothing(add){
     // These buffers are the posed, deformed particles, not the rest mesh or
@@ -1518,6 +1524,7 @@ async function bindPortrait(gltf,physics,kit,nativeContact){
   }
   return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,physicalFrame,
     wardrobeCheckpointRevision(){return sim.wardrobeTextiles?.pattern?.checkpointRevision;},
+    physicalTiming(){return physicalTiming;},
     wardrobeCheckpoint(interactive=false){
       const model=sim.wardrobeTextiles?.pattern;
       const compact=interactive?model?.captureInteractive():null;
