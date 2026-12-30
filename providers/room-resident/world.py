@@ -1355,9 +1355,6 @@ class World:
                 a['fitGoal']=self.fit.preference(s,a['target'],d.get('fitSetting'),now)
             if a['action']=='text':
                 if a.get('directRoom'):a['through']=s['readThrough']
-                last=self.db.execute('SELECT sender,body,stamp FROM messages ORDER BY id DESC LIMIT 1').fetchone()
-                if last and last[0]=='resident' and last[1]==a['text'] and now-last[2]<3600:
-                    raise ValueError('already sent that message')
             if a['action']=='text' and d.get('attach') and not s['photoId']:
                 raise ValueError('take a photo before attaching one')
             if a['action']=='phone_result':
