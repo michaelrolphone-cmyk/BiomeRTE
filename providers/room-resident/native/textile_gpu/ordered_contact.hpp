@@ -132,12 +132,20 @@ HD static double referenceClearance(ContactScene c,const U* ids,U split){
  for(U i=0;i<4;i++)q+=ref[i]*w[i];
  return maxd(0,q.dot(unit(n)));
 }
-HD static U narrowContact(ContactScene c,const U* ids,U split){
+HD static U narrowContact(ContactScene c,const U* ids,U split
+#ifdef ROOM_PORTABLE_SKIN_LOD
+ ,SkinWitness* witness=nullptr
+#endif
+){
  Vec points[4],previous[4],travel[4],n{};double inverses[4],w[4],toi=0;
  for(U i=0;i<4;i++){points[i]=c.p[ids[i]];previous[i]=c.prev[ids[i]];travel[i]=points[i]-previous[i];inverses[i]=c.inv[ids[i]];}
  double material[8];const double* chart=nullptr;
  if(!c.faceCharts&&c.uv){for(U i=0;i<4;i++){material[2*i]=c.uv[2*ids[i]];material[2*i+1]=c.uv[2*ids[i]+1];}chart=material;}
- if(!swept(previous,travel,split,ids[0],ids[split],2*c.radius,n,w,toi,-1,chart))return 0;
+ if(!swept(previous,travel,split,ids[0],ids[split],2*c.radius,n,w,toi,-1,chart
+#ifdef ROOM_PORTABLE_SKIN_LOD
+    ,witness
+#endif
+ ))return 0;
  if(!c.faceCharts&&!c.reference&&materialDistance(c,ids,w)<=4*c.radius*c.radius&&(c.initialForm||neighboring(c,ids,split)))return 0;
  if(toi<0)c.report->uncertain++;
  Vec d{},q{};double effective=0;

@@ -147,10 +147,12 @@ HD static void evaluateHinge(Scene s,U i,bool gradient){
  r.energy=.5*(gradient?k:h.k)*(x*x+rate*y*y);
  if(gradient)for(U j=0;j<4;j++){Vec g=r.grad[j];r.diag[j]=k*(1+rate)*g.sq();r.grad[j]=g*(k*(x+rate*y));}
 }
-HD static void predict(Scene s,U i){
- if(i>=s.n)return;
- Vec p=s.p[i],delta=(p-s.prev[i])*(exp(-s.drag*s.dt)*s.dt/s.previousDt);
+HD static void predictFrom(Scene s,U i,Vec p,Vec previous){
+ Vec delta=(p-previous)*(exp(-s.drag*s.dt)*s.dt/s.previousDt);
  s.prev[i]=p;s.p[i]=p+delta;s.p[i].y-=s.gravity*s.dt*s.dt;s.predicted[i]=s.p[i];
+}
+HD static void predict(Scene s,U i){
+ if(i<s.n)predictFrom(s,i,s.p[i],s.prev[i]);
 }
 HD static Bounds emptyBounds(){return {{INFINITY,INFINITY,INFINITY},{-INFINITY,-INFINITY,-INFINITY}};}
 HD static Bounds pointEnvelope(Vec p){return {p,p};}
@@ -321,7 +323,10 @@ static void finalEnergy(Scene s){
 #endif
 #ifdef __CUDACC__
 #define PER(NAME,COUNT,FN) __global__ void NAME(Scene s){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.COUNT&&!s.control->failure){FN;}}
-PER(kPredict,n,predict(s,i))
+__global__ void kPredict(Scene s,const Vec* accepted,const Vec* previous){
+ U i=blockIdx.x*blockDim.x+threadIdx.x;
+ if(i<s.n&&!s.control->failure)predictFrom(s,i,accepted[i],previous[i]);
+}
 PER(kStartFace,f,initialFace(s,i))
 PER(kStartHinge,h,initialHinge(s,i))
 PER(kFace,f,evaluateFace(s,i,true))
@@ -1191,10 +1196,92 @@ struct SkinGeometry {
 static std::unordered_map<U,std::weak_ptr<SkinGeometry>> sharedSkinGeometry;
 #ifdef ROOM_PORTABLE_SKIN_LOD
 #include "skin_coherence.hpp"
+// Owned by exactly one immutable contact topology. The caller refits
+// actual boxes before any self/cross writes. A padded traversal preserves
+// the original leaf order and covers both ends of every potential pair
+// until a single point escapes. Every hit still tests the two current
+// frozen boxes and projects against live coordinates in serial order.
+struct SelfNeighborhood {
+ Buffer<Bounds> windows;
+ Buffer<Vec> previous;
+ Buffer<U> offsets,leaves;
+ Buffer<SkinWitness> witnesses;
+ bool valid=false;
+ void configure(U n,U queries,U capacity){
+   // Replace the portable worker's unused GPU graph scratch. Use the
+   // original serial scan for tiny custom workspaces or memory pressure.
+   size_t need=size_t(n)*(sizeof(Vec)+sizeof(Bounds))+(size_t(queries)+1)*sizeof(U)
+              +size_t(capacity)*(sizeof(SkinWitness)+sizeof(U));
+   size_t graph=size_t(capacity)*(sizeof(ContactPair)+sizeof(ContactStats)+3*sizeof(U));
+   if(need>graph||need>budget-usedBytes)return;
+   try{
+     windows.allocate(n);previous.allocate(n);offsets.allocate(size_t(queries)+1);
+     leaves.allocate(capacity);witnesses.allocate(capacity);
+   }catch(const std::bad_alloc&){
+     windows.release();previous.release();offsets.release();leaves.release();witnesses.release();
+   }
+ }
+ bool covered(ContactScene c)const{
+   if(!valid)return false;
+   for(U i=0;i<c.n;i++)if(!SkinNeighborhood::contains(windows.data[i],c.points[i]))return false;
+   return true;
+ }
+ void project(ContactScene c){
+   if(!leaves.n){orderedSelf(c);return;}
+   const bool reuse=covered(c);
+   // A new step, rewind or changed initial coordinates invalidates the
+   // time-zero separating planes independently of broad-phase coverage.
+   const bool sameStart=reuse&&!std::memcmp(previous.data,c.prev,c.n*sizeof(Vec));
+   if(!sameStart)std::memcpy(previous.data,c.prev,c.n*sizeof(Vec));
+   const double pad=c.radius;
+   if(!reuse)for(U i=0;i<c.n;i++)windows.data[i]=SkinNeighborhood::expand(c.points[i],pad);
+   bool complete=true;U used=0;
+   for(U q=0;q<c.n+c.edges;q++){
+     const bool edge=q>=c.n;
+     const auto* tree=edge?c.edgeTree:c.triTree;
+     const auto* boxes=edge?c.edgeBounds:c.triangles;
+     EdgeIds e=edge?c.edge[q-c.n]:EdgeIds{q,0};
+     Bounds box=edge?joinBounds(c.points[e.a],c.points[e.b]):c.points[e.a];
+     auto projectLeaf=[&](U i,SkinWitness* witness){
+       const auto& n=tree[i];
+       U ids[]{e.a,edge?e.b:n.ids[0],edge?n.ids[0]:n.ids[1],edge?n.ids[1]:n.ids[2]};
+       narrowContact(c,ids,edge?2:1,witness);
+     };
+     if(reuse){
+       for(U j=offsets.data[q];j<offsets.data[q+1];j++){
+         auto& witness=witnesses.data[j];
+         if(!sameStart)witness.kind=SkinWitness::Unknown;
+         U i=leaves.data[j];if(overlap(box,boxes[i]))projectLeaf(i,&witness);
+       }
+       continue;
+     }
+     U order=edge?c.edgeOrder[q-c.n]:0,limit=edge?c.edgeNodes:c.triNodes;
+     Bounds range=edge?joinBounds(windows.data[e.a],windows.data[e.b]):windows.data[e.a];
+     offsets.data[q]=used;
+     for(U i=0;i<limit;){
+       const auto& n=tree[i];
+       if((!edge||n.order>order)&&overlap(range,SkinNeighborhood::expand(boxes[i],pad))){
+         if(!n.leaf){++i;continue;}
+         U x=n.ids[0],y=n.ids[1];
+         if(e.a!=x&&e.a!=y&&(edge?e.b!=x&&e.b!=y:e.a!=n.ids[2])){
+           SkinWitness* witness=nullptr;
+           if(used<leaves.n){
+             leaves.data[used]=i;witness=&witnesses.data[used++];witness->kind=SkinWitness::Unknown;
+           }else complete=false; // Stream all remaining rows, never truncate.
+           if(overlap(box,boxes[i]))projectLeaf(i,witness);
+         }
+       }
+       i=n.next;
+     }
+   }
+   if(!reuse){offsets.data[c.n+c.edges]=used;valid=complete;}
+ }
+};
 #endif
 struct Worker {
 #ifdef ROOM_PORTABLE_SKIN_LOD
  SkinNeighborhood neighborhood;
+ SelfNeighborhood self;
 #endif
  Buffer<Face> faces;Buffer<Hinge> hinges;Buffer<Material> mat;Buffer<U> offsets;Buffer<Incident> incident;
  Buffer<double> inv,q,acceptedQ,diag,nodeEnergy;
@@ -1316,7 +1403,14 @@ struct Worker {
 #ifdef BIOME_CAPSULE_LAYER_REFERENCE
    capsuleLayerReference(s,capacity);
 #else
-   projectKinematicCapsules(s);
+   U admitted=0,segments=0;
+   for(U i=0;i<s.count;i++)if(!s.admitted||s.admitted[i]){
+     ++admitted;segments+=!capsuleSphere(s.bodies[i]);
+   }
+   CapsuleTiles faces,edges;
+   if(admitted>1)faces.freeze(triBox.data,triBox.n,s.faces,[&](U i){return capsulePrimitiveBounds(s,i);});
+   if(segments>1)edges.freeze(edgeBox.data,edgeBox.n,s.edges,[&](U i){return capsulePrimitiveBounds(s,s.faces+i);});
+   projectKinematicCapsules(s,faces,edges);
 #endif
 #endif
  }
@@ -1804,9 +1898,13 @@ Buffer<KinematicStats> skinStats;
    if(capacity){
      const size_t queries=size_t(init.n)+h.n;
      require(queries<=UINT32_MAX&&capacity<UINT32_MAX-2,"Contact workspace representation overflow");
+#ifdef ROOM_PORTABLE_SKIN_LOD
+     self.configure(init.n,U(queries),capacity);
+#else
      queryCounts.allocate(queries);queryOffsets.allocate(queries+1);lastLevel.allocate(init.n);
      levelOffsets.allocate(size_t(capacity)+2);levelOrder.allocate(capacity);levelCursor.allocate(size_t(capacity)+1);
      contactPairs.allocate(capacity);contactRows.allocate(capacity);contactPlan.allocate(1);
+#endif
 #ifdef __CUDACC__
      int device=0,support=0,sm=0,blocks=0;check(cudaGetDevice(&device));check(cudaDeviceGetAttribute(&support,cudaDevAttrCooperativeLaunch,device));
      if(support){check(cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,device));check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kApplyLayers,128,0));cooperativeBlocks=sm*blocks;}
@@ -1874,10 +1972,7 @@ Buffer<KinematicStats> skinStats;
 #elif defined(BIOME_METAL)
    metalRuntime().self(c,w);
 #else
-   // Portable execution is serial: use the exact original ordered
-   // traversal on frozen broad-phase boxes. GPU candidate layering adds
-   // a second full BVH scan and scheduling with no CPU parallelism.
-   orderedSelf(c);
+   self.project(c);
 #endif
  }
  Reply directContact(Header h){HostScope cost(HostPhase::Solve);
@@ -1952,7 +2047,12 @@ Buffer<KinematicStats> skinStats;
      require(prefix<h.passes&&priorCandidate==h.dt,"Invalid sweep continuation");
      prev.copy(acceptedP);q.copy(acceptedQ);
    }else{
-     p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);ctl.zeroScalar();resetContact();metalDescents=0;
+     // Prediction writes every candidate p/prev. Read its two inputs
+     // directly from the accepted buffers, which stay intact for retry.
+#ifdef BIOME_METAL
+     p.copy(acceptedP);prev.copy(acceptedPrev);
+#endif
+     q.copy(acceptedQ);ctl.zeroScalar();resetContact();metalDescents=0;
    }
    Scene s{init.n,init.f,init.h,faces.data,hinges.data,mat.data,offsets.data,incident.data,inv.data,p.data,prev.data,predicted.data,old.data,direction.data,q.data,diag.data,nodeEnergy.data,fw.data,hw.data,ctl.data,h.dt,h.gravity,h.drag,prior,h.hingeViscosity};
    if(occupancyCount){
@@ -1970,11 +2070,13 @@ Buffer<KinematicStats> skinStats;
    if(prefix)return s;
 #ifdef __CUDACC__
 #define LAUNCH(K,N) if(N){K<<<((N)+127)/128,128,0,stream>>>(s);traceLaunch(#K);}
-   LAUNCH(kPredict,s.n);LAUNCH(kStartFace,s.f);LAUNCH(kStartHinge,s.h);
+   kPredict<<<(s.n+127)/128,128,0,stream>>>(s,acceptedP.data,acceptedPrev.data);traceLaunch("kPredict");
+   LAUNCH(kStartFace,s.f);LAUNCH(kStartHinge,s.h);
 #elif defined(BIOME_METAL)
    metalRuntime().predict(s);
 #else
-   for(U i=0;i<s.n;i++)predict(s,i);for(U i=0;i<s.f;i++)initialFace(s,i);for(U i=0;i<s.h;i++)initialHinge(s,i);
+   for(U i=0;i<s.n;i++)predictFrom(s,i,acceptedP.data[i],acceptedPrev.data[i]);
+   for(U i=0;i<s.f;i++)initialFace(s,i);for(U i=0;i<s.h;i++)initialHinge(s,i);
 #endif
    if(legacy){
 #ifdef __CUDACC__
@@ -2005,7 +2107,10 @@ Buffer<KinematicStats> skinStats;
    if(admittedRigids.n!=rigidRoots.n)admittedRigids.allocate(rigidRoots.n);
    RigidScene rigid{rigidNodes.data,rigidRoots.data,rigidPlanes.data,rigidCells.data,U(rigidRoots.n)};
 #ifdef __CUDACC__
-   {kObserveBounds<<<1,128,0,stream>>>(s,admissionEnvelope.data,true);traceLaunch("kObserveBounds");}
+   // The initial observation just reduced these exact p and prev
+   // coordinates. Expand a separate copy to include link targets.
+   if(trackEnvelope)admissionEnvelope.copy(sweptEnvelope);
+   else {kObserveBounds<<<1,128,0,stream>>>(s,admissionEnvelope.data,true);traceLaunch("kObserveBounds");}
    {kExpandAdmission<<<1,32,0,stream>>>(admissionEnvelope.data,sharedAdmissionLinks?sharedAdmissionLinks:links.data,U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n),sharedAdmissionLinks?outerAdmissionIndices.data:nullptr);traceLaunch("kExpandAdmission");}
    if(boxes.n){kMaskBoxes<<<(boxes.n+127)/128,128,0,stream>>>(boxes.data,U(boxes.n),admissionEnvelope.data,admittedBoxes.data);traceLaunch("kMaskBoxes");}
    if(capsules.n){kMaskCapsules<<<(capsules.n+127)/128,128,0,stream>>>(capsules.data,U(capsules.n),admissionEnvelope.data,admittedCapsules.data);traceLaunch("kMaskCapsules");}
@@ -2015,7 +2120,8 @@ Buffer<KinematicStats> skinStats;
    metalRuntime().envelope(admissionEnvelope.data,nullptr,sharedAdmissionLinks?sharedAdmissionLinks:links.data,U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n),sharedAdmissionLinks?outerAdmissionIndices.data:nullptr,true);
    metalRuntime().admission(admissionEnvelope.data,boxes.data,U(boxes.n),capsules.data,U(capsules.n),rigid,admittedBoxes.data,admittedCapsules.data,admittedRigids.data);
 #else
-   Bounds b=emptyBounds();for(U i=0;i<s.n;i++){b=joinBounds(b,pointEnvelope(s.p[i]));b=joinBounds(b,pointEnvelope(s.prev[i]));}
+   Bounds b=trackEnvelope?*sweptEnvelope.data:emptyBounds();
+   if(!trackEnvelope)for(U i=0;i<s.n;i++){b=joinBounds(b,pointEnvelope(s.p[i]));b=joinBounds(b,pointEnvelope(s.prev[i]));}
    expandAdmission(&b,sharedAdmissionLinks?sharedAdmissionLinks:links.data,U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n),sharedAdmissionLinks?outerAdmissionIndices.data:nullptr);*admissionEnvelope.data=b;
    for(U i=0;i<boxes.n;i++)admittedBoxes.data[i]=overlap(b,{boxes.data[i].lo,boxes.data[i].hi});
    for(U i=0;i<capsules.n;i++)admittedCapsules.data[i]=overlap(b,capsules.data[i].bounds);

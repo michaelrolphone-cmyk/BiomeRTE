@@ -106,3 +106,30 @@ test('dynamic 3D cantilever approaches independent static plate under small vert
   const angle=tip.reduce((sum,p)=>sum+Math.atan2(1-p.y,p.x+1.5*pitch),0)*180/Math.PI/tip.length;
   near(angle,1.18140423,.01);
 });
+
+test('retried bending uses the same Jacobian only at the exact material pose',()=>{
+ const run=(cached)=>{
+   const m=coupon(PRESETS.kes_plain,.002),s=constraints(m),dt=1/360;
+   const link={a:{m,f:[0],w:[1]},h:{goal:m.p[0].clone()},lambda:0};
+   const results=[];
+   for(let i=0;i<5;i++){
+     const previous=s.predictorFrame;
+     if(!cached)s.predictorFrame=null;
+     link.h.goal.y+=.0002;
+     if(i===2)m.prev[1].y+=.0001;
+     if(i===3)m.prev[1].copy(m.prev[0]); // degenerate trial
+     if(i===4)m.prev[1].copy(coupon(PRESETS.kes_plain,.002).prev[1]);
+     for(const p of m.p)p.y-=.00001;
+     const step=dt*(i===1?1.5:1);
+     beginShell(s,step);
+     const ok=predictBending(s,step,[link],()=>1e5+i);
+     if(cached&&i===1)assert.equal(s.predictorFrame,previous);
+     if(cached&&i===2)assert.notEqual(s.predictorFrame,previous);
+     results.push({ok,p:m.p.map(v=>v.toArray()),lambda:link.lambda,bends:s.bends.map(h=>h.lambda)});
+   }
+   return results;
+ };
+ const actual=run(true);
+ assert.equal(actual[0].ok,true);assert.equal(actual[1].ok,true);
+ assert.deepEqual(actual,run(false));
+});

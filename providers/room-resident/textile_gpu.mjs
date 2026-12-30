@@ -277,19 +277,20 @@ export async function variationalDevice(env=process.env){
    return piece?.shell===s&&piece.order===contactOrderIdentity(s.m)&&
       piece.inv.length===s.inv.length&&!s.inv.some((v,i)=>!Object.is(v,piece.inv[i]));
  }
- function identical(s,last,piece=active){
-   if(!last||s.m.stepSeconds!==last.dt||!sameTopology(s,piece))return false;
-   for(let i=0;i<s.m.p.length;i++)for(const [k,axis] of ['x','y','z'].entries()){
-     if(!Object.is(s.m.p[i][axis],last.p[3*i+k])||
-        !Object.is(s.m.prev[i][axis],last.prev[3*i+k]))return false;
+ function identical(s,last,piece=active,topologyChecked=false){
+   if(!last||s.m.stepSeconds!==last.dt||!topologyChecked&&!sameTopology(s,piece))return false;
+   for(let i=0;i<s.m.p.length;i++){
+     const p=s.m.p[i],v=s.m.prev[i],j=3*i;
+     if(!Object.is(p.x,last.p[j])||!Object.is(p.y,last.p[j+1])||!Object.is(p.z,last.p[j+2])||
+        !Object.is(v.x,last.prev[j])||!Object.is(v.y,last.prev[j+1])||!Object.is(v.z,last.prev[j+2]))return false;
    }
    for(let i=0;i<s.tris.length;i++)for(let j=0;j<3;j++)
      if(!Object.is(s.tris[i].q[j],last.history[3*i+j]))return false;
    return true;
  }
- function matchesPending(last){
-   if(active?.pieces)return last?.articles?.length===active.pieces.length&&active.pieces.every((piece,i)=>identical(piece.shell,last.articles[i],piece));
-   return !!active?.shell&&identical(active.shell,last);
+ function matchesPending(last,topologyChecked=false){
+   if(active?.pieces)return last?.articles?.length===active.pieces.length&&active.pieces.every((piece,i)=>identical(piece.shell,last.articles[i],piece,topologyChecked));
+   return !!active?.shell&&identical(active.shell,last,active,topologyChecked);
  }
  function exactCurrent(piece){
    const s=piece.shell,m=s.m;
@@ -329,10 +330,12 @@ export async function variationalDevice(env=process.env){
        // ordering. Reuse the native chart if the actual permutation of
        // the same authored faces/edges matches, not just its dimensions.
        const sameOrder=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
-       const sameTopology=prior&&prior.body.faces===skin.body.faces&&
+       // A staged order token is issued only for a checked permutation.
+       // Changed tokens still require the complete topology comparison.
+       const sameTopology=prior&&(skin.identity&&prior.identity===skin.identity||prior.body.faces===skin.body.faces&&
          prior.body.p.length===skin.body.p.length&&
-         sameOrder(prior.order.triangles,skin.order.triangles)&&sameOrder(prior.order.edges,skin.order.edges);
-       if(prior?.identity===skin.identity||sameTopology){
+         sameOrder(prior.order.triangles,skin.order.triangles)&&sameOrder(prior.order.edges,skin.order.edges));
+       if(sameTopology){
          mode=1;
          if(prior.body===skin.body&&skin.body.fixedSweptGeometry&&skin.revision&&prior.revision===skin.revision)mode=2;
        }
@@ -378,8 +381,9 @@ export async function variationalDevice(env=process.env){
    if(!fine||fine.base&&!prior){
      if(prior)send(fineHistoryPacket(index,null,0));piece.fine=null;return false;
    }
+   const shell=constraints(fine.dense);
    let mode=1;
-   if(prior?.identity===fine.identity){
+   if(prior?.shell===shell&&prior.identity===fine.identity){
      mode=prior.initial===fine.initial?2:3;
    }
    if(mode!==2&&fine.base){
@@ -388,7 +392,7 @@ export async function variationalDevice(env=process.env){
    const token=mode===2?prior.next+1:1;
    if(!Number.isSafeInteger(token)||token>=0xffffffff)throw Error('Fine checkpoint identity exhausted');
    send(fineHistoryPacket(index,fine,mode,token,fine.base,fine.keep));
-   piece.fine={identity:fine.identity,initial:fine.initial,next:token,dense:fine.dense};
+   piece.fine={identity:fine.identity,initial:fine.initial,next:token,dense:fine.dense,shell};
    stats.fineTrials=(stats.fineTrials??0)+1;stats.fineTopologyUploads=(stats.fineTopologyUploads??0)+ +(mode===1);
    return true;
  }
@@ -401,7 +405,8 @@ export async function variationalDevice(env=process.env){
      const n=receive(4).readUInt32LE(0);
      if(!n)return null;
      if(n!==rows[index].fine.dense.faces.length*3)throw Error('Fine history receipt size changed');
-     const data=receive(n*8),q=Array.from({length:n},(_,i)=>data.readDoubleLE(i*8));
+     const data=receive(n*8),q=data.byteOffset%8===0?
+       Array.from(new Float64Array(data.buffer,data.byteOffset,n)):Array.from({length:n},(_,i)=>data.readDoubleLE(i*8));
      if(!q.every(Number.isFinite))throw Error('Nonfinite fine history receipt');
      stats.fineReadbacks=(stats.fineReadbacks??0)+1;return q;
    }catch(e){disable(e);return null;}
@@ -493,7 +498,7 @@ export async function variationalDevice(env=process.env){
        const hello=readDeviceReply(receive(64),0,{state:false}).result;
        if(hello.device!==device||hello.n!==n||hello.f!==f)throw Error('Unexpected solver identity');
        send(tree);active={shell:s,inv:Float64Array.from(s.inv),order:contactOrderIdentity(m),pendingOrder:pendingOrder(order)};stats.uploads++;stats.setupMs+=performance.now()-start;
-     }else if(!identical(s,active.last)&&!restoreOuter()){
+     }else if(!identical(s,active.last,active,true)&&!restoreOuter()){
        send(encodeDeviceCheckpoint(m,m.stepSeconds??dt));stats.checkpointRebases++;active.last=currentState();
      }
    return true;
@@ -600,7 +605,7 @@ export async function variationalDevice(env=process.env){
        if(hello.device!==device||hello.n!==n||hello.f!==f)throw Error('Unexpected coupled solver identity');
        active={pieces:shells.map((s,i)=>({shell:s,inv:Float64Array.from(s.inv),order:contactOrderIdentity(s.m),pendingOrder:pendingOrder(orders[i])}))};
        stats.uploads++;stats.setupMs+=performance.now()-start;
-     }else if(!matchesPending(active.last)&&!restoreOuter()){
+     }else if(!matchesPending(active.last,true)&&!restoreOuter()){
        send(coupledCheckpoint(meshes,dt));stats.checkpointRebases++;active.last=currentState();
      }
    return true;

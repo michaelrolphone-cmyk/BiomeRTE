@@ -56,6 +56,36 @@ def _local_splice(delta, base, length):
         raise SessionUnavailable("Noncanonical local checkpoint literal")
     return b"".join((literal[:at], memoryview(base)[offset:offset + count], literal[at:]))
 
+def _renderer_state(raw, delta, parent):
+    """Select the verified dynamic fields without reparsing a retained seed.
+
+    The local worker splices the entire quoted seed between these two
+    canonical members. Only skip a known range from a previously parsed
+    parent. A legacy worker or a different layout uses the full decode.
+    """
+    before, after = b',"seedInput":', b',"shapes":'
+    seed = None
+    if delta["codec"] == "local-splice-v1" and parent is not None:
+        at, count = delta["at"], delta["count"]
+        if ((delta["offset"], count) == parent and at >= len(before)
+                and raw.startswith(before, at-len(before)) and raw.startswith(after, at+count)):
+            seed = (at, count)
+            view = memoryview(raw)
+            parsed = json.loads(b"".join((view[:at], b"null", view[at+count:])))
+            if "seedInput" not in parsed or parsed["seedInput"] is not None:
+                # The range named another object's member.
+                seed = None
+    if seed is None:
+        parsed = json.loads(raw)
+        # A delimiter inside a quoted input has an escaped quote. Decline
+        # ambiguous boundaries in user-defined nested objects altogether.
+        if isinstance(parsed.get("seedInput"), str) and raw.count(before) == raw.count(after) == 1:
+            start = raw.index(before) + len(before)
+            end = raw.index(after)
+            if end > start and raw[start:start+1] == raw[end-1:end] == b'"':
+                seed = (start, end-start)
+    return {k:parsed[k] for k in ("meshes","fine") if k in parsed}, seed
+
 class Channel:
     def __init__(self,argv,*,memory_bytes,timeout,pass_fds=(),device_env=None):
         env={k:v for k,v in os.environ.items() if not k.startswith("TEXTILE_GPU_") and k!="TEXTILE_PHYSICAL_LOCAL"}
@@ -179,6 +209,7 @@ class Coordinator:
             journal=self.journal,seq=self.seq,stateHash=self.state_hash,bodyFrame=self.body_frame))
     def _start(self,factory,mode):
         self.local_pending=None
+        self._verified_local=self._pending_local=None
         if self.channel:self.channel.close();self.channel=None
         self.epoch=uuid.uuid4().hex;self.mode=mode
         self.channel=factory(self.epoch)
@@ -231,6 +262,7 @@ class Coordinator:
             if self.channel:
                 self.channel.close()
                 self.channel=None
+            self._verified_local=None
 
     def resume_local_physical(self):
         with self.lock:
@@ -271,10 +303,19 @@ class Coordinator:
             d=r.get("stateDelta")
             if not isinstance(d,dict) or d.get("codec") not in ("local-splice-v1","xor-deflate-v1"):
                 raise SessionUnavailable("Unknown local checkpoint codec")
-            try:base=base64.b64decode(self.checkpoint["stateBytes"],validate=True)
-            except (KeyError,TypeError,ValueError) as exc:raise SessionUnavailable("Invalid local parent bytes") from exc
-            if d.get("baseHash")!=self.state_hash or digest(base)!=self.state_hash:
+            if d.get("baseHash")!=self.state_hash:
                 raise SessionUnavailable("Local candidate delta base differs")
+            # str and bytes are immutable. Only reuse the exact encoding
+            # and digest promoted by finish_local after endpoint approval.
+            cached=self._verified_local
+            encoded_parent=self.checkpoint.get("stateBytes")
+            reused=cached is not None and cached[0] is encoded_parent and cached[1]==self.state_hash
+            if reused:
+                base=cached[2]
+            else:
+                try:base=base64.b64decode(encoded_parent,validate=True)
+                except (TypeError,ValueError) as exc:raise SessionUnavailable("Invalid local parent bytes") from exc
+                if digest(base)!=self.state_hash:raise SessionUnavailable("Local candidate delta base differs")
             n=d.get("length")
             if type(n) is not int or n<=0 or n>self.channel.limit:raise SessionUnavailable("Local candidate allocation differs")
             splice=d["codec"]=="local-splice-v1"
@@ -291,18 +332,19 @@ class Coordinator:
             if digest(raw)!=r.get("stateHash"):raise SessionUnavailable("Local candidate digest differs")
             checkpoint=dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,seq=r["seq"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"],stateBytes=base64.b64encode(raw).decode())
             if not splice and r.get("checkpoint")!=checkpoint:raise SessionUnavailable("Local full checkpoint disagrees with delta")
+            pending=dict(receipt=r,checkpoint=checkpoint)
+            seed=None
+            validated=time.perf_counter()
+            if renderer_projection:
+                pending["renderState"],seed=_renderer_state(raw,d,cached[3] if reused else None)
             self._local_physical_current()
             self.last_local_profile=dict(inputMs=(encoded-started)*1000,workerAndPipeMs=(responded-encoded)*1000,
-                validationMs=(time.perf_counter()-responded)*1000,bytesOut=self.channel.sent-sent,
+                validationMs=(validated-responded)*1000,projectionMs=(time.perf_counter()-validated)*1000,bytesOut=self.channel.sent-sent,
                 bytesIn=self.channel.received-received,checkpointBytes=n,deltaCodec=d["codec"],
-                reusedCheckpointBytes=d["count"] if splice else 0)
-            self.local_pending=dict(receipt=r,checkpoint=checkpoint)
-            if renderer_projection:
-                # Select the renderer-facing data only from the same
-                # independently digest-verified canonical bytes. Recovery
-                # and accepted checkpoint custody remain the full state.
-                parsed=json.loads(raw)
-                self.local_pending["renderState"]={k:parsed[k] for k in ("meshes","fine") if k in parsed}
+                reusedCheckpointBytes=d["count"] if splice else 0,reusedVerifiedParent=reused)
+            # A legacy XOR decoder returns a mutable bytearray.
+            self._pending_local=(checkpoint["stateBytes"],r["stateHash"],bytes(raw),seed)
+            self.local_pending=pending
             return self.local_pending
 
     def finish_local(self,*,seq,state_hash,input_hash,accept):
@@ -317,7 +359,7 @@ class Coordinator:
             if not accept:
                 reply=self.channel.call(dict(kind="reject-local",**self._id(),seq=seq,inputHash=input_hash,stateHash=state_hash))
                 self._check(reply,"rejected",seq=self.seq,stateHash=self.state_hash,bodyFrame=self.body_frame)
-                self.local_pending=None
+                self.local_pending=self._pending_local=None
                 return dict(accepted=False,seq=self.seq,stateHash=self.state_hash,bodyFrame=self.body_frame)
             self._commit(r)
             self._local_physical_current()
@@ -325,7 +367,8 @@ class Coordinator:
             if self.path:vast.atomic_json(self.path,dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,
                 checkpoint=checkpoint,journal=[],seq=r["seq"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"]))
             self.checkpoint=checkpoint;self.journal=[];self.seq=r["seq"];self.state_hash=r["stateHash"];self.body_frame=r["bodyFrame"]
-            self.local_pending=None
+            self._verified_local=self._pending_local
+            self.local_pending=self._pending_local=None
             return dict(accepted=True,seq=self.seq,stateHash=self.state_hash,bodyFrame=self.body_frame,
                         numerical=r.get("localNumerical"))
 
@@ -398,24 +441,29 @@ class Coordinator:
             self._check(result,"batch-candidate",inputsHash=plan_hash,fromSeq=from_seq,initialHash=old_hash)
             rows=result.get("frames");rejected=result.get("rejected")
             if not isinstance(rows,list) or len(rows)>len(inputs) or len(rows)<len(inputs) and not isinstance(rejected,dict) or len(rows)==len(inputs) and rejected is not None:raise SessionUnavailable("Invalid batch prefix")
-            checkpoint=self.checkpoint;prior=old_hash;last_body=self.body_frame;verified=[]
+            checkpoint=self.checkpoint;prior=old_hash;last_body=self.body_frame;verified=[];base=None
             for i,r in enumerate(rows):
                 delta=json.loads(packed[i]);seq=from_seq+i
                 self._check(r,"candidate",seq=seq,previousHash=prior,inputHash=digest(packed[i].encode()),bodyFrame=delta["bodyFrame"])
                 if (r.get("acceptedSeconds")!=delta.get("dt",1/45) or r.get("report",{}).get("accepted") is False
                         or not r.get("report",{}).get("checked") or r["report"].get("rejected")):raise SessionUnavailable("Unaccepted physical interval")
-                d=r.get("stateDelta",{});base=base64.b64decode(checkpoint["stateBytes"],validate=True)
-                if d.get("baseHash")!=prior or digest(base)!=prior or d.get("codec")!="xor-deflate-v1":raise SessionUnavailable("Batch delta base identity differs")
+                d=r.get("stateDelta",{})
+                if d.get("baseHash")!=prior or d.get("codec")!="xor-deflate-v1":raise SessionUnavailable("Batch delta base identity differs")
+                if base is None:
+                    base=base64.b64decode(checkpoint["stateBytes"],validate=True)
+                    if digest(base)!=prior:raise SessionUnavailable("Batch delta base identity differs")
                 n=d.get("length")
                 if type(n) is not int or n<=0 or n>self.channel.limit:raise SessionUnavailable("Batch delta exceeds declared allocation")
                 dec=zlib.decompressobj();xor=dec.decompress(base64.b64decode(d["data"],validate=True),n+1)
                 if len(xor)!=n or not dec.eof or dec.unused_data or dec.unconsumed_tail:raise SessionUnavailable("Invalid batch state delta")
-                accepted=bytes(v^(base[j] if j<len(base) else 0) for j,v in enumerate(xor))
+                accepted=xor_bytes(xor,base)
                 if digest(accepted)!=r["stateHash"]:raise SessionUnavailable("Batch state digest differs")
                 checkpoint=dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,seq=seq,stateHash=r["stateHash"],bodyFrame=r["bodyFrame"],stateBytes=base64.b64encode(accepted).decode())
                 if delta["checkpoint"] and r.get("checkpoint")!=checkpoint:raise SessionUnavailable("Batch full checkpoint disagrees")
                 verified.append({"receipt":r,"checkpoint":checkpoint})
-                prior=r["stateHash"];last_body=r["bodyFrame"]
+                # The independently hashed prefix is still private to this
+                # verification loop. No decode of our own encoding is needed.
+                base=accepted;prior=r["stateHash"];last_body=r["bodyFrame"]
             final_seq=self.seq+len(rows)
             if rejected:
                 i=len(rows);delta=json.loads(packed[i])
@@ -429,7 +477,7 @@ class Coordinator:
             metrics=dict(kind="batch",mode=mode,seq=final_seq,intervals=len(rows),requestedIntervals=len(inputs),rejected=bool(rejected),roundTrips=2,
                 bytesOut=self.channel.sent-out,bytesIn=self.channel.received-inc,computeMs=sum(r["computeMs"] for r in rows),wallMs=(time.perf_counter()-begin)*1000,
                 deltaBytes=sum(len(wire(r["stateDelta"])) for r in rows),geometryBytes=sum(len(wire(r["geometry"])) for r in rows if "geometry" in r),
-                sensoryBytes=sum(len(wire(r["sensory"])) for r in rows),stateBytes=len(base64.b64decode(checkpoint["stateBytes"])),inputBytes=len(plan.encode()))
+                sensoryBytes=sum(len(wire(r["sensory"])) for r in rows),stateBytes=len(base) if base is not None else len(base64.b64decode(checkpoint["stateBytes"])),inputBytes=len(plan.encode()))
             if "accelerator" in result:metrics["accelerator"]=result["accelerator"]
             self.stats.append(metrics)
             return dict(frames=verified,rejected=rejected,metrics=metrics)
@@ -450,3 +498,4 @@ class Coordinator:
     def close(self):
         with self.lock:
             if self.channel:self.channel.close();self.channel=None
+            self._verified_local=self._pending_local=None

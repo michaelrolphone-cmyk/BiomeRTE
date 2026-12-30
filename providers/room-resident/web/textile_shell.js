@@ -375,8 +375,19 @@ export function predictBending(s,dt,links,stiffness){
  if(!springs.length||inv.some(w=>!w))return;
  const n=inv.length,size=n*3;
  const [mass,diag,rhs,x,d,y]=s.predictor??=Array.from({length:6},()=>new Float64Array(size));
+ // Retried predictions can change the timestep, loads and spring binding
+ // while retaining exactly the same hinge linearization point. Remember
+ // the coordinates, never the changing forces or diagonal coefficients.
+ const pose=s.predictorPose??=new Float64Array(size);
+ let reuse=s.predictorFrame;
+ s.predictorFrame=null;
  x.fill(0);
  for(let i=0;i<n;i++){
+   const v=m.prev[i],j=3*i;
+   if(!reuse||!Object.is(v.x,pose[j])||!Object.is(v.y,pose[j+1])||!Object.is(v.z,pose[j+2])){
+     reuse=null;
+     pose[j]=v.x;pose[j+1]=v.y;pose[j+2]=v.z;
+   }
    mass[i]=1/inv[i];
    s.side.subVectors(m.p[i],m.prev[i]).multiplyScalar(mass[i]).toArray(rhs,3*i);
  }
@@ -386,11 +397,17 @@ export function predictBending(s,dt,links,stiffness){
    rhs[3*i]+=g.x;rhs[3*i+1]+=g.y;rhs[3*i+2]+=g.z;
  }
  for(let i=0;i<n;i++)diag[3*i]=diag[3*i+1]=diag[3*i+2]=mass[i];
+ const frame=reuse||{};
  for(const h of bends){
-   const theta=angle(h,m.prev,s.hingeGrad);
-   if(theta===null)return;
-   const w=(h.g??=new Float64Array(12)),idx=(h.idx??=[3*h.a,3*h.b,3*h.c,3*h.d]);
-   for(let i=0;i<4;i++)s.hingeGrad[i].toArray(w,3*i);
+   const w=(h.g??=new Float64Array(12)),idx=(h.idx??=new Array(4));
+   if(h.predictorFrame!==frame||idx[0]!==3*h.a||idx[1]!==3*h.b||idx[2]!==3*h.c||idx[3]!==3*h.d){
+     const value=angle(h,m.prev,s.hingeGrad);
+     if(value===null)return;
+     h.predictorAngle=value;h.predictorFrame=frame;
+     idx[0]=3*h.a;idx[1]=3*h.b;idx[2]=3*h.c;idx[3]=3*h.d;
+     for(let i=0;i<4;i++)s.hingeGrad[i].toArray(w,3*i);
+   }
+   const theta=h.predictorAngle;
    h.scale=dt*dt*h.k*(1+rate);
    h.impulse=-dt*dt*h.k*wrap(theta-h.rest);
    let k=0;
@@ -400,6 +417,7 @@ export function predictBending(s,dt,links,stiffness){
      rhs[t]+=h.impulse*g;
    }
  }
+ s.predictorFrame=frame;
  // Matrix-free preconditioned CG. Apply Jᵀ K J at four nodes per hinge.
  // No state or multipliers are committed on failure to converge.
  function apply(q,out){

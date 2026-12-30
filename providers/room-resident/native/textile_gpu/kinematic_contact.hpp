@@ -75,7 +75,35 @@ HD static void capsulePair(CapsuleScene s,const CapsuleInput& shape,const U* ids
  for(U i=0;i<4-split;i++)if(touches&(1u<<i))touchKinematic(s,shape.group,ids[i]);
 }
 HD static void capsulePointBounds(CapsuleScene s,U i){s.points[i]=sweptBox(s.p[i],s.prev[i],s.radius);}
-HD static void projectKinematicCapsules(CapsuleScene s){
+#ifdef ROOM_PORTABLE_SKIN_LOD
+// Capsule projection consumes the frozen primitive bounds in authored
+// order. Borrow the spent cloth BVH boxes after the self/cross sweep.
+// The next skin or self pass always refits them from its own endpoints.
+struct CapsuleTiles {
+ static constexpr U width=32;
+ Bounds* boxes=nullptr;
+ Bounds* tiles=nullptr;
+ template<class Query> void freeze(Bounds* scratch,size_t capacity,U count,Query bounds){
+   if(count<2||capacity<size_t(count)+(count+width-1)/width)return;
+   boxes=scratch;tiles=boxes+count;
+   for(U i=0;i<count;i++){
+     boxes[i]=bounds(i);
+     auto& tile=tiles[i/width];tile=i%width?joinBounds(tile,boxes[i]):boxes[i];
+   }
+ }
+ bool intersects(U& i,Bounds shape)const{
+   if(i%width==0&&!overlap(tiles[i/width],shape)){
+     i+=width-1;return false;
+   }
+   return overlap(boxes[i],shape);
+ }
+};
+#endif
+HD static void projectKinematicCapsules(CapsuleScene s
+#ifdef ROOM_PORTABLE_SKIN_LOD
+ ,CapsuleTiles faces={},CapsuleTiles edges={}
+#endif
+){
  ContactStats report{};
  for(U j=0;j<s.count;j++){
    if(s.admitted&&!s.admitted[j])continue;
@@ -83,13 +111,23 @@ HD static void projectKinematicCapsules(CapsuleScene s){
    const bool sphere=exactly(shape.a,shape.b)&&exactly(shape.oldA,shape.oldB);
    for(U k=0;k<s.faces;k++){
      const U* f=s.materialFaces[k].idx;
+#ifdef ROOM_PORTABLE_SKIN_LOD
+     if(faces.boxes){if(!faces.intersects(k,shape.bounds))continue;}
+     else
+#endif
      if(!overlap(primitiveBounds(s,f,3),shape.bounds))continue;
      if(sphere||endpointNear(s,f,shape.a,shape.oldA,shape.radius+s.radius+1e-8))capsulePair(s,shape,f,1,shape.a,shape.oldA,report);
      if(!sphere&&endpointNear(s,f,shape.b,shape.oldB,shape.radius+s.radius+1e-8))capsulePair(s,shape,f,1,shape.b,shape.oldB,report);
    }
    if(!sphere)for(U k=0;k<s.edges;k++){
      U e[]={s.materialEdges[k].a,s.materialEdges[k].b};
+#ifdef ROOM_PORTABLE_SKIN_LOD
+     if(edges.boxes){if(!edges.intersects(k,shape.bounds))continue;}
+     else if(!overlap(primitiveBounds(s,e,2),shape.bounds))continue;
+     capsulePair(s,shape,e,2,shape.a,shape.oldA,report);
+#else
      if(overlap(primitiveBounds(s,e,2),shape.bounds))capsulePair(s,shape,e,2,shape.a,shape.oldA,report);
+#endif
    }
    double speed=maxd(sqrt((shape.a-shape.oldA).sq()),sqrt((shape.b-shape.oldB).sq()))/s.dt;
    // Use the binary64 device overload; an integer literal selects the
