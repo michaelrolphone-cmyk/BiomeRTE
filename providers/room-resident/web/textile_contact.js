@@ -26,11 +26,11 @@ function topology(m,inv,edges){
 }
 // Compute each vertex sweep once. Faces and edges use the exact union
 // of the incident vertex sweeps, including both endpoints and thickness.
-function refitPoints(o,compare=false){
- let same=compare&&o.streamReady;
+function refitPoints(o,compare=false,trianglesOnly=false){
+ let same=compare&&(trianglesOnly?o.triangleStreamReady:o.streamReady);
  // Any partial refit (capsules, import, cover lists) invalidates this
  // certificate. Only a complete streamed refit can publish it again.
- o.streamReady=false;
+ o.streamReady=false;o.triangleStreamReady=false;
  const {m,r,points}=o;
  for(let i=0;i<points.length;i++){
    const t=points[i],a=m.prev[i],b=m.p[i];
@@ -446,7 +446,7 @@ export function retainContactOrder(mesh,identity){
  o.generation=null;o.lists=new WeakMap();
  // This runs before the new positions are applied. Every query reads
  // the current sweep before using the hierarchy, so defer that refit.
- o.streamReady=false;
+ o.streamReady=false;o.triangleStreamReady=false;
  return true;
 }
 export function exportContactOrder(mesh){
@@ -591,16 +591,39 @@ function updateStreaming(o,edges){
  if(o.tris.length>=128)refreshPacked(o.triPack??=packedTree(o.triTree,o.tris.length));
  if(edges&&o.edges.length>=128)refreshPacked(o.edgePack??=packedTree(o.edgeTree,o.edges.length));
 }
+// Fixed enrolled skin is a kinematic point/triangle source. These queries
+// never consume its edge hierarchy: garment edges are queried against skin
+// triangles, and skin vertices against garment triangles. Preserve the
+// exact initial/durable edge permutation, but do not refit or repack its
+// unused bounds every sweep. A later generic full refit sees streamReady
+// false and reconstructs both complete hierarchies before using them.
+function prepareKinematicTriangles(body,o){
+ if(!body.fixedSweptGeometry||!body.kinematicSurface){
+   refitSurface(o,true);o.prepared=body.sweepRevision;return;
+ }
+ if(o.triTree&&o.prepared===body.sweepRevision)return;
+ if(!o.triTree||!o.edgeTree){
+   // The first genuine geometry owns the original full leaf order.
+   refitSurface(o,true);
+ }else if(refitPoints(o,true,true)){
+   o.triangleStreamReady=true;
+ }else{
+   refitFaces(o);
+   updateStreaming(o,false);
+   o.triangleStreamReady=true;
+ }
+ o.prepared=body.sweepRevision;
+}
 function refitSurface(o,stream,isolated=false){
  // The swept bounds are the entire input to this hierarchy. A changed
  // direction of travel inside an identical box still runs fresh CCD.
- if(refitPoints(o,stream)){o.streamReady=true;return;}
+ if(refitPoints(o,stream)){o.streamReady=true;o.triangleStreamReady=true;return;}
  refitFaces(o);refitEdges(o);
  if(!stream&&o.generation&&o.points.every(p=>covers(p.cover,p)))return;
  // Sorted copies preserve the original order used by capsule contact.
  o.triTree??=threaded(build(o.tris.slice()));o.edgeTree??=threaded(build(o.edges.slice()));
  if(stream){
-   updateStreaming(o,true);o.streamReady=true;
+   updateStreaming(o,true);o.streamReady=true;o.triangleStreamReady=true;
    return;
  }
  // Padding affects only search reuse. Exact swept bounds decide admission.
@@ -798,7 +821,7 @@ export function kinematicSurfaceContacts(meshes,constraints,body,dt,{collectOnly
  const report=diagnostics(dt);report.collectOnly=collectOnly;report.collectActive=collectActive;report.witnesses=[];if(vertexOnly&&velocityContacts)report.velocityContacts=velocityContacts;
  if(!body.faces.length||!meshes.length)return report;
  const inv=body.zeroInv??=body.p.map(()=>0),b=topology(body,inv);
- if(!body.fixedSweptGeometry||!b.triTree||b.prepared!==body.sweepRevision){refitSurface(b,true);b.prepared=body.sweepRevision;}
+ prepareKinematicTriangles(body,b);
  for(const m of meshes){
    const s=constraints(m),a=topology(m,s.inv,s.edges);a.neighbors=s.neighbors;
    b.mu=a.mu; // identical calibrated cloth/body Coulomb convention as existing rigid contact
@@ -827,7 +850,7 @@ export function kinematicSurfaceContacts(meshes,constraints,body,dt,{collectOnly
 export function kinematicTriangleQuery(body){
  body.prev??=body.p;
  const inv=body.zeroInv??=body.p.map(()=>0),b=topology(body,inv);
- if(!body.fixedSweptGeometry||!b.triTree||b.prepared!==body.sweepRevision){refitSurface(b,true);b.prepared=body.sweepRevision;}
+ prepareKinematicTriangles(body,b);
  return (bounds,visit)=>{
    const q={x0:bounds.min.x,x1:bounds.max.x,y0:bounds.min.y,y1:bounds.max.y,z0:bounds.min.z,z1:bounds.max.z};
    for(let node=b.triTree;node;){
