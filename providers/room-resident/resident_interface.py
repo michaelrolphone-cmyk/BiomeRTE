@@ -304,7 +304,41 @@ def schema(available,observation):
         elif isinstance(value,list):
             for v in value:refs(v)
     refs(result)
-    return result
+    return _factor_shared_envelopes(result)
+
+
+def _factor_shared_envelopes(spec):
+    """Name exact repeated definitions; keep the same two exclusive envelopes.
+
+    The provider already resolves local #/$defs references (intentionPlan).
+    No action alternative, required field or meaning is removed. Sleep and
+    direct-only schemas remain untouched.
+    """
+    branches=spec.get('oneOf') or []
+    if len(branches)!=2:return spec
+    primary,companion=branches
+    direct=primary.get('properties',{});other=companion.get('properties',{})
+    variants=(direct.get('operation') or {}).get('oneOf') or []
+    if len(variants)!=1 or variants[0].get('properties',{}).get('action',{}).get('enum')!=['delegate']:
+        return spec
+    nested=variants[0]['properties']
+    if 'novaGoal' not in other or nested.get('delegation')!=other['novaGoal']:return spec
+    defs=spec.setdefault('$defs',{})
+    def same(name,a,b,key1,key2):
+        value=a.get(key1)
+        if value is None or value!=b.get(key2):return
+        replacement={'$ref':'#/$defs/'+name}
+        # Factor only when it actually reduces the serialized schema.
+        old=len(json.dumps(value,separators=(',',':'),ensure_ascii=False).encode())*2
+        new=len(json.dumps({name:value},separators=(',',':'),ensure_ascii=False).encode())+2*len(json.dumps(replacement,separators=(',',':')).encode())
+        if new>=old:return
+        defs[name]=value
+        a[key1]=replacement;b[key2]=dict(replacement)
+    same('goalDelegation',nested,other,'delegation','novaGoal')
+    for key in direct:
+        if key!='operation' and key in other:
+            same('shared_'+key,direct,other,key,key)
+    return spec
 
 def decision_branches(spec):
     # Both variants use the same ordered object contract. This also supports
