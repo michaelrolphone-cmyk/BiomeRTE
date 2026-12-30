@@ -167,7 +167,18 @@ def summary(context):
             # A retained frame identity cannot establish the current foreground.
             if 'package' in phone:
                 phone['lastReportedPackage'] = phone.pop('package')
-            phone['screenEvidence'] = 'Current screen contents unknown.'
+            visual=context.get('androidImageEvidence') or {}
+            from owner_android_display import explicitly_protected
+            if (visual.get('attached') is True and visual.get('status')=='current-unpaired-visual'
+                    and visual.get('paired') is False and visual.get('targetAuthority') is False
+                    and visual.get('osProtectionChecked') is True and not explicitly_protected(ui)):
+                phone['visualObservation'] = _pick(visual,'source','capturedAt','ageSeconds','foregroundHint',
+                    'foregroundObservedAt','frameSequence','screenSize','paired','targetAuthority')
+                phone['screenEvidence'] = 'Current independent actual display attached. Native control identity and action applicability remain unverified.'
+                phone['imageAttached']=True
+                phone['controlEvidence']='No paired native controls; visual pixels are not input coordinates or an action receipt.'
+            else:
+                phone['screenEvidence'] = 'Current screen contents unknown.'
         else:
             if ui.get('focusWindow'):
                 phone['focusWindow'] = ui['focusWindow']
@@ -684,6 +695,64 @@ def index_receipts(data):
             if json.dumps(_pick(row, *fields), sort_keys=True) == json.dumps(_pick(report, *fields), sort_keys=True):
                 del row['deviceEvidence']
                 row['deviceEvidenceReference'] = 'decisionEvidence.delegation.' + name + '.deviceEvidence'
+    return _index_exact_receipt_copies(data)
+
+
+def _index_exact_receipt_copies(data):
+    """Reuse evidence only when exact operation identity and typed values match."""
+    for key in ('actionFeedback','activityContinuity','experienceReview'):
+        if key in data:data[key]=deepcopy(data[key])
+    receipt=(data.get('androidOperation') or {}).get('lastReceipt') or {}
+    room=data.get('lastRoomOutcome') or {}
+    feedback=data.get('actionFeedback') or []
+    for row in feedback:
+        if not isinstance(row,dict):continue
+        if (receipt.get('operation') and row.get('operation')==receipt['operation']
+                and row.get('receiptAt')==receipt.get('receiptAt')
+                and row.get('observedAt')==receipt.get('observedAt')):
+            fields=[k for k in ('before','after','visualComparison') if k in row and row[k]==receipt.get(k)]
+            if fields:
+                for k in fields:row.pop(k)
+                row['deviceReceiptReference']=dict(source='androidOperation.lastReceipt',fields=fields)
+    continuity=data.get('activityContinuity') or {}
+    review=(data.get('experienceReview') or {}).get('history') or {}
+    rows=[*feedback, *(continuity.get('recent') or []), *(continuity.get('relatedEarlier') or [])]
+    for group in review.get('events') or []:
+        if isinstance(group,dict):rows.extend(group.get('records') or [])
+    if room.get('id'):
+        for row in rows:
+            if not isinstance(row,dict) or row.get('operation')!=room['id']:continue
+            fields=[k for k in ('conversationReceipt','feedback') if k in row and row[k]==room]
+            if fields:
+                for k in fields:row.pop(k)
+                row['conversationReceiptReference']=dict(source='lastRoomOutcome',fields=fields)
+    # Historical control additions already shown by the measured current
+    # package need not be copied again. Keep distinct additions/removals and
+    # the exact event/operation identity; missing controls are not inferred.
+    ui=data.get('android') or {}
+    nodes=ui.get('nodes')
+    if isinstance(nodes,list) and current_device(ui):
+        from resident_experience import control_snapshot
+        current={}
+        for index,node in enumerate(nodes):
+            if not isinstance(node,dict):continue
+            state=control_snapshot(dict(ui,nodes=[node])) or {}
+            controls=state.get('controls') or []
+            if controls:
+                current.setdefault(json.dumps(controls[0],sort_keys=True,ensure_ascii=False),[]).append(index)
+        for row in rows:
+            if not isinstance(row,dict):continue
+            change=row.get('screenChanges') or {}
+            if change.get('afterPackage')!=ui.get('package') or not isinstance(change.get('added'),list):continue
+            kept=[];matched=[]
+            for control in change['added']:
+                ids=current.get(json.dumps(control,sort_keys=True,ensure_ascii=False),[]) if isinstance(control,dict) else []
+                if len(ids)==1:matched.append(ids[0])
+                else:kept.append(control)
+            if matched:
+                change['added']=kept
+                change['addedReferences']=dict(source='android.nodes',indices=matched,
+                    meaning='Exact historical additions also measured in the current display; other historical additions/removals remain here.')
     return data
 
 
