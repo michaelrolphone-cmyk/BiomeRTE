@@ -11,7 +11,7 @@ import remote_sensenova as remote
 import sensenova_provider as sp
 import sensenova_episode as episode
 
-TERMINAL={"operation-complete","operation-failed","not-started","no-action-selected","goal-reported-complete","protected-observation","outcome-unknown","error"}
+TERMINAL={"operation-complete","input-accepted","operation-failed","no-change-observed","effect-unverified","not-started","no-action-selected","goal-reported-complete","protected-observation","outcome-unknown","error"}
 ACTIVE={"queued","evaluating","dispatching","pending-input","awaiting-observation","recovery-pending","running"}
 # Scope of this owner-directed test is free device interaction, not third-party
 # communication, financial/identity authorization or protected screens.
@@ -691,7 +691,7 @@ def room_completion(world,physical,now):
         completedAt=now,updatedAt=now,outcome=physical.get("outcome"),
         actualResult=physical.get("actualResult"),changes=physical.get("changes",{}),
         physicalAfter=physical.get("after"),after={"phoneAccess":resident_phone.access(world.s)},
-        remainingGoal=row["command"],meaning="Native physical operation completed; evaluate the actual phone possession and remaining goal. No Android input was issued.")
+        remainingGoal=row["command"],goalOutcome="unverified",meaning="Physical receipt only. Check the measured phone position. No Android input was issued.")
     write(world,row)
 
 
@@ -786,8 +786,9 @@ def native_receipt(world,action,now,error,data=None):
     if not row:return
     evidence={k:data[k] for k in ("ok","inputStarted","uncertain","retryableBeforeInput","transportInterrupted","interactionValidation","touchPixels","displaySize") if isinstance(data,dict) and k in data}
     skipped=bool(action.get("notExecuted") or not action.get("issued") or evidence.get("inputStarted") is False)
-    uncertain=bool(action.get("outcomeUncertain") or evidence.get("uncertain")) and not skipped
-    accepted=not (skipped or uncertain or error or evidence.get("ok") is False)
+    uncertain=bool(action.get("outcomeUncertain") or evidence.get("uncertain")
+                   or (type(evidence.get("ok")) is not bool and not error)) and not skipped
+    accepted=evidence.get("ok") is True and not (skipped or uncertain or error)
     outcome=dict(id=action["id"],action="phone",target=action["target"],ok=accepted,inputStarted=evidence.get("inputStarted"),
                  uncertain=uncertain,notExecuted=skipped,bridge=evidence,
                  manualIntervened=bool(action.get("manualIntervened")))
@@ -796,8 +797,8 @@ def native_receipt(world,action,now,error,data=None):
     row.update(status="awaiting-observation",receiptAt=now,outcome=outcome,updatedAt=now,
                interactionValidation=action.get("interactionValidation"),nativeInteractionValidation=action.get("nativeInteractionValidation"),
                actualResult=result,
-               executed=accepted or (not skipped and not uncertain and evidence.get("inputStarted") is True),
-               meaning="Native input receipt only; waiting for a fresh observed screen.")
+               executed=accepted,goalOutcome="unverified",
+               meaning="Native input receipt only. Waiting for a fresh observed screen.")
     write(world,row)
 
 
@@ -811,9 +812,11 @@ def observe(service,now,raw=None):
     # accepted. Correlated post-input screens cannot be substituted by any
     # arbitrary fresh capture. For proven non-input/uncertain recovery, record
     # the recovered screen explicitly as uncorrelated instead of inventing it.
-    correlated=bool(isinstance(raw,dict) and raw.get("afterReceipt")==row.get("operationId"))
+    before=row.get("admitted") or row.get("before") or {}
+    correlated=bool(row.get("operationId") and isinstance(raw,dict) and raw.get("afterReceipt")==row["operationId"]
+                    and (not before.get("bridgeInstance") or before["bridgeInstance"]==meta.get("bridgeInstance")))
     recovered=bool(row.get("correlatedUnavailableReceipt")==row.get("operationId"))
-    if not correlated and not recovered and not (outcome.get("uncertain") or outcome.get("notExecuted")):return
+    if not correlated and not recovered and outcome.get("ok") is True:return
     if not _post_input_ready(meta,dict(operation=row.get("operationId"),receiptAt=row.get("receiptAt"),before=row.get("admitted") or row.get("before"))):return
     if meta.get("blocked")=="unavailable":
         if correlated:
@@ -827,12 +830,16 @@ def observe(service,now,raw=None):
                       meaning="Android input resolved; next screen is protected and was not sent to SenseNova.")
     if not meta["matched"]:return
     if meta["observedAt"]<row.get("receiptAt",0):return
-    before=row.get("admitted") or row.get("before") or {};changes={}
+    changes={}
     for k in ("package","focusWindow","screenSize","view","screenSHA256"):
         if before.get(k)!=meta.get(k):changes[k]=dict(before=before.get(k),after=meta.get(k))
-    final="outcome-unknown" if outcome.get("uncertain") else "not-started" if outcome.get("notExecuted") else "operation-complete" if outcome.get("ok") else "operation-failed"
-    if final!="operation-complete" or not correlated or outcome.get("manualIntervened"):
-        return update(world,row["id"],status=final,after=meta,unattributedChange=changes,completedAt=now,
+    final="outcome-unknown" if outcome.get("uncertain") else "not-started" if outcome.get("notExecuted") else "input-accepted" if outcome.get("ok") is True else "operation-failed"
+    if final!="input-accepted" or not correlated or outcome.get("manualIntervened"):
+        return update(world,row["id"],status=final,after=meta,unattributedChange=changes,completedAt=now,effect="unknown",
                       meaning="Refreshed screen retained. Changes cannot be attributed to this operation.")
-    return update(world,row["id"],status=final,after=meta,observedChange=changes,changes={"android":changes},completedAt=now,
-                  meaning="Actual refreshed screen observed; native input acceptance is not proof of install, play, or overall goal completion.")
+    # A clock animation or a recompressed JPEG is not a UI interaction.
+    visual=changes.pop("screenSHA256",None)
+    effect="post-input change observed" if changes else "no interaction change observed"
+    return update(world,row["id"],status=final,after=meta,effect=effect,visualDifference=bool(visual),
+                  observedChange=changes,changes={"android":changes} if changes else {},completedAt=now,
+                  meaning="Input accepted. "+effect.capitalize()+". The goal remains unverified.")

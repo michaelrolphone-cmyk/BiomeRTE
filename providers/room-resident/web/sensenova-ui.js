@@ -13,7 +13,7 @@ export function mountSenseNovaRoom(api){
     if(instructionStatus.textContent!==detail)instructionStatus.textContent=detail;
   }
   let active=false,timer=null,busy=false,sessions=[],current=null,pending=null,checking=false,mode='room',androidReady=null;
-  const terminal=new Set(['operation-complete','operation-failed','not-started','no-action-selected','goal-reported-complete','protected-observation','outcome-unknown','error']);
+  const terminal=new Set(['operation-complete','input-accepted','no-change-observed','effect-unverified','operation-failed','not-started','no-action-selected','goal-reported-complete','protected-observation','outcome-unknown','error']);
   const endpoint=()=>'/api/sensenova/'+(mode==='android'?'android/':'')+'command';
   const selectedReady=()=>sessions.some(s=>s.id===session.value&&s.status==='ready');
   function describeSession(){
@@ -41,11 +41,18 @@ export function mountSenseNovaRoom(api){
     current=row;store();
     const labels={queued:'Queued',evaluating:'SenseNova is evaluating the '+(mode==='android'?'Android screen':'room'),dispatching:'Admitting native action',running:'Native movement is running',
       'operation-complete':'Native operation finished','operation-failed':'Native operation failed','not-started':'No operation started','no-action-selected':'SenseNova chose no physical action','goal-reported-complete':'Model reports goal complete (advisory)','protected-observation':'Protected next screen','outcome-unknown':'Input outcome unknown','pending-input':'Native Android bridge input pending','recovery-pending':'Recovering original Android input','awaiting-observation':'Waiting for correlated fresh screen',error:'Command failed'};
-    status.textContent=labels[row.status]||row.status;
+    const evidenceLabels={'input-accepted':'Android accepted input','no-change-observed':'No physical change measured','effect-unverified':'Physical effect unverified'};
+    status.textContent=evidenceLabels[row.status]||labels[row.status]||row.status;
     if(row.selected)operation.textContent='Selected native operation: '+JSON.stringify(row.selected);
     else operation.textContent='Selected native operation: not yet available';
     const lines=[];if(row.actualResult)lines.push('Actual result: '+row.actualResult);
-    if(row.outcome)lines.push('Native outcome: '+(row.outcome.ok?'succeeded':'failed')+' · '+row.outcome.action);
+    if(row.outcome?.action){
+      const o=row.outcome;
+      const delivery=o.notExecuted||o.inputStarted===false?'Input did not start':
+        o.uncertain?'Input outcome unknown':o.ok===false?'Native operation reported failure':
+        o.ok!==true?'No confirmed receipt':o.action==='phone'?'Android accepted input':'Native receipt received';
+      lines.push(delivery+' · '+o.action);
+    }
     if(row.meaning)lines.push(row.meaning);
     if(row.remainingGoal)lines.push('Manual goal: '+row.remainingGoal);
     effect.textContent=lines.join('\n');

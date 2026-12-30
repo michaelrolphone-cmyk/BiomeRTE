@@ -5,6 +5,7 @@ import numpy as np
 from PIL import Image
 import camera_roll as roll
 import capture_refinement
+from capture_proof import same_projected_pose
 import capture_control as control
 
 def init(db):
@@ -156,7 +157,9 @@ def accept(world,data,spec,*,retained_preparation=None):
         with packet.open("rb") as f:
             meta=json.loads(f.read(struct.unpack("<I",f.read(4))[0]))
         camera=meta["camera"]
-        if any(camera.get(k)!=doc["camera"].get(k) for k in ("matrix","fov","near","far","lens")) or meta["pose"]!=doc["pose"]:raise ValueError("Raw and ray-trace geometry do not match")
+        if (any(camera.get(k)!=doc["camera"].get(k) for k in ("matrix","fov","near","far","lens","focus"))
+                or not same_projected_pose(meta["pose"],doc["pose"])):
+            raise ValueError("Raw and ray-trace geometry do not match")
     plan=dict(kind="photo",lens=requested["lens"],frames=1,fps=24,width=width,height=height,variant="view-capture",rawOnly=not queued,controlData=control.VERSION,depthSource="actual view depth buffer",captureCamera=doc["camera"])
     if physical:
         plan.update(capturePhysical=physical,portraitDigest=spec.get('portraitDigest'),

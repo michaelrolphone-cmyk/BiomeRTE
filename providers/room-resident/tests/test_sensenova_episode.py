@@ -129,7 +129,7 @@ class ActualOwnerEpisode(unittest.TestCase):
                 op=pair(current,"gray" if current=="a" else "blue")["id"]
                 w.ack(dict(id=op,ok=True),time.time())
                 pair(other,"gray" if other=="a" else "blue",afterReceipt=op)
-                row=android.status(service,key);self.assertEqual(row["status"],"operation-complete")
+                row=android.status(service,key);self.assertEqual(row["status"],"input-accepted")
             seen=payloads[-1]["state"]["goalEpisode"]
             self.assertEqual(seen["summary"]["priorSteps"],2)
             self.assertEqual(seen["summary"]["currentViewVisits"],2)

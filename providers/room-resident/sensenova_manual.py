@@ -22,7 +22,7 @@ GEOMETRY=("x","z","yaw","posture","outfit","hair","hairSet","makeup","makeupLaye
 # capture must not clone chat, device commands, journals or model histories.
 GROUNDING=(*GEOMETRY,"objects","textiles","quiltSurface","physicalEpoch","lipRig",
            "portrait","silk","distance","closetSlide","fabricHold")
-TERMINAL={"operation-complete","operation-failed","not-started","no-action-selected","goal-reported-complete","error"}
+TERMINAL={"operation-complete","operation-failed","no-change-observed","effect-unverified","not-started","no-action-selected","goal-reported-complete","error"}
 
 def is_room_action(action):
     return isinstance(action,str) and action not in OUTSIDE and (action in interface.ROOM_EFFECTS or action in interface.ROOM_VARIANT_EFFECTS)
@@ -407,16 +407,29 @@ def record_completion(world,activity,now,error):
         after={};observation_error=type(exc).__name__
     before=row.get("before") or {}
     changes={}
-    for group in ("body","objects","appearance") if not observation_error else ():
+    measured=False
+    # Compare physical endpoints, not the operation clock, energy or a
+    # renderer revision. Keep the full telemetry in the before/after pair.
+    for group in ("body","objects") if not observation_error else ():
         a=before.get(group,{});b=after.get(group,{})
         if isinstance(a,dict) and isinstance(b,dict):
-            delta={k:{"before":a.get(k),"after":b.get(k)} for k in a.keys()|b.keys()
-                   if a.get(k)!=b.get(k) and (group!='objects' or _object_effect(a.get(k))!=_object_effect(b.get(k)))}
+            fields=a.keys()&b.keys()
+            if group=="body":fields-= {"energy","roomRevision","action","target","progress"}
+            measured|=bool(fields)
+            delta={k:{"before":a[k],"after":b[k]} for k in fields
+                   if a[k]!=b[k] and (group!='objects' or _object_effect(a[k])!=_object_effect(b[k]))}
             if delta:changes[group]=delta
-    row.update(status="operation-failed" if error else "operation-complete",operationId=activity["id"],executed=True,
-               outcome=deepcopy(world.s.get("lastOutcome")),actualResult=world.s.get("last"),after=after,changes=changes,
-               completedAt=now,remainingGoal=row["command"],meaning="Native operation result only; review the measured effect before continuing the manual goal.")
-    if observation_error:row["meaning"]+=" Detailed post-action telemetry could not be collected: "+observation_error
+    receipt=world.s.get("lastOutcome") or {}
+    if receipt.get("id")!=activity["id"]:receipt={}
+    status=("operation-failed" if error or receipt.get("ok") is False else
+            "effect-unverified" if not measured or receipt.get("ok") is not True else
+            "operation-complete" if changes else "no-change-observed")
+    result={"effect-unverified":"A matching result or comparable measurement is unavailable.",
+            "no-change-observed":"No measured physical state change."}.get(status,world.s.get("last"))
+    row.update(status=status,operationId=activity["id"],executed=True,
+               outcome=deepcopy(receipt),actualResult=result,after=after,changes=changes,goalOutcome="unverified",
+               completedAt=now,remainingGoal=row["command"],meaning="The native receipt and measured differences do not establish the manual goal.")
+    if observation_error:row["meaning"]+=" Post-action telemetry unavailable ("+observation_error+")."
     write(world,row)
     if row.get('parentAndroidCommand'):
         import sensenova_android

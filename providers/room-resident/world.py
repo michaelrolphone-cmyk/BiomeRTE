@@ -500,6 +500,15 @@ def sample(s,now,*,_bounded=False):
         p['motionDuration']=a['duration']
     return p
 
+def _accepted_sleep_clock(s):
+    clock=s['clock']
+    checkpoint=s.get('_wardrobeCheckpoint') or {}
+    accepted=checkpoint.get('frameClock')
+    if isinstance(accepted,(float,int)) and math.isfinite(accepted):
+        clock=max(clock,accepted)
+    return clock
+
+
 def _sample(s,now):
     a=s['activity']
     if a and a.get('phases'):
@@ -540,7 +549,7 @@ def _sample(s,now):
     result.pop('sleepBeganAt', None)
     result.pop('sleepStart', None)
     dt=datetime.fromtimestamp(now).astimezone()
-    result.update(hour=dt.hour+dt.minute/60,clock=s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
+    result.update(hour=dt.hour+dt.minute/60,clock=_accepted_sleep_clock(s) if s.get('sleepBeganAt') is not None and not a else s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
                   action='wait',target='',progress=0.,actionId='',moving=False)
     result['phoneTask']=tasks.public(s.get('phoneTask'))
     if not a:
@@ -1725,6 +1734,15 @@ class World:
             if a.get('novaOrigin'):
                 import resident_nova
                 resident_nova.completed(self,a,result_event)
+                status=result_event['status']
+                s['lastOutcome']['goalOutcome']='unverified'
+                if a['action']=='phone':
+                    s['lastOutcome']['receiptStatus']=status
+                elif status in ('no-change-observed','effect-unverified'):
+                    s['lastOutcome'].update(receiptStatus=status,meaning=result_event['observation'])
+                    s['last']=result_event['observation']
+                    if (s.get('lastPhysicalOutcome') or {}).get('id')==a['id']:
+                        s['lastPhysicalOutcome'].update(s['lastOutcome'])
             purpose.resident_event(s,result_event)
         elif not a.get('manualRoomCommand') and not a.get('ownerGarment'):purpose.finished(s,a,error)
         if not a.get('manualRoomCommand') and not a.get('novaOrigin') and tasks.finish(s,a,now,error):
@@ -1861,6 +1879,7 @@ class World:
             s=self.s
             replica=hasattr(self,'execution')
             if not replica and hasattr(self,'sleep_service') and resident_sleep.sync(self,now):
+                if not s.get('activity'):s['clock']=_accepted_sleep_clock(s)
                 elapsed=max(0,now-s['time'])
                 s['time']=max(now,s['time'])
                 s['energy']=min(1.,s['energy']+elapsed*comfort.energy_rate(s['posture'],'sleep'))
@@ -2351,6 +2370,13 @@ class World:
             if old:
                 if old[0]!=digest: raise ValueError('receipt conflict')
                 return
+            # Explicit non-start or uncertainty outranks transport success.
+            # Never let an empty error string turn a rejection into success.
+            if data.get('inputStarted') is False or data.get('uncertain') is True:
+                reason='Android input did not start' if data.get('inputStarted') is False else 'Android input outcome unknown'
+                data=dict(data,ok=False,error=data.get('error') or reason)
+            if not data['ok'] and (not isinstance(data.get('error'),str) or not data['error'].strip()):
+                data=dict(data,error='Android declined')
             manual=self.device.manual
             if manual and manual['id']==uid and manual['issued'] and image is None:
                 self.device.complete(('Android accepted '+manual['target']) if data['ok'] else str(data.get('error','Declined'))[:160])

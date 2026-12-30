@@ -89,6 +89,13 @@ def _results(mind, device=None):
     if current.get("operation"):
         receipts[current["operation"]] = current
     for row in rows:
+        # Old checkpoints called an accepted input or unchanged endpoint
+        # complete. Clarify these excerpts without rewriting the journal.
+        if row.get("status")=="operation-complete":
+            if row.get("confidence")=="input accepted":
+                row["status"]="input-accepted"
+            elif row.get("effect")=="unchanged":
+                row.update(status="no-change-observed",observation="No change in measured physical state.")
         resident_progress.join(row, receipts.get(row.get("operation")))
     return rows
 
@@ -237,12 +244,17 @@ def view(mind, now, availability=None, device=None):
             result["operationLookup"] = "operation:" + str(last["operation"])
         if last.get("executed") is False:
             result["lastAttempt"] = "Did not execute. Consider what the obstacle changes about possible methods."
+        elif last.get("status") == "operation-failed":
+            result["lastAttempt"] = ("Android reported failure. Delivery is unconfirmed. Check the current screen before retrying."
+                                     if last.get("action") == "phone" else "The native operation reported failure.")
         elif _uncertain(last):
             result["lastAttempt"] = ("Attempted. Execution and delivery are unknown. The effect may already have occurred. "
                                      "State the uncertainty when asked. Resuming the original goal risks a duplicate. "
                                      "To investigate, specify an observation without repeating the attempted action.")
         elif last.get("confidence") == "input accepted":
             result["lastAttempt"] = "Input accepted. Assess observed effects separately from the desired result."
+        elif last.get("status") in ("no-change-observed", "effect-unverified"):
+            result["lastAttempt"] = "No physical change established. The desired result remains unverified."
         if result.get("lastAttempt") and _scope(g, last) != "same delegation":
             result["lastAttempt"] = "Historical operation (" + _scope(g, last) + "). " + result["lastAttempt"]
     if due:
@@ -539,14 +551,22 @@ def completed(world, activity, event):
     if origin.get("fieldEdit"):
         resident_field.result(activity, event)
     confidence = event.get("confidence")
+    effect = history.physical_effect(event) or {}
     if confidence == "not executed":
         status, executed = "not-started", False
     elif confidence == "unknown":
         status, executed = "outcome-unknown", None
     elif confidence == "observed failure":
         status, executed = "operation-failed", None if activity["action"] == "phone" else True
-    elif confidence in ("input accepted", "observed"):
-        status, executed = "operation-complete", True
+    elif confidence == "input accepted":
+        status, executed = "input-accepted", True
+    elif confidence == "observed" and activity["action"] != "phone":
+        status = {"changed": "operation-complete", "unchanged": "no-change-observed"}.get(
+            effect.get("status"), "effect-unverified")
+        executed = True
+        if status != "operation-complete":
+            event["observation"] = ("No change in measured physical state." if status == "no-change-observed"
+                                    else "Physical effect unverified.")
     else:
         status, executed = "outcome-unknown", None
     event.update(status=status, executed=executed, goalOutcome="unverified", parameters=_parameters(activity))
@@ -556,7 +576,6 @@ def completed(world, activity, event):
     if not g:
         return
     _set_pending(g, [row for row in _pending(g) if row["operation"] != activity["id"]])
-    effect = history.physical_effect(event) or {}
     row = {k: event[k] for k in ("operation", "goalId", "goalRevision", "at", "action", "target",
                                  "confidence", "observation", "fabricContact", "physical", "status", "executed",
                                  "goalOutcome", "parameters","interactionValidation", "fieldResult","objective",
@@ -749,7 +768,10 @@ def _episode(goal, results, evidence):
         if not last:
             last = evidence["last"]
             episode["previousOperation"] = dict(_feedback([last])[0], scope=_scope(goal, last))
-    if _uncertain(last):
+    if last and last.get("status") == "operation-failed":
+        summary["lastDispatch"] = ("Android reported failure. Delivery is unconfirmed. Check current evidence before retrying."
+                                   if last.get("action") == "phone" else "The native operation reported failure.")
+    elif _uncertain(last):
         summary["lastDispatch"] = (
             "Unconfirmed. The previous action may have taken effect. Look for evidence without duplicating it. "
             "Resuming work is not evidence of failure.")

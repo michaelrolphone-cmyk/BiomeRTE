@@ -15,6 +15,17 @@ class ManualRoom(unittest.TestCase):
     def receipt(self,key,command):
         with self.room.lock,self.room.db:
             manual.write(self.room,dict(id=key,command=command,status="queued",executed=False,arguments={}))
+    def test_only_revision_and_energy_changed(self):
+        key="a"*32
+        before=manual.facts(self.room,time.time())
+        manual.write(self.room,dict(id=key,command="Walk",status="running",before=before))
+        self.room.s.update(energy=.2,roomRevision="new",last="Arrived",lastOutcome=dict(id="x",action="walk",ok=True))
+        manual.record_completion(self.room,dict(id="x",manualRoomCommand=key),time.time(),None)
+        row=manual.read(self.room,key)
+        self.assertEqual(row["status"],"no-change-observed")
+        self.assertFalse(row["changes"])
+        self.assertEqual(row["goalOutcome"],"unverified")
+        self.assertNotIn("Arrived",row["actualResult"])
     def test_actual_walk_command_no_qwen_android_or_unrelated_purpose(self):
         key="a"*32;self.receipt(key,"Go toward the vanity")
         before=self.room.s["x"],self.room.s["z"];purpose=self.room.s.get("purpose")

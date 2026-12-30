@@ -45,6 +45,7 @@ LOG = logging.getLogger(__name__)
 EVENT_KINDS = {"decision and dispatch result", "action result", "action not executed",
                "physical selection", "resident physical goal", "historical decision"}
 MANUAL_TERMINAL = {"operation-complete", "operation-failed", "not-started",
+                   "input-accepted", "no-change-observed", "effect-unverified",
                    "no-action-selected", "goal-reported-complete", "error",
                    "action-unavailable", "selection-unavailable", "outcome-unknown"}
 WORLD_FIELDS = ("x", "z", "yaw", "distance", "posture", "clock", "physicalEpoch",
@@ -386,12 +387,12 @@ def _labels(outcome,contexts,events,manual,frames,boundaries,active):
     confidence=[e.get("confidence") for e in terminal]
     no_exec=any(e.get("executed") is False for e in terminal) or any(e.get("notExecuted") is True for e in completion)
     executed=any(e.get("executed") is True for e in terminal)
-    uncertain=any(e.get("uncertain") is True for e in completion) or "outcome-unknown" in statuses or "unknown" in confidence
+    uncertain=any(e.get("uncertain") is True for e in completion) or "outcome-unknown" in statuses or "unknown" in confidence or "effect-unverified" in statuses
     failed=n.get("status")=="failed" or "operation-failed" in statuses or "observed failure" in confidence or any(bool(c.get("error")) for c in completion)
     verified=n.get("status")=="verified" or _verified_receipt(n.get("receipt")) or any(_verified_receipt(c.get("receipt"),c.get("fabricReceipt")) for c in completion)
     # An explicit operation verification and a later contradictory terminal
     # receipt cannot both be treated as a positive label.
-    conflict=(verified and failed) or (no_exec and executed)
+    conflict=(verified and (failed or "no-change-observed" in statuses)) or (no_exec and executed)
     measured=bool(frames or boundaries or any(e.get("worldBefore") is not None and e.get("worldAfter") is not None for e in terminal)
                   or any(m.get("before") is not None and m.get("after") is not None and m.get("changes") for m in manual))
     complete=bool(n or completion or terminal or any(b["ref"]["stage"]=="after" for b in boundaries))
@@ -401,6 +402,8 @@ def _labels(outcome,contexts,events,manual,frames,boundaries,active):
         label="no-op"
     elif failed:
         label="failure"
+    elif "no-change-observed" in statuses or "input-accepted" in statuses:
+        label="unknown"
     elif verified:
         label="success"
     elif complete and measured:

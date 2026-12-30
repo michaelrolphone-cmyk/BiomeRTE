@@ -90,14 +90,15 @@ def _observed_before_assessment(goal, row, at):
     """A measured difference can inform a later assessment, never prove it."""
     if (row.get('goalId')!=goal['id'] or row.get('goalRevision')!=goal['revision']
             or not row.get('operation') or row.get('executed') is not True
-            or row.get('status')!='operation-complete'
             or row.get('at') is None or row['at']>at):
         return False
     if row.get('action')=='phone':
         device=row.get('deviceEvidence') or {}
-        return (device.get('status')=='post-input change observed' and bool(device.get('changed'))
+        return (row.get('status') in ('input-accepted','operation-complete')
+                and row.get('confidence') in (None,'input accepted')
+                and device.get('status')=='post-input change observed' and bool(device.get('changed'))
                 and device.get('observedAt') is not None and device['observedAt']<=at)
-    return row.get('effect')=='changed' and bool(row.get('changes'))
+    return row.get('status')=='operation-complete' and row.get('effect')=='changed' and bool(row.get('changes'))
 
 
 def request_view(mind,observation):
@@ -137,7 +138,7 @@ def request_view(mind,observation):
         # Explicit set-aside, other requests and later corrections are
         # independent. This projection never starts or resumes any work.
         goal=mind.get('novaGoal') or {}
-        if (assessment['state']=='resolved' and goal.get('state') in ('active','yielded')
+        if (assessment['state']=='resolved' and goal.get('state') in ('active','yielded','paused','ended')
                 and goal.get('id') and goal.get('revision') is not None
                 and latest['ids'][-1] in (goal.get('sourceMessageIds') or [])):
             if not any(_observed_before_assessment(goal,row,assessment.get('at',0)) for row in goal.get('recent',[])):

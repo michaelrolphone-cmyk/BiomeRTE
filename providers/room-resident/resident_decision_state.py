@@ -199,8 +199,12 @@ def relate(data):
             measured = op.get('deviceEvidence') or {}
             if op.get('executed') is False:
                 delegation['delivery'] = 'Did not execute'
+            elif op.get('status') == 'operation-failed':
+                delegation['delivery'] = 'Android reported failure. Delivery is unconfirmed.' if op.get('action') == 'phone' else 'Native operation reported failure.'
             elif op.get('executed') is not True:
                 delegation['delivery'] = 'Unknown. The operation may have taken effect.'
+            elif op.get('status') in ('no-change-observed','effect-unverified'):
+                delegation['delivery'] = 'No physical effect established. Goal unverified.'
             elif op.get('action') == 'phone':
                 if measured.get('observedAt') is None or not measured.get('after'):
                     delegation['delivery'] = 'Input accepted. No linked later display in this excerpt.'

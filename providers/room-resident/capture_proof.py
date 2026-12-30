@@ -14,6 +14,35 @@ def _number(x):
     return type(x) in (float,int) and math.isfinite(x)
 
 
+def same_projected_pose(ray, raster):
+    """Allow half a pixel of rounding per axis only for identical 3D landmarks."""
+    if not isinstance(ray,dict) or not ray or not isinstance(raster,dict) or ray.keys()!=raster.keys():
+        return False
+    for name, a in ray.items():
+        b=raster[name]
+        if not isinstance(a,dict) or not isinstance(b,dict) or a.keys()!=b.keys():
+            return False
+        if any(a[k]!=b[k] for k in a if k!='pixel'):
+            return False
+        if 'pixel' not in a:
+            continue
+        x,y=a['pixel'],b['pixel']
+        if any(not isinstance(p,list) or len(p)!=2 or not all(map(_number,p)) for p in (x,y)):
+            return False
+        if x==y:
+            continue
+        # A legacy 2D-only landmark has no independent 3D proof. Keep
+        # exact matching there. Never round the stored geometry packet.
+        for point in (a,b):
+            world=point.get('world')
+            if (not isinstance(world,list) or len(world)!=3 or not all(map(_number,world))
+                    or type(point.get('inFrame')) is not bool):
+                return False
+        if any(abs(u-v)>.5 for u,v in zip(x,y)):
+            return False
+    return True
+
+
 def schedule(plan,*,all_frames=False):
     """Keep legacy captures replayable and fail closed on incomplete new ones."""
     if 'capturePhysical' not in plan:return {}
@@ -86,7 +115,7 @@ def admit(plan,frames,path,ordinal,frame,raster=None,*,retained=False,stamp_path
         for expected in (source.get('camera'),plan.get('captureCamera'),raster and raster.get('camera')):
             if expected and any(camera.get(k)!=expected[k] for k in ('lens','matrix','fov','near','far','focus') if k in expected):
                 raise ValueError('Physical capture camera mismatch')
-        if raster is not None and (not meta.get('pose') or meta['pose']!=raster.get('pose')):
+        if raster is not None and not same_projected_pose(meta.get('pose'),raster.get('pose')):
             raise ValueError('Ray exposure pose differs from raster')
         # Exclude volatile measurements so an identical replay can resume.
         signature=hashlib.sha256(json.dumps(meta,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
