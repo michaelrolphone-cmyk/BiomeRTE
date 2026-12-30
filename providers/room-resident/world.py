@@ -1280,10 +1280,11 @@ class World:
             offline=pending_phone and (not self.device.live_observation() or (self.device.ui or {}).get('blocked')=='unavailable')
             if pending_phone and s.get('residentPendingAndroid'):
                 raise ValueError('An Android input is pending recovery; its outcome has not been reported.')
-            # Keep the renderer's actionId (even the idle id) stable while a
-            # second, independently acknowledged Android operation is running.
-            concurrent=pending_phone and resident_phone.independent(s) and bool(
-                s.get('activity') or s.get('executionPending') or self.physical_work()['pending'])
+            # A held, independently operable handset has its own measured
+            # native receipt even when the renderer is currently idle.
+            # Do not turn that same input into a new body trajectory merely
+            # because it arrived between physical proposals.
+            concurrent=pending_phone and resident_phone.independent(s)
             if ((s['activity'] or s.get('executionPending')) and not concurrent) or (s['paused'] and manual_room_command is None):
                 if resident and s.get('activity'):
                     raise ValueError('The body is currently '+str(s['activity'].get('action','moving'))+'; the additional attempt did not start.')

@@ -20,6 +20,20 @@ class Recovery(unittest.TestCase):
   return self.w.handset(dict(self.ui,**changes),now)['command']
  def results(self,op):
   return [e for e in history.review(self.w.db,0,100000)['events'] if e.get('operation')==op and e['kind']=='action result']
+ def test_held_native_input_keeps_idle_physical_owner(self):
+   import physical_state
+   self.w.s["silk"]=True;physical_state.discontinuity(self.w.s)
+   revision=self.w.s["roomRevision"];epoch=self.w.s["physicalEpoch"];clock=self.w.s["clock"]
+   self.assertIsNone(self.w.s["activity"])
+   op=self.choose()
+   self.assertIsNone(self.w.s["activity"])
+   a=self.w.s["residentPendingAndroid"]
+   self.assertEqual(a["id"],op);self.assertTrue(a["independentAndroid"]);self.assertFalse(a.get("physicalOrigin"))
+   self.assertEqual(self.w.s["roomRevision"],revision);self.assertEqual(self.w.s["physicalEpoch"],epoch)
+   self.assertEqual(self.w.s["clock"],clock)
+   self.assertEqual(self.w.handset(self.ui,13)["command"]["id"],op)
+   self.w.ack(dict(id=op,ok=True),13.1)
+   self.assertIsNone(self.w.s["activity"]);self.assertEqual(self.w.s["roomRevision"],revision)
  def test_before_dispatch_waits_and_receipt_finishes_independently(self):
   op=self.choose()
   self.w.handset_disconnected('first',12.1)
