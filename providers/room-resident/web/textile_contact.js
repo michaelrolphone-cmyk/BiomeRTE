@@ -591,20 +591,19 @@ function updateStreaming(o,edges){
  if(o.tris.length>=128)refreshPacked(o.triPack??=packedTree(o.triTree,o.tris.length));
  if(edges&&o.edges.length>=128)refreshPacked(o.edgePack??=packedTree(o.edgeTree,o.edges.length));
 }
-// Fixed enrolled skin is a kinematic point/triangle source. These queries
-// never consume its edge hierarchy: garment edges are queried against skin
-// triangles, and skin vertices against garment triangles. Preserve the
-// exact initial/durable edge permutation, but do not refit or repack its
-// unused bounds every sweep. A later generic full refit sees streamReady
-// false and reconstructs both complete hierarchies before using them.
+// Only vertex-only contact and explicit triangle queries consume nothing
+// but the fixed skin point/triangle hierarchy. Preserve the exact initial
+// edge permutation without refreshing unused bounds in that mode. Full
+// contact also queries body edge pairs and therefore has an independent
+// complete-sweep certificate; it must refresh both trees on admission.
 function prepareKinematicTriangles(body,o){
  if(!body.fixedSweptGeometry||!body.kinematicSurface){
-   refitSurface(o,true);o.prepared=body.sweepRevision;return;
+   refitSurface(o,true);o.prepared=body.sweepRevision;o.fullPrepared=body.sweepRevision;return;
  }
  if(o.triTree&&o.prepared===body.sweepRevision)return;
  if(!o.triTree||!o.edgeTree){
    // The first genuine geometry owns the original full leaf order.
-   refitSurface(o,true);
+   refitSurface(o,true);o.fullPrepared=body.sweepRevision;
  }else if(refitPoints(o,true,true)){
    o.triangleStreamReady=true;
  }else{
@@ -613,6 +612,11 @@ function prepareKinematicTriangles(body,o){
    o.triangleStreamReady=true;
  }
  o.prepared=body.sweepRevision;
+}
+function prepareKinematicFull(body,o){
+ if(!body.fixedSweptGeometry||!o.triTree||!o.edgeTree||o.fullPrepared!==body.sweepRevision){
+   refitSurface(o,true);o.fullPrepared=body.sweepRevision;o.prepared=body.sweepRevision;
+ }
 }
 function refitSurface(o,stream,isolated=false){
  // The swept bounds are the entire input to this hierarchy. A changed
@@ -821,7 +825,7 @@ export function kinematicSurfaceContacts(meshes,constraints,body,dt,{collectOnly
  const report=diagnostics(dt);report.collectOnly=collectOnly;report.collectActive=collectActive;report.witnesses=[];if(vertexOnly&&velocityContacts)report.velocityContacts=velocityContacts;
  if(!body.faces.length||!meshes.length)return report;
  const inv=body.zeroInv??=body.p.map(()=>0),b=topology(body,inv);
- prepareKinematicTriangles(body,b);
+ if(vertexOnly)prepareKinematicTriangles(body,b);else prepareKinematicFull(body,b);
  for(const m of meshes){
    const s=constraints(m),a=topology(m,s.inv,s.edges);a.neighbors=s.neighbors;
    b.mu=a.mu; // identical calibrated cloth/body Coulomb convention as existing rigid contact

@@ -33,7 +33,12 @@ test('fixed skin triangle-only sweeps match full-refit contact and preserve both
  }
  // A later general non-fixed query must refresh its complete edge
  // hierarchy before use, not reuse the earlier triangle-only certificate.
- b.fixedSweptGeometry=false;move(a,5);move(b,5);
+ // Same fixed owner switches from triangles to full contact at the same
+ // sweep revision, so stale edge bounds must never survive.
+ assert.deepEqual(read(ma,a,false),read(mb,b,false));
+ move(a,5);move(b,5);assert.deepEqual(read(ma,a,true),read(mb,b,true));
+ assert.deepEqual(read(ma,a,false),read(mb,b,false));
+ b.fixedSweptGeometry=false;move(a,6);move(b,6);
  assert.deepEqual(read(ma,a,false),read(mb,b,false));
  assert.deepEqual(exportContactOrder(b),order);assert.ok(measuredImpulse>0,'actual contact impulse required');
 });
