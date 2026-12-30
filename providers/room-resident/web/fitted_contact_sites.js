@@ -35,10 +35,47 @@ function attended(p,{points=[],gaze}){
   }
   return false;
 }
-export function fittedContactSites(mesh,neighbors,priorSupport,spacing,attention={}){
+function cellAt(p,spacing){return [Math.floor(p.x/spacing),Math.floor(p.y/spacing),Math.floor(p.z/spacing)];}
+function identity(mesh,spacing,row){
+  return !!row&&row.id===mesh.id&&row.nodes===mesh.p.length&&row.faces===mesh.faces.length&&row.spacing===spacing;
+}
+function matchesCell(p,spacing,row){
+  const cell=cellAt(p,spacing);return row[1]===cell[0]&&row[2]===cell[1]&&row[3]===cell[2];
+}
+// Actual failed body contact witnesses from the complete endpoint audit, not
+// invented material pins. Mixed self/body audits identify body faces only
+// when the caller explicitly retained the complete body example list.
+export function fittedBodyWitnesses(meshes,audit,completeBodyExamples,out){
+  if(!audit.body)return;
+  if(!audit.self&&!audit.between){
+    for(const m of meshes)for(const i of audit.materialSites?.get(m.id)??[])out.get(m)?.add(i);
+  }else if(completeBodyExamples){
+    for(const {a:[id,face]} of audit.examples.body){
+      const m=meshes.find(x=>x.id===id);if(m)for(const i of m.faces[face])out.get(m)?.add(i);
+    }
+  }
+}
+// Store actual material addresses and their accepted cell membership. A
+// previous refinement remains relevant only while its material cell is
+// unchanged at the next accepted boundary; no timer or retry count.
+export function fittedRefinementReceipt(mesh,spacing,prior,observed){
+  const rows=new Map();
+  if(identity(mesh,spacing,prior))for(const row of prior.sites??[]){
+    const i=row[0];if(Number.isInteger(i)&&i>=0&&i<mesh.p.length&&matchesCell(mesh.p[i],spacing,row))rows.set(i,row);
+  }
+  for(const i of observed??[])if(Number.isInteger(i)&&i>=0&&i<mesh.p.length)rows.set(i,[i,...cellAt(mesh.p[i],spacing)]);
+  return {id:mesh.id,nodes:mesh.p.length,faces:mesh.faces.length,spacing,sites:[...rows.values()].sort((a,b)=>a[0]-b[0])};
+}
+export function fittedContactSites(mesh,neighbors,priorSupport,spacing,attention={},refinement=null){
   if(!(spacing>0&&Number.isFinite(spacing)))throw RangeError('Invalid fitted support resolution');
-  const plan=planFor(mesh,neighbors,spacing),p=mesh.prev,sites=new Set();let detailed=0;
+  const plan=planFor(mesh,neighbors,spacing),p=mesh.prev,sites=new Set(),refined=new Set();let detailed=0,refinedNodes=0,refinedPatches=0;
+  if(identity(mesh,spacing,refinement))for(const row of refinement.sites??[]){
+    const i=row[0];if(Number.isInteger(i)&&i>=0&&i<p.length&&matchesCell(p[i],spacing,row))refined.add(i);
+  }
   for(const patch of plan.patches){
+    if(patch.some(i=>refined.has(i))){
+      for(const i of patch)sites.add(i);refinedPatches++;refinedNodes+=patch.length;continue;
+    }
     // Prefer a previously measured supported node, never invent support
     // from a focus or nearest geometric point. The current kernel must
     // actually acquire contact at every selected site.
@@ -52,7 +89,7 @@ export function fittedContactSites(mesh,neighbors,priorSupport,spacing,attention
     }
     sites.add(best);
   }
-  return {sites,patches:plan.patches.length,selected:sites.size,total:p.length,detailed,reused:plan.reused};
+  return {sites,patches:plan.patches.length,selected:sites.size,total:p.length,detailed,reused:plan.reused,refinedNodes,refinedPatches,retainedWitnesses:refined.size};
 }
 export function isFittedContactFailure(error){
   return error?.fittedFallback===true||/Interactive endpoint outside measured contact resolution/.test(error?.message??'');
