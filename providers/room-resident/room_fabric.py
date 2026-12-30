@@ -184,8 +184,12 @@ def contact_diagnostic(data,cmd):
 
 def valid_checkpoint(q):
     d=q.get('dynamics')
-    if not isinstance(d,dict) or d.get('format')!='f64le-v1' or set(d)!={'format','data','stepSeconds','refinement','refinementPhase'}:return False
+    if not isinstance(d,dict) or d.get('format')!='f64le-v1' or set(d)-{'interactiveRest'}!={'format','data','stepSeconds','refinement','refinementPhase'}:return False
     if any(type(d.get(k))!=int or not 0<=d[k]<=limit for k,limit in (('refinement',7),('refinementPhase',3))):return False
+    if 'interactiveRest' in d:
+        edges=(COLS-1)*ROWS+(ROWS-1)*COLS+(COLS-1)*(ROWS-1)
+        rest=d['interactiveRest']
+        if not numbers(rest,edges) or any(v<0 for v in rest):return False
     if not numbers([d.get('stepSeconds')],1) or not 0<d['stepSeconds']<=1/45:return False
     # Two xyz samples and three branch strains per triangle.
     n=6*COLS*ROWS+6*(COLS-1)*(ROWS-1)
@@ -204,7 +208,9 @@ def valid_mechanics(d):
             'unresolvedJ','workBoundJ','substeps','retries'}
     if not isinstance(d,dict) or type(d.get('accepted',False))!=bool:return False
     fields.update(k for k in ('importWorkJ','importCorrectionM','netWorkResidualJ','workToleranceJ') if k in d)
-    return (set(d)-{'accepted'}==fields|{'material','checked'}
+    quality=set(d)&{'quality','fullWorkChecked'}
+    if quality and (quality!={'quality','fullWorkChecked'} or d['quality']!='interactive-position' or d['fullWorkChecked'] is not False):return False
+    return (set(d)-{'accepted'}-quality==fields|{'material','checked'}
             and d['material']=='quilt' and type(d['checked'])==bool
             and numbers([d[k] for k in fields],len(fields))
             and all(type(d[k])==int and d[k]>=0 for k in ('substeps','retries')))

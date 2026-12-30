@@ -103,7 +103,7 @@ function topology(m){
 }
 function mesh(m){
   const s=constraints(m);
-  return {topology:topology(m),values:fields(m,dynamic),order:exportContactOrder(m),
+  return {topology:topology(m),values:{...fields(m,dynamic),...(m.interactiveRest?{interactiveRest:m.interactiveRest}:{})},order:exportContactOrder(m),
     inverse:s.inv,outer:s.checkpoints?.outer};
 }
 function same(a,b){
@@ -126,6 +126,7 @@ function installMesh(m,row){
   requireState(!outer||outer.length===6*n+3*m.faces.length,m.id+' sweep');
   requireState(!v.relaxedStrain||v.relaxedStrain.length===3*m.faces.length&&v.relaxedStrain.every(Number.isFinite),m.id+' strain');
   requireState(v.stepSeconds===undefined||v.stepSeconds>0,m.id+' interval');
+  requireState(v.interactiveRest===undefined||v.interactiveRest instanceof Float64Array&&v.interactiveRest.length===s.edges.size&&v.interactiveRest.every(x=>Number.isFinite(x)&&x>=0),m.id+' interactive rest');
   for(const list of Object.values(v.contactNodes??{}))
     requireState(list instanceof Set&&[...list].every(i=>Number.isInteger(i)&&i>=0&&i<n),m.id+' contact');
   // Keep mesh, particle, and material owner identities. Link, surface and
@@ -133,6 +134,7 @@ function installMesh(m,row){
   for(let i=0;i<n;i++){m.p[i].copy(v.p[i]);m.prev[i].copy(v.prev[i]);}
   for(const key of dynamic.slice(2))if(v[key]===undefined)delete m[key];else m[key]=v[key];
   s.inv=inverse;
+  if(v.interactiveRest===undefined)delete m.interactiveRest;else m.interactiveRest=v.interactiveRest;
   if(v.relaxedStrain)for(let i=0;i<s.tris.length;i++)for(let j=0;j<3;j++)s.tris[i].q[j]=v.relaxedStrain[i*3+j];
   if(outer)(s.checkpoints??=[]).outer=outer;
   else if(s.checkpoints)delete s.checkpoints.outer;
@@ -168,11 +170,21 @@ function read({room,body,state,wall=performance.now()/1000,captureOnly=false,acc
   const exclude=captureOnly?fibreInstance:null;
   return {wall,quilt,textiles,body:body.checkpoint({mesh,exclude,native:sim=>native(sim,exclude)})};
 }
+// Older durable producers supply their row directly. The regular execution
+// checkpoint wraps the pattern beside the garment selection metadata.
+function wardrobePattern(body){
+  const w=body.native?.garments?.textiles;
+  return w?.format==='wardrobe-physical/1'?w:w?.pattern;
+}
 // Read the immutable drafting reference before enrolling the destination.
 // Only the rig uses it. It must never appear on a viewer or model channel.
 export function cutOrigin(snapshot,state){
   requireState(snapshot?.format===format&&same(snapshot.identity,identity(state)),'world boundary');
-  const raw=snapshot.payload.body.native?.garments?.textiles?.pattern?.cut;
+  const pattern=wardrobePattern(snapshot.payload.body);
+  // The durable format owns the original material charts and their full
+  // physical history. Bind those directly, without remeasuring this pose.
+  if(pattern?.format==='wardrobe-physical/1')return decode(pattern);
+  const raw=pattern?.cut;
   if(raw===undefined)return;
   const cut=decode(raw);
   requireState(cut?.points instanceof Float64Array&&cut.addresses instanceof Uint32Array&&
@@ -196,9 +208,10 @@ function apply({room,body,state,captureOnly=false},data,wall,undo){
 // Read back actual solver bindings, including the sources of velocity and
 // contact history. Exclude destination monotonic times and profile counters.
 export function verificationFields({body,quilt,textiles}){
-  const native=body.native?.native,articles=body.native?.garments?.textiles?.entries;
+  const native=body.native?.native,pattern=wardrobePattern(body);
+  const articles=pattern?.format==='wardrobe-physical/1'?pattern.entries:body.native?.garments?.textiles?.entries;
   return {pose:body.pose,tissue:native?.buffers,skin:native?.skin,nativeContact:native?.contact,
-    posed:native?.posed,material:articles?.map(a=>[a.mesh,a.factors,a.support,a.world,
+    posed:native?.posed,material:articles?.map(a=>[a.physical??a.mesh,a.factors,a.support,a.world,
       ...(a.adaptive?[a.links,a.adaptive]:[])]),
     quilt:quilt.sheet?.mesh,grip:quilt.sheet?.grip,viewerGrip:quilt.sheet?.viewerGrip,
     clock:quilt.sheet?[quilt.materialClock.attemptedSteps,quilt.materialClock.acceptedSteps]:null,
@@ -232,6 +245,8 @@ export async function restorePhysical(ctx,snapshot){
   try{
     apply(ctx,data,wall,undo);
     const current=encode(read(ctx));
+    if(ctx.captureOnly)requireState(same(wardrobePattern(current.body),
+      wardrobePattern(snapshot.payload.body)),'readback wardrobe pattern');
     if(ctx.captureOnly)requireState(same(current.body.native?.native?.fastening,snapshot.payload.body.native?.native?.fastening),
       'readback fastening');
     if(ctx.captureOnly)requireState(same(current.body.native?.locks,snapshot.payload.body.native?.locks),

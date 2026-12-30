@@ -22,7 +22,7 @@ export function reduceDraft(draft,material,ratio,extraProtected=new Map(),resolu
    // A busy panel cannot consume the quiet panel's reduction budget.
    // Count required addresses in this cut (including welded duplicates).
    const target=resolution?protectedSource.length+Math.ceil(resolution.areas.get(p.id)/(resolution.spacingM**2)):Math.ceil(panel.used.size*ratio);
-   const coarse=coarsenSewnChart(panel,ref,target,layer.thickness,{assembled,protectedSource,spacingM:resolution?.spacingM});
+   const coarse=coarsenSewnChart(panel,ref,target,layer.thickness,{assembled:resolution?.interactive?null:assembled,protectedSource,spacingM:resolution?.spacingM});
    for(const i of protectedSource)if(coarse.sites[coarse.sourceMap[i]]!==i)throw RangeError('Physical seam address removed');
    const binding=bindSewnChart(panel,assembled,coarse);
    charts.set(p.id,{p,coarse,binding});
@@ -204,7 +204,8 @@ export function acceptedDraft(origin,dense,nodes=chartNodes(dense,origin.panels)
 export function transferRepresentation(origin,dense,ratio,extra=new Map(),moving=false,resolution){
  const nodes=resolution?.nodes??chartNodes(dense,origin.panels);
  const draft=acceptedDraft(origin,dense,nodes),reduced=reduceDraft(draft,dense.material,ratio,extra,resolution);
- if(reduced.draft.panels.every((p,i)=>p.faces.length===draft.panels[i].faces.length))return null;
+ if(resolution?.diagnostics)resolution.diagnostics.coarseFaces=reduced.draft.panels.reduce((n,p)=>n+p.faces.length,0);
+ if(reduced.draft.panels.every((p,i)=>p.faces.length===draft.panels[i].faces.length)){if(resolution?.diagnostics)resolution.diagnostics.failure='no reduction';return null;}
  const m=assemblePattern(reduced.draft,dense.id,dense.material),dst=chartNodes(m,reduced.draft.panels);
  for(const [id,{coarse}] of reduced.charts)for(const [i,source] of coarse.sites.entries()){
    const a=nodes.get(id).get(source),b=dst.get(id).get(i);
@@ -217,7 +218,7 @@ export function transferRepresentation(origin,dense,ratio,extra=new Map(),moving
  // sufficient statistic by material-area overlap, preserving its integral.
  if(dense.relaxedStrain?.some(v=>v!==0))projectConstitutiveHistory(dense,m);
  const momentum=moving?restrictMotion(dense,m,binding):null;
- if(moving&&!momentum)return null;
+ if(moving&&!momentum){if(resolution?.diagnostics)resolution.diagnostics.failure='momentum transfer';return null;}
  let positionError=0,historyError=0;
  for(let i=0;i<dense.p.length;i++){
    positionError=Math.max(positionError,dense.p[i].distanceTo(binding.dense.p[i]));
@@ -227,16 +228,23 @@ export function transferRepresentation(origin,dense,ratio,extra=new Map(),moving
  // cannot express the previous endpoint, keep the existing representation.
  // The bound is Float64 roundoff, not a geometric or strain allowance.
  const scale=Math.max(1,...dense.p.map(q=>q.length()));
- const precision=128*Number.EPSILON*scale;
- if(positionError>precision||(!moving&&historyError>precision))return null;
+ const precision=(resolution?.interactive?Math.sqrt(Number.EPSILON):128*Number.EPSILON)*scale;
+ if(resolution?.diagnostics)Object.assign(resolution.diagnostics,{positionError,historyError,precision});
+ if(positionError>precision||(!moving&&historyError>precision)){if(resolution?.diagnostics)resolution.diagnostics.failure='initial visual continuity';return null;}
  if(moving){
    const bad=[];
    for(let i=0;i<dense.p.length;i++)if(dense.prev[i].distanceTo(binding.dense.prev[i])>dense.material.thickness*.5)bad.push(i);
-   if(bad.length){const e=new RangeError('Unresolved material velocity');e.velocitySites=bad;throw e;}
+   if(bad.length&&!resolution?.interactive){const e=new RangeError('Unresolved material velocity');e.velocitySites=bad;throw e;}
    binding.strainSites(true);
-   copyContacts(dense,m,i=>binding.retained.get(i));
+   // Reduced interactive history carries only retained measured sites.
+    // Unretained skin/self contact is recomputed on the physical chart.
+    if(resolution?.interactive){
+      m.contactNodes={};for(const [label,ids] of Object.entries(dense.contactNodes??{}))
+        m.contactNodes[label]=new Set([...ids].map(i=>binding.retained.get(i)).filter(Number.isInteger));
+    }else copyContacts(dense,m,i=>binding.retained.get(i));
  }
- if(m.faces.length>=dense.faces.length||binding.evidence.massErrorKg>128*Number.EPSILON*Math.max(1,binding.evidence.mass0))return null;
+ if(resolution?.diagnostics)Object.assign(resolution.diagnostics,{massErrorKg:binding.evidence.massErrorKg,massKg:binding.evidence.mass0});
+ if(m.faces.length>=dense.faces.length||binding.evidence.massErrorKg>128*Number.EPSILON*Math.max(1,binding.evidence.mass0)){if(resolution?.diagnostics)resolution.diagnostics.failure='mass or face count';return null;}
  return {m,binding,extra,positionError,historyError,momentum};
 }
 export function trialDense(a){
@@ -557,5 +565,25 @@ export function localResolution(a,attention,policy,sites,report,force=false){
  finally{
    a.lod.failed=!info.momentum;
    report.adaptive.push({...info,faces:a.m.faces.length,ms:performance.now()-start});
+ }
+}
+
+// Coarse interactive physical chart. Authored surface and visual relief still
+// use exact original addresses. The selected policy controls approximation;
+// active hand/tool sites and welded seam vertices remain actual DOFs.
+export function interactiveResolution(a,spacing,sites,report){
+ const dense=a.dense,required=expandPatch(dense,sites),prior=a.lod;
+ if(a.binding&&prior?.interactive&&prior.spacing===spacing&&retains(a.binding,required)&&[...prior.required].every(i=>required.has(i)))return true;
+ const start=performance.now(),support=materialSupport(a),diagnostics={};
+ const seams=new Set(dense.joins.flatMap(j=>j.marks.flat()));
+ try{
+   const resolution={...support,seams,spacingM:spacing,interactive:true,diagnostics};
+   const next=transferRepresentation(a.draft,dense,1,protectedPanels(resolution,required,new Set()),true,resolution);
+   if(!next)return false;
+   replaceChart(a,next);a.lod={interactive:true,spacing,required,quiet:0,failed:false};
+   return true;
+ }finally{
+   report.adaptive.push({id:dense.id,reason:'interactive physical chart',faces:a.m.faces.length,
+      required:required.size,spacingM:spacing,ms:performance.now()-start,diagnostics,positionError:a.positionError,historyError:a.historyError,momentum:a.momentum});
  }
 }
