@@ -1,0 +1,31 @@
+{
+  "host": "Apple M2 Darwin arm64",
+  "qualification": "actual enrolled restored two-piece outfit; full-quality unbound accepted moving interval, exact codec round-trip, separate cold browser verification",
+  "bodyUpdateMs": 6304.4,
+  "fullSolveMs": 6060,
+  "compactPackMs": 407.2,
+  "compactBytes": 29977622,
+  "firstAnchorBytes": 32140919,
+  "previousObservedFullBytes": 88827411,
+  "fullResult": {
+    "checked": true,
+    "accepted": true,
+    "unresolvedJ": 0,
+    "bodyCrossings": 0,
+    "selfCrossings": 0,
+    "interarticleCrossings": 0
+  },
+  "exactPattern": true,
+  "exactNative": true,
+  "exactPose": true,
+  "exactControllerExceptCaptureWallTime": true,
+  "coldRestore": {
+    "sourceDigestMatched": true,
+    "entryFieldsExact": true,
+    "fullQualityRetained": true,
+    "bodyCrossings": 0,
+    "selfCrossings": 0,
+    "interarticleCrossings": 0
+  },
+  "note": "No inference, user capture, state mutation or live operation. Not a physical solver speedup."
+}

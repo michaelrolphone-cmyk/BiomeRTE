@@ -391,7 +391,13 @@ export function patternWear(sim){
   // Keep authored construction and binding once per actual immutable chart.
   let interactiveAnchor=null,interactiveAnchorRefs=null;
   function captureInteractive(){
-    if(!built||!prior||!api.report?.accepted||api.report.quality!=='interactive-position'||(!api.report.fittedSurface&&!built.articles.every(a=>a.binding))) {
+    // The static/dynamic codec is lossless independently of numerical
+    // solver quality. Preserve a genuinely accepted full unbound fallback
+    // without serializing its immutable authored geometry every frame.
+    const accepted=api.report?.accepted&&api.report.result?.checked===true&&api.report.result.unresolvedJ===0;
+    const full=accepted&&api.report.audit?.body===0&&api.report.audit.self===0&&api.report.audit.between===0&&built?.articles.every(a=>!a.binding&&a.m===a.dense);
+    const interactive=accepted&&api.report.quality==='interactive-position'&&(api.report.fittedSurface||built?.articles.every(a=>a.binding));
+    if(!built||!prior||!(full||interactive)) {
       interactiveAnchor=interactiveAnchorRefs=null;return null;
     }
     const refs=[surface.faces,contactOrderIdentity(surface),...built.articles.flatMap(a=>{
