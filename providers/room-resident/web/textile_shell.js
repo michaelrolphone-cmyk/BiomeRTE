@@ -115,7 +115,7 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
    // Intrinsic rest lengths from the exact same material coordinate system
    // as the constitutive shell. Sewn edges use the area-weighted incident
    // chart metric; never use a deformed spatial endpoint as rest geometry.
-   let weight=0,length=0,elastic=0,compression=0,hardening=0;
+   let weight=0,length=0,elastic=0,compression=0,hardening=0,viscous=0;
    for(const f of faces){
      const chart=coords.get(f)??f.map(i=>uv[i]),A=chart[f.indexOf(a)],B=chart[f.indexOf(b)],w=area.get(f);
      const dx=B[0]-A[0],dy=B[1]-A[1],L=Math.hypot(dx,dy);
@@ -134,11 +134,11 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
            soft+=i===j?q*(response.compression?.[i]??1):q;
          }
        }
-       elastic+=share*k;compression+=share*soft;hardening+=share*h;
+       elastic+=share*k;compression+=share*soft;hardening+=share*h;viscous+=share*k*(response.viscosity??0);
      }
    }
    e.materialLength=length/weight;
-   e.materialElastic=elastic;e.materialCompression=compression;e.materialHardening=hardening;
+   e.materialElastic=elastic;e.materialCompression=compression;e.materialHardening=hardening;e.materialViscous=viscous;
    neighbors[a].add(b);neighbors[b].add(a);
    if(opposite.length!==2)continue;
    const f=faces[0],chart=coords.get(f);

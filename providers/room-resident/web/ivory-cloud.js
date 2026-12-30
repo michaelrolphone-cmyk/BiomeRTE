@@ -9,7 +9,7 @@ import {assemblePattern} from './sewn-pattern.js';
 import {bodyMeasurements,surfaceTriangles} from './pattern-sections.js';
 import {auditOutfit} from './outfit-audit.js';
 import {posedBodySurface,kinematicSurfaceProjector,posedSkinUnitM} from './textile_kinematic_surface.js';
-import {constraints,stepClothSteps,acceptedMaterialSubsteps,acceptedFineHistory} from './textile_physics.js';
+import {constraints,stepClothSteps,acceptedMaterialSubsteps,acceptedFineHistory,repairLocalMaterialContacts,boundFittedMaterialWork} from './textile_physics.js';
 import {kinematicSurfaceContacts,softContacts,projectCapsules,exportContactOrder,contactOrderIdentity,importContactOrder} from './textile_contact.js';
 import {runPhysicalSync} from './textile_async.js';
 import {shellEnergy} from './textile_shell.js';
@@ -391,10 +391,10 @@ export function patternWear(sim){
   // Keep authored construction and binding once per actual immutable chart.
   let interactiveAnchor=null,interactiveAnchorRefs=null;
   function captureInteractive(){
-    if(!built||!prior||!api.report?.accepted||api.report.quality!=='interactive-position'||!built.articles.every(a=>a.binding)) {
+    if(!built||!prior||!api.report?.accepted||api.report.quality!=='interactive-position'||(!api.report.fittedSurface&&!built.articles.every(a=>a.binding))) {
       interactiveAnchor=interactiveAnchorRefs=null;return null;
     }
-    const refs=[surface.faces,contactOrderIdentity(surface),...built.articles.flatMap(a=>[a.binding,a.draft,a.m.faces,a.dense.faces])];
+    const refs=[surface.faces,contactOrderIdentity(surface),...built.articles.flatMap(a=>[a.binding,a.draft,a.m.faces,a.dense.faces,a.binding?null:contactOrderIdentity(a.m)])];
     if(!interactiveAnchorRefs||refs.length!==interactiveAnchorRefs.length||refs.some((v,i)=>v!==interactiveAnchorRefs[i])){
       const full=captureDurable();
       interactiveAnchor=JSON.stringify(encodePhysicalValue(interactivePatternAnchor(full)));
@@ -427,7 +427,7 @@ export function patternWear(sim){
       ...(nativeExact?{skinNativeUnitM:unit}:{positions:surface.p}),
       ...(previousExact?{skinPreviousF32:previousF32,skinPreviousUnitM:unit}:{previous:surface.prev}),
       ...(shared?(anchorOrder?{priorAddressOrder:'anchor'}:{priorAddresses}):{prior}),
-      entries:built.articles.map(a=>({physical:checkpointMesh(a.m),links:a.m.links,
+      entries:built.articles.map(a=>({physical:checkpointMesh(a.m,{includeTopology:!!a.binding,includeOrder:!!a.binding}),links:a.m.links,
         adaptive:{lod:a.lod,extra:a.extra,contactActive:a.contactActive,refineRoom:a.refineRoom},
         world:a.world&&{frame:a.world.frame,rejected:a.world.rejected,lastMatrix:a.world.lastMatrix,mesh:checkpointMesh(a.world.mesh)}}))};
     return {anchor:interactiveAnchor,patch};
@@ -541,6 +541,12 @@ export function patternWear(sim){
       try{
         apply();
         if(api.report?.quality==='interactive-position'){
+          if(api.report.fittedSurface){
+            const audit=auditOutfit(ms,ms.flatMap(m=>m.links),surfaceTriangles(surface),{collectSites:true});
+            api.report.roomApproximation={accepted:!audit.materialSites.size,mode:'fitted-vertex-body',body:audit.body,self:audit.self,between:audit.between};
+            if(audit.materialSites.size)return false;
+            qualified=true;publish();return true;
+          }
           const policy=api.report.lod,proxy=interactiveSkin(surface,policy.skinSpacingM);
           const measured=interactiveContactReceipt(ms,proxy,[],api.report.dt,{constraints,kinematicSurfaceContacts,softContacts,projectCapsules},policy.skinSpacingM);
           api.report.roomApproximation=measured;
@@ -639,6 +645,123 @@ export function patternWear(sim){
         delete a.fullInitial;
       }
       if(interactive&&prior){
+        // Passive worn material can retain its actual authored curved
+        // surface and use the cheaper position law and exact vertex/skin
+        // contact. No through-body coarse triangles enter this contact
+        // path. Real hand/fabric manipulation still gets higher fidelity.
+        const passiveShapes=[],passiveHandles=[];
+        handContact(contact,groups(),passiveShapes,passiveHandles,false);
+        const activeFabric=passiveHandles.length>0||!!contact.pointer?.hit||
+          Object.values(contact.holds??{}).some(Boolean);
+        if(!activeFabric){
+          const saved=built.articles.map(a=>({m:a.m,binding:a.binding,extra:a.extra,world:a.world,inv:a.inv,lod:a.lod,refineRoom:a.refineRoom}));
+          let complete=false;
+          try{
+            for(const a of built.articles){full(a,'curved fitted material surface',report);delete a.lod;}
+            const ms=built.articles.map(a=>a.m),seams=ms.flatMap(m=>m.links);
+            const exactSkin=surfaceTriangles(surface),stationarySkin=surface.p.every((v,i)=>v.equals(surface.prev[i]));
+            const staticAudit=()=>auditOutfit(ms,seams,exactSkin,{collectSites:true});
+            const repaired=new Map(ms.map(m=>[m,new Set()]));const velocityContacts=new Map();
+            function contactProject(ms,h){
+              let work=0;
+              for(const m of ms){
+                const r=kinematicSurfaceContacts([m],constraints,surface,h,{vertexOnly:true,velocityContacts});
+                work+=r.workBoundJ;
+                if(m.contactEstimate)m.contactEstimate.forceN+=r.normalImpulseNs/h;
+              }
+              return work;
+            }
+            function repairFitted(ms,h,start,incoming){
+              let workBoundJ=0,count=0,previousSelf=Infinity;
+              function restoreAffected(audit,expand){
+                const selected=new Map();
+                for(const m of ms){
+                  const ids=audit.materialSites.get(m.id);if(!ids?.size)continue;
+                  const old=start.get(m),done=repaired.get(m),local=new Set(),support=new Set(ids);
+                  if(expand){const neighbors=constraints(m).neighbors;
+                    for(const i of ids)for(const j of neighbors[i])support.add(j);}
+                  for(const i of support)if(!done.has(i)){done.add(i);local.add(i);m.p[i].copy(old[i]);m.prev[i].copy(old[i]);count++;}
+                  if(local.size)selected.set(m,local);
+                }
+                return selected;
+              }
+              for(;;){
+                // Restoring a contact patch must not leave its valid
+                // neighbors stretching against a fixed repaired edge.
+                // Contract only locally unsupported material work, using
+                // actual prior geometry and the measured motion/work.
+                const workRepair=ms.map(m=>({m,ids:boundFittedMaterialWork(m,start.get(m),incoming.get(m),velocityContacts.get(m),h)}));
+                count+=workRepair.reduce((n,r)=>n+r.ids.size,0);
+                report.fittedWorkRepair=[...(report.fittedWorkRepair??[]),...workRepair.filter(r=>r.ids.size).map(r=>({id:r.m.id,sites:r.ids.size}))];
+                const audit=staticAudit();
+                report.fittedContactAudit={body:audit.body,self:audit.self,between:audit.between,sites:Array.from(audit.materialSites,([id,ids])=>[id,ids.size])};
+                if(!audit.materialSites.size)return {workBoundJ,count};
+                // First repair invalid original fragments against their
+                // proven accepted endpoint. Only if the actual boundary
+                // still intersects do we include its incident material ring.
+                let selected=restoreAffected(audit,false);
+                if(!selected.size)selected=restoreAffected(audit,true);
+                if(selected.size){
+                  previousSelf=Infinity;
+                  // If actual skin coordinates are exactly unchanged, an
+                  // original accepted fragment is already a valid body
+                  // contact state. Do not displace it again. The complete
+                  // static audit still verifies interactions with its new
+                  // material neighbors before acceptance.
+                  if(!stationarySkin)for(const [m,ids] of selected){
+                    const local=kinematicSurfaceContacts([m],constraints,surface,h,{vertexOnly:true,verticesByMesh:new Map([[m,ids]]),velocityContacts});
+                    workBoundJ+=local.workBoundJ;
+                    if(m.contactEstimate)m.contactEstimate.forceN+=local.normalImpulseNs/h;
+                  }
+                  continue;
+                }
+                // Remaining isolated self/contact intersections are
+                // resolved by actual local material impulses. Do not
+                // project a severe intersecting trial all over the garment
+                // before restoring its known valid physical fragments.
+                const self=audit.self+audit.between;
+                if(audit.body===0&&self>0&&self<previousSelf){
+                  previousSelf=self;
+                  const localSites=new Map(ms.flatMap(m=>audit.materialSites.has(m.id)?[[m,audit.materialSites.get(m.id)]]:[]));
+                  const local=repairLocalMaterialContacts(ms,seams,h,localSites);
+                  workBoundJ+=local.workBoundJ;
+                  if(local.normalImpulseNs>0)count+=Array.from(localSites.values()).reduce((n,ids)=>n+ids.size,0);
+                  report.fittedLocalSelf=[...(report.fittedLocalSelf??[]),{crossings:self,sites:Array.from(localSites,([m,ids])=>[m.id,ids.size]),normalImpulseNs:local.normalImpulseNs}];
+                  continue;
+                }
+                const error=new RangeError('Actual fitted surface remains intersecting');error.fittedFallback=true;throw error;
+              }
+            }
+            try{
+              const solve=performance.now(),profile={};
+              const result=yield* stepClothSteps(ms,passiveShapes,seams,[],{dt,passes:policy.passes,interactive:true,passiveFitted:true,
+                shouldYield,profile,physicalContact:contactProject,physicalContactEachSweep:false,interactiveRepair:repairFitted,fittedVelocityContacts:velocityContacts,
+                interactiveEndpoint(){
+                  const audit=staticAudit();
+                  return {accepted:!audit.materialSites.size,mode:'fitted-vertex-body',body:audit.body,self:audit.self,between:audit.between,
+                    repaired:Array.from(repaired,([m,ids])=>({id:m.id,nodes:ids.size}))};
+                }});
+              Object.assign(report,{result,profile,solveMs:performance.now()-solve,quality:'interactive-position',fittedSurface:true,
+                readings:ms.map(m=>({id:m.id,nodes:m.p.length,faces:m.faces.length,quality:'interactive-fitted-surface',peakExtension:m.tension,
+                  forceEstimateN:m.contactEstimate?.forceN??0,skinNodes:m.contactNodes?.['resident-surface']?.size??0})),
+                handles:0,handleReceipts:[]});
+              for(const {m,group} of built.articles){for(const side of ['L','R']){const n=m.contactNodes['hand'+side]?.size??0;if(n){contact.hitCount+=n;contact.reports[group.id]=(contact.reports[group.id]??0)+n;}}contact.total+=m.p.length;}
+              prior=surface.source;version++;publish();report.elapsedMs=performance.now()-start;report.rejected=false;report.accepted=true;complete=true;
+            }catch(error){
+              if(!error.fittedFallback&&!/Interactive endpoint outside measured contact resolution/.test(error.message))throw error;
+              report.fittedFallback=error.message;
+              policy.mode='full';report.lod.mode='full';skin=surfaceTriangles(surface);
+            }
+          }finally{
+            if(!complete)for(const [i,a] of built.articles.entries())Object.assign(a,saved[i]);
+            recordLOD(api,report,built.articles);
+          }
+          if(complete)return;
+          // Exact full path owns an actual unresolved contact, without
+          // repeating the failed coarse chart or losing accepted history.
+        }
+      }
+      if(interactive&&prior&&policy.mode==='interactive'){
         const saved=built.articles.map(a=>({m:a.m,binding:a.binding,extra:a.extra,world:a.world,inv:a.inv,lod:a.lod,refineRoom:a.refineRoom}));
         const integrity=new Map(built.articles.map(a=>[a,new Set(a.lod?.integrity??[])]));
         let fallback=false,acceptedSkin;

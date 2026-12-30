@@ -6,7 +6,7 @@ import {constrainedMaterialProposal} from './textile_global_step.js';
 import {intrinsicContactGraph} from './textile_intrinsic_contact.js';
 import {H,interpolateCapsules,deviceBox,deviceCapsule,deviceRigid,describeCollider} from './room_fabric.js';
 import {makeShell,responseAt,predictBending,beginShell,solveShell,endShell,shellEnergy,implicitContactMetric} from './textile_shell.js';
-import {softContacts,projectCapsules,kinematicTriangleQuery} from './textile_contact.js';
+import {softContacts,projectCapsules,kinematicTriangleQuery,localMaterialContacts} from './textile_contact.js';
 import {deviceSurfaceFor} from './textile_kinematic_surface.js';
 import {runPhysicalAsync,runPhysicalSync} from './textile_async.js';
 const cache=new WeakMap();
@@ -238,6 +238,13 @@ export function boundarySeamAdjacency(links){
  return map;
 }
 
+export function repairLocalMaterialContacts(meshes,seams,dt,sites){
+ const links=[];
+ for(const h of seams){const a=binding(meshes,h.a),b=binding(meshes,h.b);if(a&&b)links.push({a,b,h});}
+ const trial=links.length?{seamAdjacency:boundarySeamAdjacency(links)}:undefined;
+ return localMaterialContacts(meshes,constraints,dt,sites,trial);
+}
+
 // Interactive projection begins with the same immutable material metric
 // as the full solver. A new chart must not reclassify deformation as rest.
 export function interactiveEdges(s){
@@ -286,6 +293,108 @@ function solveInteractiveShell(s,dt,rest){
   m.p[a].addScaledVector(delta,correction*inv[a]);m.p[b].addScaledVector(delta,-correction*inv[b]);
  }
 }
+// An invalid fragment may not consume the entire outfit's stored work.
+// Derive each original edge's permissible elastic energy from its
+// accepted constitutive energy plus the actual incident kinetic work and
+// measured moving-body contact work. The repair contracts only actual
+// violating material displacements toward the last accepted endpoint.
+export function boundFittedMaterialWork(m,old,incoming,contacts,dt){
+ const s=constraints(m),edges=[...s.edges.values()],n=m.p.length;
+ if(!s.fittedIncident||s.fittedIncident.edges!==s.edges){
+   const rows=Array.from({length:n},()=>[]);
+   for(const [k,e] of edges.entries()){rows[e.a].push(k);rows[e.b].push(k);}
+   s.fittedIncident={edges:s.edges,rows};
+ }
+ const incident=s.fittedIncident.rows,available=new Float64Array(n),limits=new Float64Array(edges.length*2);
+ const delta=m.p.map((p,i)=>p.clone().sub(old[i]));
+ const parent=Int32Array.from({length:n},(_,i)=>i),size=new Uint32Array(n).fill(1),scale=new Float64Array(n).fill(1);
+ const safe=new Float64Array(edges.length).fill(1);
+ const root=i=>{while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i];}return i;};
+ for(let i=0;i<n;i++){
+   const inv=s.inv[i];let work=inv?incoming[i].lengthSq()/(2*inv):0;
+   for(const r of contacts?.get(i)??[])work+=Math.max(0,r.impulseNs*r.bodyTravel.dot(r.normal)/dt);
+   available[i]=work/Math.max(1,incident[i].length);
+ }
+ const extension=(k,h,L,E)=>Math.sqrt(Math.max(0,4*E/(k+Math.sqrt(k*k+4*h*E/(L*L)))));
+ const base=V(),q=V();
+ // A uniform material-island interpolation remains inside the
+ // actual allowed strain interval over its complete path from the
+ // known accepted endpoint. Compute the first boundary, not a cap.
+ function lastSafe(test,end){let lo=0,hi=end;while(hi-lo>Number.EPSILON*32){const mid=(lo+hi)*.5;if(test(mid))lo=mid;else hi=mid;}return lo;}
+ for(const [k,e] of edges.entries()){
+   const {a,b}=e,L=e.materialLength,prior=old[a].distanceTo(old[b]),energy=interactiveEdgeEnergy(e,prior,L)+available[a]+available[b],hard=e.materialHardening;
+   if(!(L>0&&Number.isFinite(energy)&&energy>=0))throw RangeError('Unbound local material work');
+   const lower=Math.max(0,L-extension(Math.max(Number.EPSILON,e.materialCompression),hard,L,energy));
+   const upper=L+extension(Math.max(Number.EPSILON,e.materialElastic),hard,L,energy);
+   const lo=Math.min(prior,lower),hi=Math.max(prior,upper),tol=Number.EPSILON*64*Math.max(1,hi);
+   limits[2*k]=Math.max(0,lo-tol);limits[2*k+1]=hi+tol;
+   base.subVectors(old[b],old[a]);q.subVectors(delta[b],delta[a]);
+   const at=t=>{const x=base.x+t*q.x,y=base.y+t*q.y,z=base.z+t*q.z;return x*x+y*y+z*z;};
+   const min2=limits[2*k]**2,max2=limits[2*k+1]**2;
+   let end=1;if(at(1)>max2)end=lastSafe(t=>at(t)<=max2,1);
+   const denom=q.lengthSq(),tmin=denom>0?Math.max(0,Math.min(1,-base.dot(q)/denom)):0;
+   if(tmin>0&&at(tmin)<min2)end=Math.min(end,lastSafe(t=>at(t)>=min2,tmin));
+   safe[k]=end;
+ }
+ // Simultaneous actual invalid edges create coherent material islands.
+ // Every union reduces the number of distinct islands; all within-island
+ // edges have a precomputed safe prefix. No per-edge correction queue,
+ // oscillating rewrites, fixed retry count, or global garment reset.
+ for(;;){
+   let merged=false,lowered=false;
+   for(const [k,e] of edges.entries()){
+     let a=root(e.a),b=root(e.b);
+     if(a===b){if(scale[a]>safe[k]){scale[a]=safe[k];lowered=true;}continue;}
+     const u=scale[a],v=scale[b],x=old[e.b].x+v*delta[e.b].x-old[e.a].x-u*delta[e.a].x,
+       y=old[e.b].y+v*delta[e.b].y-old[e.a].y-u*delta[e.a].y,
+       z=old[e.b].z+v*delta[e.b].z-old[e.a].z-u*delta[e.a].z,
+       L=Math.hypot(x,y,z);
+     if(L>=limits[2*k]&&L<=limits[2*k+1])continue;
+     if(size[a]<size[b])[a,b]=[b,a];
+     parent[b]=a;size[a]+=size[b];scale[a]=Math.min(u,v,safe[k]);merged=true;
+   }
+   if(!merged&&!lowered)break;
+ }
+ const changed=new Set();
+ for(let i=0;i<n;i++){
+   const x=scale[root(i)];if(x<1){m.p[i].copy(old[i]).addScaledVector(delta[i],x);changed.add(i);}
+ }
+ for(const [k,e] of edges.entries()){
+   const L=m.p[e.a].distanceTo(m.p[e.b]),tol=Number.EPSILON*64*Math.max(1,limits[2*k+1]);
+   if(!(L>=limits[2*k]-tol&&L<=limits[2*k+1]+tol))throw RangeError('Local fitted work remained invalid');
+ }
+ return changed;
+}
+export function dampFittedMaterialVelocity(m,velocities,dt){
+ const s=constraints(m),n=V(),relative=V();
+ for(const e of s.edges.values()){
+   const {a,b}=e,inv=s.inv[a]+s.inv[b];
+   if(!(inv>0)||!(e.materialViscous>0))continue;
+   n.subVectors(m.p[b],m.p[a]);const length=n.length();if(!(length>0))continue;n.divideScalar(length);
+   const rate=relative.subVectors(velocities[b],velocities[a]).dot(n);
+   const impulse=rate*(-Math.expm1(-e.materialViscous*inv*dt))/inv;
+   velocities[a].addScaledVector(n,impulse*s.inv[a]);velocities[b].addScaledVector(n,-impulse*s.inv[b]);
+ }
+}
+export function dissipateFittedContactVelocity(v,incoming,inv,dt,rows){
+ const body=V(),relative=V(),tangent=V(),before=V();
+ for(const r of rows??[]){
+   body.copy(r.bodyTravel).divideScalar(dt);relative.subVectors(v,body);
+   before.subVectors(incoming,body);
+   // Cloth against a support has no restitution spring. Do not turn
+   // a positional penetration repair into a new outward impulse.
+   const normal=relative.dot(r.normal),allowed=Math.max(0,before.dot(r.normal));
+   relative.addScaledVector(r.normal,Math.min(allowed,Math.max(0,normal))-normal);
+   tangent.copy(relative).addScaledVector(r.normal,-relative.dot(r.normal));
+   const speed=tangent.length(),normalChange=r.impulseNs*inv;
+   if(speed>0){
+     const change=speed<=r.staticFriction*normalChange?speed:Math.min(speed,r.kineticFriction*normalChange);
+     relative.addScaledVector(tangent,-change/speed);
+   }
+   v.copy(body).add(relative);
+ }
+ return v;
+}
 function* interactiveIntegrate(meshes,shapes,seams,handles,options){
  const {dt=H,gravity=9.81,profile}=options,passes=options.passes??1;
  const links=[];
@@ -300,6 +409,10 @@ function* interactiveIntegrate(meshes,shapes,seams,handles,options){
    handleWorkJ+=Math.max(0,after-before);
  }
  const start=new Map(meshes.map(m=>[m,m.p.map(p=>p.clone())]));
+ const incoming=options.passiveFitted?new Map(meshes.map(m=>{
+   const {r}=constraints(m),decay=Math.exp(-r.drag*dt),h=m.stepSeconds??dt;
+   return [m,m.p.map((p,i)=>{const v=p.clone().sub(m.prev[i]).multiplyScalar(decay/h);v.y-=gravity*dt;return v;})];
+ })):null;
  const predictedJ=meshes.reduce((sum,m)=>{
   const {inv,r}=constraints(m),decay=Math.exp(-r.drag*dt),h=m.stepSeconds??dt;
   return sum+m.p.reduce((n,p,i)=>{const v=p.clone().sub(m.prev[i]).multiplyScalar(decay/h);v.y-=gravity*dt;return n+(inv[i]?v.lengthSq()/(2*inv[i]):0);},0);
@@ -314,7 +427,7 @@ function* interactiveIntegrate(meshes,shapes,seams,handles,options){
  // displacement direction while removing numerical projection energy;
  // observed actuator/contact work is the available external budget.
  const external=Math.max(0,response.workBoundJ)+handleWorkJ;
- const budget=predictedJ+external;
+ let budget=predictedJ+external;
  // A previously stored deformation may release elastic work. Account for it
  // conservatively across all articles, instead of assuming a fixed limit.
  let storedJ=0;
@@ -323,13 +436,37 @@ function* interactiveIntegrate(meshes,shapes,seams,handles,options){
  }
  let repaired=0;
  for(const m of meshes)repaired+=repairInteractiveFragments(m,constraints(m),rests.get(m),start.get(m),budget+storedJ).size;
+ // Actual fitted contact repair is done after the energy correction,
+ // before retained velocity and constitutive history are committed.
+ const surfaceRepair=options.interactiveRepair?.(meshes,dt,start,incoming);
+ if(surfaceRepair){repaired+=surfaceRepair.count??0;const work=surfaceRepair.workBoundJ??0;
+   if(!Number.isFinite(work))throw RangeError('Invalid fitted repair work');
+   response.workBoundJ+=work;budget+=Math.max(0,work);
+ }
  if(repaired){kineticJ=0;maxTravelM=0;for(const m of meshes){const old=start.get(m),{inv}=constraints(m);for(let i=0;i<m.p.length;i++){const d=m.p[i].distanceTo(old[i]);maxTravelM=Math.max(maxTravelM,d);kineticJ+=inv[i]?d*d/(2*inv[i]*dt*dt):0;}}}
+ // The fitted surface must not promote high frequency correction
+ // jitter into next-step kinetic energy. Use calibrated membrane
+ // viscosity and actual inelastic Coulomb contact reactions.
+ let fittedVelocity,projectionBeforeDamping=kineticJ;
+ if(options.passiveFitted){
+   fittedVelocity=new Map();kineticJ=0;
+   for(const m of meshes){
+     const old=start.get(m),{inv}=constraints(m),v=m.p.map((p,i)=>p.clone().sub(old[i]).divideScalar(dt));
+     dampFittedMaterialVelocity(m,v,dt);
+     const contacts=options.fittedVelocityContacts?.get(m);
+     for(let i=0;i<v.length;i++){
+       if(contacts?.has(i))dissipateFittedContactVelocity(v[i],incoming.get(m)[i],inv[i],dt,contacts.get(i));
+       kineticJ+=inv[i]?v[i].lengthSq()/(2*inv[i]):0;
+     }
+     fittedVelocity.set(m,v);
+   }
+ }
  const scale=kineticJ>budget?Math.sqrt(budget/kineticJ):1;
  for(const m of meshes){const old=start.get(m);for(let i=0;i<m.p.length;i++){
-  const v=m.p[i].clone().sub(old[i]).multiplyScalar(scale);
+  const v=fittedVelocity?fittedVelocity.get(m)[i].multiplyScalar(dt*scale):m.p[i].clone().sub(old[i]).multiplyScalar(scale);
   m.prev[i].copy(m.p[i]).sub(v);
   if(!m.p[i].toArray().every(Number.isFinite)||!m.prev[i].toArray().every(Number.isFinite))throw RangeError('Nonfinite interactive material');
- }m.stepSeconds=dt;m.refinement=0;let edge=0;m.tension=0;
+ }m.stepSeconds=dt;m.refinement=0;endShell(constraints(m),dt);let edge=0;m.tension=0;
  const {inv}=constraints(m);
  let membraneJ=0,kineticJ=0,gravityJ=0;
  for(const e of constraints(m).edges.values()){const length=rests.get(m)[edge++],actual=m.p[e.a].distanceTo(m.p[e.b]);if(length>0)m.tension=Math.max(m.tension,actual/length-1);membraneJ+=interactiveEdgeEnergy(e,actual,length);}
@@ -339,11 +476,11 @@ function* interactiveIntegrate(meshes,shapes,seams,handles,options){
  if(!response.contactFeasible||!Number.isFinite(kineticJ+budget+maxTravelM))throw RangeError('Invalid interactive material contact');
  const report={checked:true,fullWorkChecked:false,quality:'interactive-position',substeps:1,retries:0,iterationRetries:0,maxAcceptedSweeps:passes,
    unresolvedJ:0,workBoundJ:response.workBoundJ,capsuleWorkJ:response.capsuleWorkJ,handleWorkJ,
-   approximation:{kineticPredictedJ:predictedJ,projectionKineticJ:kineticJ,retainedKineticJ:kineticJ*scale*scale,velocityScale:scale,maxTravelM,repairedFragments:repaired}};
+   approximation:{kineticPredictedJ:predictedJ,projectionKineticJ:projectionBeforeDamping,...(fittedVelocity?{dampedKineticJ:kineticJ}:{}),retainedKineticJ:kineticJ*scale*scale,velocityScale:scale,maxTravelM,repairedFragments:repaired}};
  const measured=options.interactiveEndpoint?.(report);if(!measured?.accepted)throw RangeError('Interactive endpoint outside measured contact resolution');report.approximation.endpoint=measured;
  return report;
 }
-function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered,shouldYield,physicalContact,physicalContactEachSweep=false,globalPhysicalQuery,interactiveRests}={}){
+function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered,shouldYield,physicalContact,physicalContactEachSweep=false,globalPhysicalQuery,interactiveRests,passiveFitted=false}={}){
  if(!(dt>0&&Number.isFinite(dt)&&Number.isInteger(passes)&&passes>0))throw RangeError('Invalid cloth step');
  let workBoundJ=0,capsuleWorkJ=0,contactFeasible=true;
  const delta=V(),before=V(),normal=V(),nearby=new Map();
@@ -482,7 +619,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
    if(track)for(const m of meshes)observe(track.get(m),m);
    const check=layered||pass===Math.floor((passes-1)/2)||pass===passes-1;
    const beforeSelf=profile&&performance.now();
-   if(check)softContacts(meshes,constraints,dt,profile,trial);
+   if(check&&!passiveFitted)softContacts(meshes,constraints,dt,profile,trial);
    if(profile)profile.selfMs+=performance.now()-beforeSelf;
    for(const m of meshes){
      const s=constraints(m),{r,inv}=s,local=nearby.get(m);
@@ -547,7 +684,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
      m.prev[i].x+=s.history[2*i];m.prev[i].z+=s.history[2*i+1];
    }
    const beginHistory=profile&&performance.now();
-   endShell(s,dt);
+   if(!interactiveRests)endShell(s,dt);
    if(profile)profile.historyMs+=performance.now()-beginHistory;
  }
  for(const {a,b,h,lambda} of links){

@@ -281,9 +281,20 @@ function sewnNeighbor(A,B,trial){
  return rows.some(([a,b])=>a.every(i=>A.ids.includes(i))&&b.every(i=>B.ids.includes(i)));
 }
 function contact(A,B,report,touch,witness){
+ // A reject-only local construction query may restrict expensive CCD
+ // to the actual changed material primitives. It never certifies a
+ // complete state; the caller must run the full query for acceptance.
+ const changed=report.trial?.rejectOnlyChanged;
+ if(changed&&!A.ids.some(i=>changed.get(A.owner.m)?.has(i))&&!B.ids.some(i=>changed.get(B.owner.m)?.has(i)))return;
  if(sewnNeighbor(A,B,report.trial))return;
  const toi=sweep(A,B,report.trial,witness);if(toi===undefined)return;
  const a=A.owner,b=B.owner;
+ if(report.trial?.intrinsicContact&&Number.isFinite(report.trial.intrinsicContact.distance(a.m,A.ids,w.slice(0,A.ids.length),b.m,B.ids,w.slice(A.ids.length),a.r+b.r))){
+   // A proven continuous material neighborhood is not a separate
+   // layer. The independent proper crossing audit and real bending
+   // response still apply; this changes no nonlocal contact clearance.
+   report.intrinsicLocal=(report.intrinsicLocal??0)+1;return;
+ }
  if(a===b&&samePatch(A,B)){
    if(witness&&toi===0&&witness.gap<=a.r+b.r+tol)witness.skip=true;
    return;
@@ -360,6 +371,13 @@ function contact(A,B,report,touch,witness){
    }
  }
  if(toi<0)return;
+ if(report.velocityContacts&&a!==b&&b.m.kinematicSurface&&A.ids.length===1&&inv[0]>0){
+   const bodyTravel=V();for(let i=1;i<4;i++)bodyTravel.addScaledVector(travel[i],-w[i]);
+   const rows=report.velocityContacts.get(a.m)??new Map(),id=A.ids[0],list=rows.get(id)??[];
+   list.push({normal:n.clone(),bodyTravel,impulseNs:depth/(effective*report.dt),
+     staticFriction:ms,kineticFriction:mk});
+   rows.set(id,list);report.velocityContacts.set(a.m,rows);
+ }
  if(!touch&&a!==b){
    if(a.m.contacts)a.m.contacts[b.m.id]=true;
    if(b.m.contacts)b.m.contacts[a.m.id]=true;
@@ -711,7 +729,7 @@ function pairs(a,b,edges,report){
  }
 }
 export function softContacts(meshes,constraints,dt,profile,trial,partition,collectOnly=false,collectActive=false){
- const owners=[],report=diagnostics(dt);if(collectActive)report.collectActive=true;report.trial=trial;report.collectOnly=collectOnly;report.witnesses=[];
+ const owners=[],report=diagnostics(dt);if(collectActive||(collectOnly&&trial?.collectActive===true))report.collectActive=true;report.trial=trial;report.collectOnly=collectOnly;report.witnesses=[];
  // A high-resolution moving surface can invalidate tens of thousands
  // of slots per projection. Stream exact BVH queries for this coupled
  // solve instead. The threshold changes storage only, never pair count.
@@ -751,17 +769,54 @@ export function softContacts(meshes,constraints,dt,profile,trial,partition,colle
 // is moved by the cloth reaction, and no unrelated body self-pairs are
 // evaluated. Both directions of vertex-face contact are required to catch
 // a body edge or small feature entering an otherwise clear cloth face.
-export function kinematicSurfaceContacts(meshes,constraints,body,dt,{collectOnly=false,collectActive=false}={}){
- const report=diagnostics(dt);report.collectOnly=collectOnly;report.collectActive=collectActive;report.witnesses=[];
+// Exact existing contact narrow phase, scoped to the actual original
+// material points/edges of witnessed intersecting faces. A local fitted
+// repair does not rebuild/solve unrelated body or garment pairs.
+export function localMaterialContacts(meshes,constraints,dt,sites,trial){
+ const report=diagnostics(dt);report.trial=trial;report.witnesses=[];
+ const owners=[];
+ for(const m of meshes)if(sites.get(m)?.size){
+   const s=constraints(m),o=topology(m,s.inv,s.edges);o.neighbors=s.neighbors;
+   refitSurface(o,true);owners.push(o);
+ }
+ for(const a of owners){
+   const ids=sites.get(a.m),edges=a.edges.filter(e=>e.ids.some(i=>ids.has(i)));
+   for(const b of owners){
+     for(const i of ids){
+       const p=a.points[i];if(!p)throw RangeError('Missing local material point');
+       if(b.triPack)scanPacked(p,b.triPack,-1,report);else scan(p,b.triTree,-1,null,report);
+     }
+     for(const e of edges){
+       if(b.edgePack)scanPacked(e,b.edgePack,a===b?e.order:-1,report);else scan(e,b.edgeTree,a===b?e.order:-1,null,report);
+     }
+   }
+ }
+ return report;
+}
+
+export function kinematicSurfaceContacts(meshes,constraints,body,dt,{collectOnly=false,collectActive=false,vertexOnly=false,verticesByMesh,velocityContacts}={}){
+ const report=diagnostics(dt);report.collectOnly=collectOnly;report.collectActive=collectActive;report.witnesses=[];if(vertexOnly&&velocityContacts)report.velocityContacts=velocityContacts;
  if(!body.faces.length||!meshes.length)return report;
  const inv=body.zeroInv??=body.p.map(()=>0),b=topology(body,inv);
  if(!body.fixedSweptGeometry||!b.triTree||b.prepared!==body.sweepRevision){refitSurface(b,true);b.prepared=body.sweepRevision;}
  for(const m of meshes){
    const s=constraints(m),a=topology(m,s.inv,s.edges);a.neighbors=s.neighbors;
    b.mu=a.mu; // identical calibrated cloth/body Coulomb convention as existing rigid contact
-   refitSurface(a,true);
-   collect(a,b,true,null,report);
-   collect(b,a,false,null,report);
+   if(vertexOnly){
+     // The actual garment vertex is the material contact site. No
+     // straight coarse chord or body→fabric edge proxy is introduced.
+     refitPoints(a);
+     const selected=verticesByMesh?.get(m);
+     if(selected){
+       for(const i of selected){const point=a.points[i];if(!point)throw RangeError('Missing fitted contact vertex');
+         if(b.triPack)scanPacked(point,b.triPack,-1,report);else scan(point,b.triTree,-1,null,report);
+       }
+     }else collect(a,b,false,null,report);
+   }else{
+     refitSurface(a,true);
+     collect(a,b,true,null,report);
+     collect(b,a,false,null,report);
+   }
  }
  return report;
 }
@@ -911,4 +966,3 @@ export function projectCapsules(m,shapes,inv,dt,touch,collectOnly=false,collectA
  }
  return report;
 }
-

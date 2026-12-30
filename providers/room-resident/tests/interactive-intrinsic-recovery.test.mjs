@@ -30,3 +30,30 @@ test('interactive edge response derives finite directional material coefficients
  assert.ok(horizontal.materialElastic>vertical.materialElastic);
  assert.ok(horizontal.materialHardening>vertical.materialHardening);
 });
+
+import {dampFittedMaterialVelocity,dissipateFittedContactVelocity,constraints} from '../web/textile_physics.js';
+test('calibrated material viscosity dissipates relative velocity without removing translation',()=>{
+ const m=patch(),s=constraints(m),v=m.p.map((_,i)=>new Vector3(i%2?1:-1,.2,0));
+ const momentum=()=>v.reduce((q,w,i)=>q.addScaledVector(w,1/s.inv[i]),new Vector3());
+ const energy=()=>v.reduce((q,w,i)=>q+w.lengthSq()/(2*s.inv[i]),0);
+ const before=momentum(),e=energy();dampFittedMaterialVelocity(m,v,1/45);
+ assert.ok(energy()<e);assert.ok(momentum().distanceTo(before)<1e-10);
+ const uniform=m.p.map(()=>new Vector3(.5,.2,.1));dampFittedMaterialVelocity(m,uniform,1/45);assert.ok(uniform.every(w=>w.equals(new Vector3(.5,.2,.1))));
+});
+test('actual body contact eliminates artificial rebound and uses measured Coulomb impulse',()=>{
+ const row={normal:new Vector3(0,1,0),bodyTravel:new Vector3(),impulseNs:1,staticFriction:.5,kineticFriction:.3};
+ let v=new Vector3(1,2,0);dissipateFittedContactVelocity(v,new Vector3(1,0,0),1,1/45,[row]);
+ assert.ok(Math.abs(v.y)<1e-12);assert.ok(v.x<1&&v.x>=0);
+ v=new Vector3(.1,-1,0);dissipateFittedContactVelocity(v,new Vector3(.1,-.8,0),1,1/45,[row]);assert.ok(v.length()<1e-12);
+});
+
+import {boundFittedMaterialWork} from '../web/textile_physics.js';
+test('local material work contracts an unsupported stretched fragment while retaining actual translation',()=>{
+ const m=patch(),old=m.p.map(v=>v.clone()),incoming=m.p.map(()=>new Vector3());
+ // A rigid translation costs no local strain work.
+ for(const p of m.p)p.add(new Vector3(.02,.03,.04));
+ assert.equal(boundFittedMaterialWork(m,old,incoming,new Map(),1/45).size,0);
+ m.p[0].x-=.2;
+ const repaired=boundFittedMaterialWork(m,old,incoming,new Map(),1/45);assert.ok(repaired.has(0));
+ const s=constraints(m);for(const e of s.edges.values())assert.ok(Math.abs(m.p[e.a].distanceTo(m.p[e.b])-old[e.a].distanceTo(old[e.b]))<1e-10);
+});

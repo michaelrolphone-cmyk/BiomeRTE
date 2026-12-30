@@ -12,3 +12,14 @@ test('interactive anchor carries immutable dense and source-address identity, pa
  assert.throws(()=>mergeInteractivePattern(a,{...patch,signature:'other'}));
  assert.throws(()=>mergeInteractivePattern(a,{...patch,priorAddresses:new Uint32Array([3,3])}));
 });
+
+test('actual fitted unbound material retains immutable topology/order with exact dynamic patch',()=>{
+ const topology={id:'material',faces:[[0,1,2]],uv:[[0,0],[.1,0],[0,.1]]},order={triangles:new Uint32Array([0])};
+ const a=interactivePatternAnchor({signature:'x',addresses:new Uint32Array([3]),skinOrder:null,entries:[{slot:'top',draft:{layout:'original'},adaptive:{format:'sewn-adaptive/1',binding:null,fine:null},physical:{topology,order}}]});
+ const patch={format:'wardrobe-interactive-pattern/1',signature:'x',positions:[new Vector3(-0,.2,.5)],priorAddresses:new Uint32Array([3]),entries:[{physical:{values:{p:[new Vector3(.03,.04,.05)],prev:[new Vector3(.01,.02,.03)]}},adaptive:{lod:undefined}}]};
+ const merged=mergeInteractivePattern(cycle(a),cycle(patch));
+ assert.deepEqual(merged.entries[0].physical.topology,topology);assert.deepEqual(merged.entries[0].physical.order,order);
+ assert.equal(merged.entries[0].adaptive.binding,null);assert.equal(merged.entries[0].adaptive.fine,null);
+ assert.equal(merged.entries[0].physical.values.p[0].z,.05);
+ assert.throws(()=>mergeInteractivePattern(a,{...patch,entries:[{...patch.entries[0],physical:{...patch.entries[0].physical,topology:{id:'wrong'}}}]}),/Fitted material topology/);
+});

@@ -46,3 +46,15 @@ test('crossed physical chord maps to its actual original material face support',
  assert.ok(local.size<a.dense.p.length/2);
  assert.ok(interactiveResolution(a,.03,local,r));assert.ok([...local].every(i=>a.binding.retained.has(i)));
 });
+
+import {repairLocalMaterialContacts} from '../web/textile_physics.js';
+test('local self/contact repair applies existing impulse only to implicated material articles',()=>{
+ const make=(id,y)=>assemblePattern({panels:[{id:'p',material:'cotton',uv:[[0,0],[.04,0],[0,.04]],p:[[0,y,0],[.04,y,0],[0,y,.04]],faces:[[0,1,2]]}],seams:[]},id,PRESETS.cotton);
+ const a=make('a',.0001),b=make('b',0),c=make('c',.0001);
+ // Both actual opposing surfaces are in the original contact thickness;
+ // the unrelated article is deliberately omitted from the local witness.
+ const initial=c.p.map(v=>v.clone());
+ const result=repairLocalMaterialContacts([a,b,c],[],1/240,new Map([[a,new Set([0,1,2])],[b,new Set([0,1,2])]]));
+ assert.ok(result.normalImpulseNs>0);assert.ok(c.p.every((v,i)=>v.equals(initial[i])));
+ assert.ok(a.p.some(v=>v.y!==.0001)||b.p.some(v=>v.y!==0));
+});

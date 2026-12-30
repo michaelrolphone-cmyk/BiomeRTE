@@ -33,3 +33,12 @@ test('out-of-radius or already moving cloth is never repositioned',()=>{
    assert.equal(JSON.stringify([m.p,m.prev]),before);
  }
 });
+
+test('passive fitted contact projects the actual selected material vertex, not a coarse chord',()=>{
+ const {m,skin}=fresh(),before=m.p.map(v=>v.clone());
+ const report=kinematicSurfaceContacts([m],constraints,skin,1/240,{vertexOnly:true,verticesByMesh:new Map([[m,new Set([0])]])});
+ assert.ok(m.p[0].y>before[0].y);assert.ok(m.p[1].equals(before[1]));assert.ok(m.p[2].equals(before[2]));
+ assert.ok(report.normalImpulseNs>0);
+ const actual=kinematicSurfaceContacts([m],constraints,skin,1/240,{collectOnly:true,vertexOnly:true});
+ assert.ok(actual.witnesses.every(w=>w.aIds.length===1));assert.ok(actual.witnesses.some(w=>w.aIds[0]===1));
+});
