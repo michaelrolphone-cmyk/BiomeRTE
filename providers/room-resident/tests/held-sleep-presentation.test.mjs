@@ -12,3 +12,12 @@ test('immutable historical recovered flag does not imply current material work w
  assert.equal(heldSleepingPresentation(s,{...receipt,bodyClock:9},source),false);
  assert.equal(pendingPhysicalWork({...s,physicalWork:{pending:true}}),true);
 });
+
+// Owner server projection intentionally returns no roomRevision in the
+// source record; the signed observer response has separately validated it.
+test('real owner source schema with separately verified revision',()=>{
+ const actual={id:'exact',clock:10,capturedAt:123,cameraBases:{}};
+ assert.equal(heldSleepingPresentation(s,receipt,actual,'current'),true);
+ assert.equal(heldSleepingPresentation(s,receipt,actual,'stale'),false);
+ assert.equal(heldSleepingPresentation(s,receipt,{...actual,roomRevision:'other'},'current'),false);
+});

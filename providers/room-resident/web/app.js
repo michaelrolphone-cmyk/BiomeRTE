@@ -1542,7 +1542,7 @@ async function observeRoom(){
     retainedPose=receipt;
     fit.frameGap();
     const age=Math.max(0,Math.round(Date.now()/1000-receipt.poseAt));
-    if(heldSleepingPresentation(s,receipt,shownCaptureSource))sceneStatus('Sleeping · accepted pose held');
+    if(heldSleepingPresentation(s,receipt,shownCaptureSource,revision))sceneStatus('Sleeping · accepted pose held');
     else sceneStatus('Last accepted pose · '+age+'s old · '+(receipt.materialPending?'Material pending':'View only'));
   }
   let preview,previewRev,motionTimer,drawJob,motion,failed=false;
