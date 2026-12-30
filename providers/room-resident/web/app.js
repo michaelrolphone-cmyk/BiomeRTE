@@ -3,7 +3,7 @@ import {nativeContactSolver} from './native_contact_client.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
 import {LocalPhysicalDriver} from './textile_local_trial.js';
 import {sceneVersion} from './textile_async.js';
-import {PhysicalRecovery,canRestoreWardrobe,retainedIdleMaterialKey,terminalPhysicalRejection,dormantAcceptedKey,dormantBodyKey,passiveBodyProposal} from './physical_recovery.js';
+import {PhysicalRecovery,canRestoreWardrobe,retainedIdleMaterialKey,terminalPhysicalRejection,dormantAcceptedKey,dormantBodyKey,passiveBodyProposal,heldSleepingPresentation,pendingPhysicalWork} from './physical_recovery.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
 import {residentEyeExposure,installEyeBasis,observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,presentationSchedule,publishAcceptedFrames,captureDemand} from './observer_scene.js';
 import {mountSenseNovaRoom} from "./sensenova-ui.js";
@@ -1542,7 +1542,8 @@ async function observeRoom(){
     retainedPose=receipt;
     fit.frameGap();
     const age=Math.max(0,Math.round(Date.now()/1000-receipt.poseAt));
-    sceneStatus('Last accepted pose · '+age+'s old · '+(receipt.materialPending?'Material pending':'View only'));
+    if(heldSleepingPresentation(s,receipt,shownCaptureSource))sceneStatus('Sleeping · accepted pose held');
+    else sceneStatus('Last accepted pose · '+age+'s old · '+(receipt.materialPending?'Material pending':'View only'));
   }
   let preview,previewRev,motionTimer,drawJob,motion,failed=false;
   function hideMotion(){
@@ -1569,7 +1570,7 @@ async function observeRoom(){
     if(frame)URL.revokeObjectURL(frame);
     frame=undefined;
   }
-  const pendingPhysics=()=>s.physicalWork?.pending===true||s.rendererWork?.working===true;
+  const pendingPhysics=()=>pendingPhysicalWork(s);
   function waiting(){
     if(frame&&shownCaptureSource&&!texture&&movable()&&safe()){
       hideMotion();fit.frameGap();clearTimeout(staleTimer);clearTimeout(deadline);

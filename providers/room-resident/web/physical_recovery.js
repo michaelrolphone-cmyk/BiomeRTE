@@ -102,3 +102,18 @@ export function passiveBodyProposal(state){
     (Array.isArray(state.fabric)?state.fabric.length:!!state.fabric))return state;
  return {...state,clock:q.frameClock+PASSIVE_BODY_INTERVAL,passiveBodyInterval:PASSIVE_BODY_INTERVAL};
 }
+
+// Keep source custody unchanged. A historical recovered receipt can be
+// retained yet physically current; only an actual settled source/hold with
+// identical accepted body clock can be shown as intentionally held.
+export function heldSleepingPresentation(state,receipt,source){
+ const q=state?._wardrobeCheckpoint,work=state?.physicalWork;
+ return !!(state?.sleep?.asleep&&!state.actionId&&!state.moving&&
+   state.rendererWork?.stage==='Accepted sleeping scene retained; no active physical input'&&
+   work?.pending===false&&source?.id&&!source.archiving&&source.roomRevision===state.roomRevision&&
+   Number.isFinite(receipt?.bodyClock)&&receipt.bodyClock===source.clock&&
+   receipt.bodyClock===q?.frameClock&&receipt.bodyClock===work.lastAccepted?.bodyClock&&
+   (!state.silk||state.quiltSurface?.settled)&&!state.quiltSurface?.grip);
+}
+export const pendingPhysicalWork=state=>state?.physicalWork?.pending===undefined?
+  ['physical','preparing','loading'].includes(state?.rendererWork?.phase):state.physicalWork.pending===true;
