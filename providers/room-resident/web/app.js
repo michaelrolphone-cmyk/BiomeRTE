@@ -35,6 +35,12 @@ const metrics=source?(globalThis.__roomPerformance={role:presentation?'observer'
 const role=source?'render':'owner';
 let key=hash.get(role)||sessionStorage.getItem(role)||(!source&&localStorage.getItem('paired'))||'';
 if(location.hash)history.replaceState(null,'','/');
+// Retain the renderer role and its presentation session through a retry.
+// The fragment stays local to this tab and is stripped again on startup.
+function reloadScene(){
+  if(source)history.replaceState(null,'','/#'+hash.toString());
+  location.reload();
+}
 async function api(path,opts={}){
   const signal=path.startsWith('/api/')?AbortSignal.timeout?.(12000):undefined;
   const result=await fetch(path,{signal,...opts,headers:{Authorization:'Bearer '+key,...opts.headers}});
@@ -211,7 +217,7 @@ async function start(){
   catch(e){
     presentationReport('mount-error',{error:presentationError(e)});console.error(e);
     if(!source)observeRoom();
-    else setTimeout(()=>location.reload(),5000);
+    else setTimeout(reloadScene,5000);
   }
 }
 let modelPriority,renderSleep,senseNovaRoom;
@@ -2317,7 +2323,10 @@ async function mount(){
   if(localSession&&!hosted)output?.start();
   const canvas=$('#view');
   if(source&&!presentation)canvas.dataset.lite='1';
-  if(presentation)canvas.dataset.presentation='1';
+  if(presentation){
+    canvas.dataset.presentation='1';
+    canvas.addEventListener('webglcontextlost',reloadScene,{once:true});
+  }
   const renderer=new T.WebGLRenderer({canvas,antialias:!source||!!presentation,alpha:false,preserveDrawingBuffer:!!source&&!presentation});
   // Keep the renderer's preview in one colour buffer. Captures still use
   // the high quality pass. The media studio uses its own unmodified scene.
@@ -2413,7 +2422,7 @@ async function mount(){
   async function dress(){
     const chosen=renderedOutfit(s);
     if(s.portraitDigest!==undefined&&s.portraitDigest!==portrait){
-      location.reload();return false;
+      reloadScene();return false;
     }
     if(portrait){
       rig=(s.silk?'Silk':'Portrait')+' · '+chosen;
@@ -3203,7 +3212,7 @@ async function mount(){
     catch(e){presentationReport("portrait-error",{error:presentationError(e)});
       console.error(e);
       if(hosted){await api('/host/failure',{method:'POST',body:JSON.stringify({message:'Portrait load failed'})});return}
-      if(source){setTimeout(()=>location.reload(),12000);return}
+      if(source){setTimeout(reloadScene,12000);return}
       return observeRoom();
     }
   }

@@ -338,7 +338,7 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     waitingSequence=queued.publication;channel.postMessage(queued);waiting=true;queued=undefined;
   }
   let channel,ready=false,waiting=false,painted=false,beat=0,opened=-Infinity,lastDemand=0,nodes,lastNodeCount;
-  let lastPaint=-Infinity,paintedGeneration,expiry;
+  let lastPaint=-Infinity,paintedGeneration,expiry,hasPose=false;
   // A heartbeat or a prior camera's successful upload cannot prove this
   // camera is receiving images. Allow authority fallback at once on a
   // camera switch or after several missed one-second still refreshes.
@@ -362,8 +362,12 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
       channel.onmessage=({data})=>{
         if(data?.error){report('channel-error',{child:childID,error:data.error});console.warn('Independent observer failed:',data.error);stop();return}
         beat=performance.now();
-        if(data?.ready){ready=true;waiting=false;report("channel-ready",{child:childID});}
-        if(data?.ack&&waiting){acknowledged=waitingSequence;waiting=false;report("pose-ack",{child:childID,publication:acknowledged});}
+        if(data?.ready){
+          // The same display tab may have reloaded after losing WebGL.
+          // It has no scene or image until the next pose is acknowledged.
+          ready=true;waiting=painted=false;waitingSequence=0;hasPose=false;
+          report("channel-ready",{child:childID});}
+        if(data?.ack&&waiting){hasPose=true;acknowledged=waitingSequence;waiting=false;report("pose-ack",{child:childID,publication:acknowledged});}
         if(data?.painted){
           painted=true;paintedGeneration=data.generation;lastPaint=beat;
         }
@@ -377,17 +381,12 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     }
     return !!channel;
   }
-  function publish(body,state,identity,immediate=false,workshop,materialView=null){
-    if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
-    const now=performance.now();
-    if(!state.observer&&(!resident||onDemand)){
-      if(channel&&now-lastDemand>(onDemand?8000:30000)){
-        stop();
-        if(onDemand)opened=-Infinity; // Deliberate idle release, not a failed launch.
-      }
-      return false;
-    }
-    lastDemand=now;
+  function needsPose(){
+    if(!localSession)return false;
+    maintainDisplay(performance.now());
+    return !!channel&&ready&&!hasPose&&!waiting&&!queued;
+  }
+  function maintainDisplay(now){
     // Shader compilation on a heavily loaded Mac can take seconds.
     // Keep the authority serving fallback JPEGs until the first frame.
     // After a synchronous local solve the child's heartbeats may all be
@@ -406,6 +405,19 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
       }
     }
     start();
+  }
+  function publish(body,state,identity,immediate=false,workshop,materialView=null){
+    if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
+    const now=performance.now();
+    if(!state.observer&&(!resident||onDemand)){
+      if(channel&&now-lastDemand>(onDemand?8000:30000)){
+        stop();
+        if(onDemand)opened=-Infinity; // Deliberate idle release, not a failed launch.
+      }
+      return false;
+    }
+    lastDemand=now;
+    maintainDisplay(now);
     if(!channel||(!resident&&!ready))return false;
     if(!waiting||resident){
       nodes=modelNodes(body.root);
@@ -447,7 +459,7 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     });
   }
   window.addEventListener('pagehide',stop,{once:true});
-  return {start,publish,stop,waitForPose,paintedFor,get painted(){return painted}};
+  return {start,publish,stop,needsPose,waitForPose,paintedFor,get painted(){return painted}};
 }
 // A retained camera redraw is only the last accepted pose. The physical
 // authority is still solving separately, with its own revision and clock.
