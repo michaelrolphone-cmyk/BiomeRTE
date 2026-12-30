@@ -192,10 +192,6 @@ class LocalPhysicalSessions:
                     if not self.session or self.key!=key:raise SessionUnavailable("Colocated physical session not current")
                     if self.session.body_frame!=q.get("previousBodyFrame") or ("asset" not in q and self.session.state_hash!=q.get("previousHash")):
                         raise SessionUnavailable("Colocated accepted checkpoint differs")
-                    # Owned parked domains resume only from their accepted proof.
-                    if self.session.channel is None and callable(getattr(self.session,'resume_local_physical',None)):
-                        self.session.resume_local_physical()
-                        setup_ms=(time.perf_counter()-started)*1000
                     proposal_started=time.perf_counter()
                     if self.capture:
                         require_owner(q,valid," before diagnostic capture")
@@ -296,8 +292,7 @@ class PhysicalDomains:
     changed by another accepted solver. No cross-domain checkpoint reuse.
     """
     DOMAINS=("wardrobe","room","cross")
-    def __init__(self,opener,*,memory_bytes,enabled,devices,exclusive_device=False,diagnostic_dir=None):
-        self.exclusive_device=exclusive_device
+    def __init__(self,opener,*,memory_bytes,enabled,devices,diagnostic_dir=None):
         self.lock=threading.RLock();self.latest=None;self.closed=False
         self.domains={d:LocalPhysicalSessions(opener,memory_bytes=memory_bytes,enabled=enabled,devices=devices,capture=OneShotProposalCapture(diagnostic_dir) if d=="wardrobe" and diagnostic_dir else None) for d in self.DOMAINS}
     @property
@@ -318,19 +313,6 @@ class PhysicalDomains:
             cross=q.get("input",{}).get("localPhysical",{}).get("crossClock") is not None
             if q.get("kind")=="local-physical-propose" and "domain" in q and cross!=(domain=="cross"):
                 return dict(mode="local",reason="Physical contact-set clock differs")
-            if self.exclusive_device and q.get("kind")=="local-physical-propose":
-                # Existing CUDA guard owns one exact numerical helper PID.
-                # Do not open a competing context, or interrupt another
-                # provisional endpoint. Park only its fully accepted state.
-                try:
-                    require_owner(q,valid," before domain switch")
-                    for name,other in self.domains.items():
-                        if name!=domain and other.session is not None and other.session.channel is not None:
-                            other.session.park_local_physical()
-                except PhysicalOwnerSuperseded as exc:
-                    return dict(mode="superseded",reason=str(exc)[:240])
-                except (OSError,SessionUnavailable,ValueError) as exc:
-                    return dict(mode="local",reason=str(exc)[:240])
             result=context.call(q,valid)
             if context.latest:self.latest=dict(context.latest,domain=domain)
             return result

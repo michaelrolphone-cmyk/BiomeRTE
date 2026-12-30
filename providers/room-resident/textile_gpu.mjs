@@ -640,16 +640,14 @@ export async function variationalDevice(env=process.env){
    // The pinned 9105fe9 capsule baseline emits 24 phases.
    if(h.readUInt32LE(4)===32)names.push('skinBroadPhase','skinSchedule','skinApply','skinReduction','selfBroadPhase','selfProjection','crossBroadPhase','crossProjection');
    const counters=h.readUInt32LE(12);
-   if(h.readUInt32LE(0)!==0x31505243||h.readUInt32LE(4)!==names.length||!(counters===10||(names.length===32&&(counters===24||counters===33||counters===34))))throw Error('Invalid CUDA profiling receipt');
+   if(h.readUInt32LE(0)!==0x31505243||h.readUInt32LE(4)!==names.length||!(counters===10||(names.length===32&&counters===24)))throw Error('Invalid CUDA profiling receipt');
    const rows=receive(names.length*28),sub=receive(counters*8),kernels=names.map((phase,i)=>({phase,calls:rows.readUInt32LE(28*i),bytes:Number(rows.readBigUInt64LE(28*i+4)),deviceMs:rows.readDoubleLE(28*i+12),hostInclusiveMs:rows.readDoubleLE(28*i+20)}));
    if(h.readUInt32LE(8)||kernels.some(x=>![x.deviceMs,x.hostInclusiveMs].every(v=>Number.isFinite(v)&&v>=0)))throw Error('CUDA timing measurement incomplete');
    const labels=['gradientGather','initialEnergyReduction','linePropose','lineFaceHinge','lineEnergyReduction'];
    const cycles=labels.map((phase,i)=>({phase,clockCycles:Number(sub.readBigUInt64LE(i*8))})),total=cycles.reduce((a,b)=>a+b.clockCycles,0);
-   const contactSchedule=counters>=24?Object.fromEntries(['self','cross','skin'].map((family,j)=>[family,
+   const contactSchedule=counters===24?Object.fromEntries(['self','cross','skin'].map((family,j)=>[family,
      Object.fromEntries(['workspaceSweeps','candidateRows','windows','serialSweeps'].map((k,i)=>[k,Number(sub.readBigUInt64LE(80+32*j+i*8))]))])):undefined;
    if(contactSchedule)contactSchedule.orderedDecisions={start:Number(sub.readBigUInt64LE(176)),trial:Number(sub.readBigUInt64LE(184))};
-   if(counters>=33)contactSchedule.selfReachability=Object.fromEntries(['reachableRows','provedNoEffectRows','executedNarrowRows','frontierWaves','maxFrontier','reachabilityCycles','graphCycles','applyCycles','receiptCycles'].map((k,i)=>[k,Number(sub.readBigUInt64LE(192+i*8))]));
-   if(counters===34)contactSchedule.selfReachability.reachabilityWaves=Number(sub.readBigUInt64LE(264));
    return {nativeHost,contactSchedule,scope:'CUDA events; nested categories inclusive, no per-sweep synchronization',kernels,cooperativeDescent:cycles.map(v=>({...v,fraction:total?v.clockCycles/total:0})),capsuleSchedule:Object.fromEntries(['workspaceSweeps','candidateRows','maxLevels','overflowSweeps','serialSweeps'].map((k,i)=>[k,Number(sub.readBigUInt64LE(40+i*8))])),stats:{...stats}};
  }
  function solveCrossClock(meshes,left,dt){

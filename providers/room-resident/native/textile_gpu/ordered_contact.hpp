@@ -132,7 +132,7 @@ HD static double referenceClearance(ContactScene c,const U* ids,U split){
  for(U i=0;i<4;i++)q+=ref[i]*w[i];
  return maxd(0,q.dot(unit(n)));
 }
-HD static U narrowContact(ContactScene c,const U* ids,U split
+HD static void narrowContact(ContactScene c,const U* ids,U split
 #ifdef ROOM_PORTABLE_SKIN_LOD
  ,SkinWitness* witness=nullptr
 #endif
@@ -145,8 +145,8 @@ HD static U narrowContact(ContactScene c,const U* ids,U split
 #ifdef ROOM_PORTABLE_SKIN_LOD
     ,witness
 #endif
- ))return 0;
- if(!c.faceCharts&&!c.reference&&materialDistance(c,ids,w)<=4*c.radius*c.radius&&(c.initialForm||neighboring(c,ids,split)))return 0;
+ ))return;
+ if(!c.faceCharts&&!c.reference&&materialDistance(c,ids,w)<=4*c.radius*c.radius&&(c.initialForm||neighboring(c,ids,split)))return;
  if(toi<0)c.report->uncertain++;
  Vec d{},q{};double effective=0;
  for(U i=0;i<4;i++){effective+=w[i]*w[i]*inverses[i];d+=points[i]*w[i];q+=travel[i]*w[i];}
@@ -156,14 +156,13 @@ HD static U narrowContact(ContactScene c,const U* ids,U split
  double target=2*c.radius,clearance=referenceClearance(c,ids,split);bool preloaded=clearance<target;
  if(preloaded&&clearance>1e-8&&neighboring(c,ids,split)){target=clearance;preloaded=false;}
  if(preloaded)target=mind(target,maxd(0,n.dot(d)-n.dot(q)));
- double depth=target-n.dot(d);if(depth<=0||!effective)return 0;
+ double depth=target-n.dot(d);if(depth<=0||!effective)return;
  q+=n*(-n.dot(q));double slide=sqrt(q.sq()),ms=sqrt(c.muS*c.muS),mk=sqrt(c.muK*c.muK);
  d=n*depth+q*(slide<=ms*depth?-1:-mk*depth/slide);
- U changed=0;for(U i=0;i<4;i++)if(inverses[i]&&w[i]){c.p[ids[i]]+=d*(inverses[i]*w[i]/effective);changed|=1u<<i;}
- if(toi<0)return changed;
+ for(U i=0;i<4;i++)if(inverses[i]&&w[i])c.p[ids[i]]+=d*(inverses[i]*w[i]/effective);
+ if(toi<0)return;
  if(split==1)c.report->vertexFace++;else c.report->edgeEdge++;
  c.report->maxCorrectionM=maxd(c.report->maxCorrectionM,depth);c.report->normalImpulseNs+=depth/(effective*c.dt);
- return changed;
 }
 // Native Gauss-Seidel ordering: candidate geometry is frozen for this
 // sweep, and each subsequent narrow phase sees actual preceding changes.

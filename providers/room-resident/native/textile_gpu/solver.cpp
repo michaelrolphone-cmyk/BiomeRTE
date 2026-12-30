@@ -2159,7 +2159,6 @@ Buffer<KinematicStats> skinStats;
 #endif
  }
  U directionalAfter=UINT32_MAX;
- double projectedDescentScale=1.0;
  void descend(Scene s,U pass){CPU_PHASE(Descend);GPU_PROFILE(Descent);
 #ifdef BIOME_METAL
    if(!legacy){metalRuntime().descend(s);metalDescents++;return;}
@@ -2214,7 +2213,6 @@ Buffer<KinematicStats> skinStats;
    {for(U i=0;i<s.n;i++)gather(s,i);}
    CPU_PHASE(LineSearch);
    beginLine(s);
-   s.control->step*=projectedDescentScale;
    while(s.control->active){for(U i=0;i<s.n;i++)propose(s,i);for(U i=0;i<s.f;i++)evaluateFace(s,i,false);for(U i=0;i<s.h;i++)evaluateHinge(s,i,false);acceptLine(s);}
 #endif
  }
@@ -2429,10 +2427,10 @@ static void emitPhaseProfile(){
  phaseSamples.clear();unsigned long long ticks[5]{};
  check(cudaMemcpyFromSymbol(ticks,descentCycles,sizeof(ticks)));
  unsigned long long capsuleRows[5]{};check(cudaMemcpyFromSymbol(capsuleRows,capsuleScheduleCounters,sizeof(capsuleRows)));
- unsigned long long ordered[24]{};check(cudaMemcpyFromSymbol(ordered,orderedCounters,sizeof(ordered)));
- U header[]{0x31505243u,count,U(phaseProfileFault),34};emit(header,4);
+ unsigned long long ordered[14]{};check(cudaMemcpyFromSymbol(ordered,orderedCounters,sizeof(ordered)));
+ U header[]{0x31505243u,count,U(phaseProfileFault),24};emit(header,4);
  for(U i=0;i<count;i++){emit(&calls[i],1);emit(&bytes[i],1);double row[]{device[i],host[i]};emit(row,2);}
- emit(ticks,5);emit(capsuleRows,5);emit(ordered,24);flushOutput();
+ emit(ticks,5);emit(capsuleRows,5);emit(ordered,14);flushOutput();
 }
 #endif
 static void emitHostProfile(){

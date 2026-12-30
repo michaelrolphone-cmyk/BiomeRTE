@@ -891,7 +891,7 @@ export function saveDynamics(m){
  for(const row of [m.p,m.prev])for(const p of row){write(p.x);write(p.y);write(p.z);}
  for(const v of strain)write(v);
  return {format:'f64le-v1',data:btoa(String.fromCharCode(...bytes)),stepSeconds:m.stepSeconds,
-   refinement:m.refinement??0,refinementPhase:m.refinementPhase??0};
+   refinement:m.refinement??0,refinementPhase:m.refinementPhase??0,...(m.interactiveRest?{interactiveRest:Array.from(m.interactiveRest)}:{})};
 }
 function restoreDynamics(m,d){
  const {relaxationFraction,tensileSoftening}=m.material.response;
@@ -904,6 +904,7 @@ function restoreDynamics(m,d){
  for(const row of [m.p,m.prev])for(const p of row)p.set(read(),read(),read());
  if(n)m.relaxedStrain=Array.from({length:n},read);
  m.stepSeconds=d.stepSeconds;m.refinement=d.refinement;m.refinementPhase=d.refinementPhase;
+ if(d.interactiveRest!==undefined){if(!Array.isArray(d.interactiveRest)||d.interactiveRest.length!==constraints(m).edges.size||!d.interactiveRest.every(v=>Number.isFinite(v)&&v>=0))throw RangeError('Invalid quilt interactive rest');m.interactiveRest=Float64Array.from(d.interactiveRest);}
 }
 function response(cloth){
  const m=cloth.mesh,i=cloth.integration;
@@ -912,7 +913,8 @@ function response(cloth){
    massKg:mass(m),peakAxialExtension:m.tension??0,estimatedSupportN:i?.accepted===false?0:m.contactEstimate?.forceN??0,
    handForceEstimateN:resident?.forceEstimateN??0,
    handSlipM:resident?.slipM??0,
-   ...shellEnergy(cloth.shell,m.stepSeconds),checked:!!i?.checked,
+   ...(i?.quality==='interactive-position'?m.interactiveEnergy:shellEnergy(cloth.shell,m.stepSeconds)),checked:!!i?.checked,
+   ...(i?.quality==='interactive-position'?{quality:i.quality,fullWorkChecked:false}:{}),
    accepted:!!i&&i.accepted!==false,
    importWorkJ:cloth.placement?.energyChangeJ??0,importCorrectionM:cloth.placement?.maximumCorrectionM??0,
    unresolvedJ:i?.unresolvedJ??i?.gain??0,workBoundJ:i?.workBoundJ??0,
@@ -1322,7 +1324,7 @@ export function quiltController(pivot,catalog,items,sleepConfig={}){
      apply(cloth.p);
      const awake=!!viewer||!!cloth.grip||!island.sleeping;
      const verdictChanged=lastPacket?.mechanics.accepted!==(cloth.integration.accepted!==false);
-     if(authority&&(replay!==null||state.execution?.save||wall-lastReportAt>=.18||verdictChanged||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
+     if(authority&&(replay!==null||wall-lastReportAt>=.18||verdictChanged||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
        lastPacket=packet(id,state.roomRevision,hand,pose);lastReportAt=wall;changed=true;reportedAwake=awake;
      }
    }
