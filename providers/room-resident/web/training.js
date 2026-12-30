@@ -13,6 +13,7 @@ export function mountTraining(api,resourceBudget=()=>null){
   const groups=mountTrainingGroups(api,updateGroupViews);
   if($('#training-groups-jump'))$('#training-groups-jump').onclick=()=>$('#training-groups')?.scrollIntoView({block:'start'});
   const imported=mountImportedLoras(api),imagePrompt=mountGlobalImagePrompt(api),scenePrompt=mountSceneDescriptionPrompt(api),compute=mountTrainingCompute(api);
+  const quinnModel=mountQuinnModel(api);
   const captionPrompt=$('#training-caption-prompt'),captionSave=$('#training-caption-save'),captionSaveStatus=$('#training-caption-save-status'),recaptionAll=$('#training-recaption-all'),recaptionStatus=$('#training-recaption-status'),recaptionProgress=$('#training-recaption-progress');
   let savedCaptionPrompt=null,captionPromptDirty=false,captionPromptSaving=false,captionPromptPending=null,recaptionRequest=null,recaptionSending=false;
   function saveCaptionPrompt(){
@@ -544,7 +545,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     $('#training-dataset').textContent=result.count+' images and matching captions saved locally: '+result.path;
     note('Dataset ready. No training has been started.');await refresh();if(datasetSelect){datasetSelect.value=result.id;trainingEstimate()}
   }catch(e){note(e.message)}};
-  return {setActive(value){imported.setActive(value);imagePrompt.setActive(value);scenePrompt.setActive(value);active=value;clearInterval(poll);if(active){if(!trainingDefaultsInitialized){trainingDefaultsInitialized=true;restoreTrainingDefaults()}refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
+  return {setActive(value){quinnModel.setActive(value);imported.setActive(value);imagePrompt.setActive(value);scenePrompt.setActive(value);active=value;clearInterval(poll);if(active){if(!trainingDefaultsInitialized){trainingDefaultsInitialized=true;restoreTrainingDefaults()}refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
 }
 
 // Independent frame groups. The source's selected flag is still used for
@@ -887,4 +888,40 @@ export function mountModelPriority(api,getState,applyState){
     catch(e){sending=false;error='Priority not confirmed: '+e.message;render(current)}
   };
   render(getState());return {render};
+}
+
+// This owner-only operation uses the existing versioned Quinn configuration.
+export function mountQuinnModel(api){
+  const select=document.querySelector('#training-quinn-model'),apply=document.querySelector('#training-quinn-model-apply'),status=document.querySelector('#training-quinn-model-status');
+  if(!select||!apply||!status)return {setActive(){}};
+  let active=false,poll,generation=null,current=null,dirty=false,busy=false,inflight=null,available=false;
+  const call=async data=>(await api('/api/personality-instructions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:undefined})).json();
+  function buttons(){select.disabled=busy||generation===null;apply.disabled=busy||!available||!dirty||select.value===current;}
+  function render(r){
+    if(!r||!Array.isArray(r.options))throw Error('Model status unavailable');
+    generation=r.generation;current=r.selected;available=r.inventoryAvailable;
+    const previous=select.value;
+    select.replaceChildren(...r.options.map(m=>{const o=document.createElement('option');o.value=m.model;o.textContent=m.label+(m.available?'':' (not currently available)');o.disabled=!m.available&&m.model!==current;return o}));
+    select.value=dirty&&r.options.some(m=>m.model===previous&&m.available)?previous:current;
+    dirty=select.value!==current;
+    const name=key=>r.options.find(m=>m.model===key)?.label||key||'None';
+    const loaded=(r.loaded||[]).map(m=>name(m.model)+(m.context?' · '+m.context.toLocaleString()+' tokens':'' )).join(', ');
+    status.textContent='Selected: '+name(current)+' · '+r.phase+(r.inventoryAvailable?' · Loaded: '+(loaded||'none'):' · Native inventory unavailable');
+    buttons();
+  }
+  async function refresh(){
+    if(inflight||busy)return;
+    inflight=call({operation:'read-quinn-model'});
+    try{render(await inflight)}catch(e){status.textContent='Model status not confirmed: '+e.message;available=false;buttons()}finally{inflight=null}
+  }
+  select.onchange=()=>{dirty=select.value!==current;buttons()};
+  apply.onclick=async()=>{
+    if(busy||!dirty||!available||select.value===current)return;
+    const model=select.value;
+    busy=true;buttons();status.textContent='Saving model selection…';
+    try{const r=await call({operation:'select-quinn-model',generation,model});dirty=false;render(r)}
+    catch(e){status.textContent='Model selection not confirmed: '+e.message}
+    finally{busy=false;buttons()}
+  };
+  return {setActive(value){active=value;clearInterval(poll);if(active){refresh();poll=setInterval(refresh,4000)}}};
 }

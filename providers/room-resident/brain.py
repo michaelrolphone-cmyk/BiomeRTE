@@ -74,6 +74,13 @@ def read_config(data):
     config={'followup_seconds':14400,'model':'qwen3.5-9b','vision':True,'interval':12,'personality':'','slot':True}
     path=data/'resident.json'
     if path.exists(): config.update(json.loads(path.read_text()))
+    # Existing versioned owner configuration is the single authority for
+    # a committed model selection. Legacy resident.json remains a fallback.
+    import quinn_config
+    store=quinn_config.Store(data)
+    if store.path.is_file():
+        try:config['model']=store.read()['config']['model']
+        except (OSError,ValueError,TypeError,KeyError):pass
     if not isinstance(config['model'],str) or not config['model']: raise ValueError('invalid model')
     return config
 
@@ -2205,7 +2212,7 @@ def qwen_general_reasoning(body,depth):
     https://huggingface.co/Qwen/Qwen3.5-9B#best-practices
     """
     import quinn_config
-    if (body.get('model')!=quinn_config.MODEL_ALIAS or depth not in ('critical','deep')
+    if (body.get('model') not in quinn_config.SUPPORTED_MODELS or depth not in ('critical','deep')
             or body.get('reasoning_effort') in ('none','off') or not body.get('thinking_budget_tokens')):
         return body
     return dict(body,temperature=1.0,top_p=0.95,top_k=20,min_p=0.0,
@@ -2329,7 +2336,7 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
         ctl=getattr(service,'quinn_controller',None)
         if execution and ctl:
             ticket=observation['thoughtId']
-            ctl.native_enter(execution,ticket,instance,attest=bool(config.get("slot") or config["model"]==quinn_config.MODEL_ALIAS))
+            ctl.native_enter(execution,ticket,instance,attest=bool(config.get("slot") or config["model"] in quinn_config.SUPPORTED_MODELS))
             admission.callback(ctl.native_leave,execution,ticket)
         slot_ms=round((monotonic()-started)*1000)
         if refresh is None:
@@ -3438,6 +3445,20 @@ def loop(service):
                 try:deliver(results.get_nowait())
                 except queue.Empty:break
             now=time.time()
+            # Drain the currently admitted logical thoughts and field authors
+            # before changing the selected native cohort. ModelRuntime.slot
+            # then exclusively unloads/loads the actual target on ordinary
+            # inference admission. No extra inference or model rental.
+            try:selected=controller.store.read()['config']['model'] if controller.store.path.is_file() else config['model']
+            except (OSError,ValueError,TypeError,KeyError):selected=config['model']
+            if selected!=config['model']:
+                next_config=dict(config,model=selected)
+                if not controller.switch_model(selected,resident_parallel_capacity(next_config)):
+                    service.brain.update(status='waiting for current thoughts to finish before model switch',model=config['model'],activeInferences=len(running))
+                    continue
+                config=next_config
+                service.brain.update(status='model selected; awaiting native admission',model=selected)
+                publish_threads()
             if controller.refresh():publish_threads()
             capacity=controller.native['slots']
             # Job manifests and caption status belong to the media workers.
