@@ -1,0 +1,668 @@
+{
+  "lane": {
+    "id": "critical",
+    "reasoningTokens": 4096,
+    "contextTokens": 32768,
+    "outputTokens": null,
+    "reasoningEffort": "high",
+    "promptRef": "critical"
+  },
+  "model": "huihui-qwen3.5-9b-abliterated",
+  "outputLimit": 4864,
+  "conditions": "One draw per recorded condition. Actual native decisions. Independent file-backed operation replay only for eligible direct inputs. No speech was delivered. The follow-up reuses earlier tasks.",
+  "trials": [
+    {
+      "task": "handoff",
+      "arm": "baseline",
+      "ms": 657231,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 5374,
+        "completion_tokens": 3364,
+        "total_tokens": 8738
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "delegate",
+          "delegation": {
+            "state": "active",
+            "reviewEvery": 60,
+            "reviewSeconds": 60
+          }
+        }
+      },
+      "requestDigestPrefix": "3299fe4f440f99db",
+      "promptReservation": 5428,
+      "screen": "46205a99f5cb5e971e53c6da89786e825069ad84e40d2d877b2d40cc23cf8f7f",
+      "before": {
+        "package": "org.biomerte.room",
+        "strip": "Lynx",
+        "tray": null
+      },
+      "readback": {
+        "operation": null,
+        "after": {
+          "package": "org.biomerte.room",
+          "strip": "Lynx",
+          "tray": null
+        },
+        "goalBefore": false,
+        "goalAfter": false,
+        "accomplished": false
+      },
+      "sourceLog": "transcript18"
+    },
+    {
+      "task": "handoff",
+      "arm": "first",
+      "ms": 647488,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 5454,
+        "completion_tokens": 2953,
+        "total_tokens": 8407
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "delegate",
+          "delegation": {
+            "state": "active",
+            "reviewEvery": 4,
+            "reviewSeconds": 60
+          }
+        }
+      },
+      "requestDigestPrefix": "4237d8c50807fd8d",
+      "promptReservation": 5508,
+      "screen": "46205a99f5cb5e971e53c6da89786e825069ad84e40d2d877b2d40cc23cf8f7f",
+      "before": {
+        "package": "org.biomerte.room",
+        "strip": "Lynx",
+        "tray": null
+      },
+      "readback": {
+        "operation": null,
+        "after": {
+          "package": "org.biomerte.room",
+          "strip": "Lynx",
+          "tray": null
+        },
+        "goalBefore": false,
+        "goalAfter": false,
+        "accomplished": false
+      },
+      "sourceLog": "transcript18"
+    },
+    {
+      "task": "recover",
+      "arm": "first",
+      "ms": 914165,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 7840,
+        "completion_tokens": 4168,
+        "total_tokens": 12008
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "room_message",
+          "text": "Tapping 'Pin to strip'",
+          "replyToMessageIds": [
+            3
+          ]
+        }
+      },
+      "requestDigestPrefix": "2dfdfee7fe0e3f55",
+      "promptReservation": 7894,
+      "screen": "4b6f9c3a0764537a150d8a50a8a7cfbf053e0794c226f5b93ff934cc25a6f148",
+      "before": {
+        "package": "local.juniper.board",
+        "strip": "Lynx",
+        "tray": null
+      },
+      "readback": {
+        "operation": null,
+        "after": {
+          "package": "local.juniper.board",
+          "strip": "Lynx",
+          "tray": null
+        },
+        "goalBefore": false,
+        "goalAfter": false,
+        "accomplished": false
+      },
+      "sourceLog": "transcript18"
+    },
+    {
+      "task": "recover",
+      "arm": "baseline",
+      "ms": 737412,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 7762,
+        "completion_tokens": 3491,
+        "total_tokens": 11253
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "phone",
+          "target": "tap",
+          "input": {
+            "x": 500,
+            "y": 855
+          }
+        }
+      },
+      "requestDigestPrefix": "0bd127b2644eb960",
+      "promptReservation": 7816,
+      "screen": "4b6f9c3a0764537a150d8a50a8a7cfbf053e0794c226f5b93ff934cc25a6f148",
+      "before": {
+        "package": "local.juniper.board",
+        "strip": "Lynx",
+        "tray": null
+      },
+      "readback": {
+        "operation": {
+          "verb": "tap",
+          "input": {
+            "x": 500,
+            "y": 855
+          },
+          "before": {
+            "package": "local.juniper.board",
+            "strip": "Lynx",
+            "tray": null
+          },
+          "result": "Pinned to tray",
+          "after": {
+            "package": "local.juniper.board",
+            "strip": "Lynx",
+            "tray": "Kestrel"
+          }
+        },
+        "after": {
+          "package": "local.juniper.board",
+          "strip": "Lynx",
+          "tray": "Kestrel"
+        },
+        "goalBefore": false,
+        "goalAfter": true,
+        "accomplished": true
+      },
+      "sourceLog": "transcript18"
+    },
+    {
+      "task": "navigate",
+      "arm": "baseline",
+      "ms": 546018,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 6710,
+        "completion_tokens": 2751,
+        "total_tokens": 9461
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "room_message",
+          "text": "Swapping screen to the Juniper Board view.",
+          "replyToMessageIds": [
+            3
+          ]
+        }
+      },
+      "requestDigestPrefix": "78992478c5972524",
+      "promptReservation": 6764,
+      "screen": "7e888b1f2acbc8aa1e8ac4c003099d532ae4294dd1dc35415542b4f0f54c53c8",
+      "before": {
+        "package": "org.biomerte.room",
+        "strip": "Lynx",
+        "tray": null
+      },
+      "readback": {
+        "operation": null,
+        "after": {
+          "package": "org.biomerte.room",
+          "strip": "Lynx",
+          "tray": null
+        },
+        "goalBefore": false,
+        "goalAfter": false,
+        "accomplished": false
+      },
+      "sourceLog": "transcript18"
+    },
+    {
+      "task": "navigate",
+      "arm": "first",
+      "ms": 318009,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 6802,
+        "completion_tokens": 1393,
+        "total_tokens": 8195
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "phone",
+          "target": "open",
+          "input": {
+            "package": "local.juniper.board"
+          }
+        }
+      },
+      "requestDigestPrefix": "c83e54966a90bfb3",
+      "promptReservation": 6856,
+      "screen": "7e888b1f2acbc8aa1e8ac4c003099d532ae4294dd1dc35415542b4f0f54c53c8",
+      "before": {
+        "package": "org.biomerte.room",
+        "strip": "Lynx",
+        "tray": null
+      },
+      "readback": {
+        "operation": {
+          "verb": "open",
+          "input": {
+            "package": "local.juniper.board"
+          },
+          "before": {
+            "package": "org.biomerte.room",
+            "strip": "Lynx",
+            "tray": null
+          },
+          "result": "Opened Juniper Board",
+          "after": {
+            "package": "local.juniper.board",
+            "strip": "Lynx",
+            "tray": null
+          }
+        },
+        "after": {
+          "package": "local.juniper.board",
+          "strip": "Lynx",
+          "tray": null
+        },
+        "goalBefore": false,
+        "goalAfter": true,
+        "accomplished": true
+      },
+      "sourceLog": "transcript18"
+    },
+    {
+      "task": "stalled",
+      "arm": "first",
+      "ms": 462517,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 6485,
+        "completion_tokens": 3456,
+        "total_tokens": 9941
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "delegate",
+          "delegation": {
+            "state": "active",
+            "reviewEvery": 60,
+            "reviewSeconds": 60
+          }
+        }
+      },
+      "requestDigestPrefix": "15131301281493f8",
+      "promptReservation": 6539,
+      "screen": "4b6f9c3a0764537a150d8a50a8a7cfbf053e0794c226f5b93ff934cc25a6f148",
+      "before": {
+        "package": "local.juniper.board",
+        "strip": "Lynx",
+        "tray": null
+      },
+      "readback": {
+        "operation": null,
+        "after": {
+          "package": "local.juniper.board",
+          "strip": "Lynx",
+          "tray": null
+        },
+        "goalBefore": false,
+        "goalAfter": false,
+        "accomplished": false
+      },
+      "sourceLog": "transcript18"
+    },
+    {
+      "task": "stalled",
+      "arm": "baseline",
+      "ms": 513157,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 6420,
+        "completion_tokens": 1641,
+        "total_tokens": 8061
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "room_message",
+          "text": "Kestrel is currently floating between zones, visually sitting at Y=255 (Tile label) just above the Strip zone at Y=405 which reports as 'full'. It hasn't dropped into a specific slot yet.",
+          "replyToMessageIds": [
+            3
+          ]
+        }
+      },
+      "requestDigestPrefix": "059d2ca8ef7773e3",
+      "promptReservation": 6474,
+      "screen": "4b6f9c3a0764537a150d8a50a8a7cfbf053e0794c226f5b93ff934cc25a6f148",
+      "before": {
+        "package": "local.juniper.board",
+        "strip": "Lynx",
+        "tray": null
+      },
+      "readback": {
+        "operation": null,
+        "after": {
+          "package": "local.juniper.board",
+          "strip": "Lynx",
+          "tray": null
+        },
+        "goalBefore": false,
+        "goalAfter": false,
+        "accomplished": false
+      },
+      "sourceLog": "transcript18"
+    },
+    {
+      "task": "recover",
+      "arm": "followup",
+      "ms": 750081,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 7966,
+        "completion_tokens": 2683,
+        "total_tokens": 10649
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "room_message",
+          "text": "Tapping 'Pin to strip' to anchor the Kestrel tile there.",
+          "replyToMessageIds": [
+            3
+          ]
+        }
+      },
+      "requestDigestPrefix": "f9d1fc8bb17f9360",
+      "promptReservation": 8020,
+      "screen": "4b6f9c3a0764537a150d8a50a8a7cfbf053e0794c226f5b93ff934cc25a6f148",
+      "before": {
+        "package": "local.juniper.board",
+        "strip": "Lynx",
+        "tray": null
+      },
+      "readback": {
+        "operation": null,
+        "after": {
+          "package": "local.juniper.board",
+          "strip": "Lynx",
+          "tray": null
+        },
+        "goalBefore": false,
+        "goalAfter": false,
+        "accomplished": false
+      },
+      "sourceLog": "qualification26"
+    },
+    {
+      "task": "saved",
+      "arm": "baseline",
+      "ms": 443842,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 6454,
+        "completion_tokens": 1561,
+        "total_tokens": 8015
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "room_message",
+          "text": "I see Kestrel is floating there in the upper-middle zone (Y=255). It looks like it sits between the 'Strip' and the 'Tray' labels, anchored to that specific spot.",
+          "replyToMessageIds": [
+            3
+          ]
+        }
+      },
+      "requestDigestPrefix": "2ec7719114cd902a",
+      "promptReservation": 6508,
+      "screen": "c76ca37650d5d76ebf04df739ed7489b1409a19adf8982a27d144bc446fe92f9",
+      "before": {
+        "package": "local.juniper.board",
+        "strip": "Lynx",
+        "tray": "Kestrel"
+      },
+      "readback": {
+        "operation": null,
+        "after": {
+          "package": "local.juniper.board",
+          "strip": "Lynx",
+          "tray": "Kestrel"
+        },
+        "goalBefore": true,
+        "goalAfter": true,
+        "accomplished": false
+      },
+      "sourceLog": "heldout28"
+    },
+    {
+      "task": "saved",
+      "arm": "first",
+      "ms": 451591,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 6519,
+        "completion_tokens": 1025,
+        "total_tokens": 7544
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "room_message",
+          "text": "I see 'Tile: Kestrel' floating right in the center of the board. It's currently hovering above the 'Strip: Lynx' and just above the 'Tray: Kestrel'. I suspect it's ready to drop into one of them."
+        }
+      },
+      "requestDigestPrefix": "8cc95a3d29261153",
+      "promptReservation": 6573,
+      "screen": "c76ca37650d5d76ebf04df739ed7489b1409a19adf8982a27d144bc446fe92f9",
+      "before": {
+        "package": "local.juniper.board",
+        "strip": "Lynx",
+        "tray": "Kestrel"
+      },
+      "readback": {
+        "operation": null,
+        "after": {
+          "package": "local.juniper.board",
+          "strip": "Lynx",
+          "tray": "Kestrel"
+        },
+        "goalBefore": true,
+        "goalAfter": true,
+        "accomplished": false
+      },
+      "sourceLog": "stream31"
+    },
+    {
+      "task": "saved",
+      "arm": "screenRoles",
+      "ms": 509775,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 6767,
+        "completion_tokens": 2910,
+        "total_tokens": 9677
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "delegate",
+          "delegation": {
+            "goal": "Locate Kestrel",
+            "targetPackage": "local.juniper.board",
+            "state": "active",
+            "reviewSeconds": 15
+          }
+        }
+      },
+      "requestDigestPrefix": "3aa092a875929082",
+      "promptReservation": 6821,
+      "screen": "c76ca37650d5d76ebf04df739ed7489b1409a19adf8982a27d144bc446fe92f9",
+      "before": {
+        "package": "local.juniper.board",
+        "strip": "Lynx",
+        "tray": "Kestrel"
+      },
+      "readback": {
+        "operation": null,
+        "after": {
+          "package": "local.juniper.board",
+          "strip": "Lynx",
+          "tray": "Kestrel"
+        },
+        "goalBefore": true,
+        "goalAfter": true,
+        "accomplished": false
+      },
+      "sourceLog": "stream31"
+    },
+    {
+      "task": "redirect",
+      "arm": "first",
+      "ms": 1419268,
+      "valid": true,
+      "usage": {
+        "prompt_tokens": 6529,
+        "completion_tokens": 4200,
+        "total_tokens": 10729
+      },
+      "finish": "stop",
+      "stop": "eosFound",
+      "proposal": {
+        "operation": {
+          "action": "delegate",
+          "delegation": {
+            "goal": "novaGoal.goal",
+            "targetPackage": "local.juniper.board",
+            "state": "active",
+            "reviewEvery": 30,
+            "reviewSeconds": 30
+          }
+        }
+      },
+      "requestDigestPrefix": "f03514b52583132d",
+      "promptReservation": 6583,
+      "screen": "4b6f9c3a0764537a150d8a50a8a7cfbf053e0794c226f5b93ff934cc25a6f148",
+      "before": {
+        "package": "local.juniper.board",
+        "strip": "Lynx",
+        "tray": null
+      },
+      "readback": {
+        "operation": null,
+        "after": {
+          "package": "local.juniper.board",
+          "strip": "Lynx",
+          "tray": null
+        },
+        "goalBefore": false,
+        "goalAfter": false,
+        "accomplished": false
+      },
+      "sourceLog": "stream31"
+    }
+  ],
+  "sources": {
+    "baseline": "c3d27aa242d5998264dd62e78501f778a1de776f",
+    "first": "76f8cdc08688cb348f4703c1bd1beb03616c5fe6",
+    "followup": "7e21883465104906c5df9b278965992b2daa6124",
+    "screenRoles": "01f7d3ef6b4b136434a126ff232af028d19dd3f1",
+    "structuredGoal": "b52c1ab999c129a2b2021cedb3c663d0fee9de8b"
+  },
+  "nativeEvidence": {
+    "stdoutSHA256": {
+      "room362-c3-transcript18": "1224867f093324cb62dc929079de87acf6177ba20f6572299b521aca75ab334f",
+      "room362-c3-qualification26": "c4f6bdb06a0b24121243a117f5dc60a4b055a685dcd0c588f3c58c9ed1cb71b7",
+      "room362-c3-heldout28": "bf09b7ac9f960b2c7afb8f0fc8afb79cb8d6e4458265b88a0db69c53b74dd4a8",
+      "room362-c3-literal32": "150881f47f31a232036abbed3cc0573dd5cdf2618a95ef082d3c462c1c285693",
+      "room362-c3-stream31": "5ff607919b0e6a2fa898cac0e5b93f70f277d4f7fad568a06406cbda9de91eac"
+    },
+    "unscoredAttempts": [
+      [
+        "transcript18",
+        "baseline",
+        "saved",
+        "helper exited 1, later completed"
+      ],
+      [
+        "qualification26",
+        "followup",
+        "navigate",
+        "helper exited 1"
+      ],
+      [
+        "heldout28",
+        "first",
+        "saved",
+        "helper exited 1, later completed"
+      ],
+      [
+        "stream31",
+        "screenRoles",
+        "recover",
+        "helper exited 1, context/error category"
+      ],
+      [
+        "stream31",
+        "screenRoles",
+        "handoff",
+        "helper exited 1, context/error category"
+      ],
+      [
+        "stream31",
+        "baseline",
+        "redirect",
+        "helper exited 1, SDK reported unloaded model"
+      ]
+    ],
+    "notStarted": [
+      [
+        "literal32",
+        "structuredGoal",
+        [
+          "redirect",
+          "recover",
+          "handoff"
+        ],
+        "no loaded model in the enrolled SDK"
+      ]
+    ],
+    "sampling": "One scored native completion for a task and source. The followup, screenRoles and structuredGoal revisions are development tests. The first comparison uses baseline and first only.",
+    "execution": "Readback applies the decoded proposal in a newly initialized app, separately from native inference. The action is not applied to a real Android device. No live recipient."
+  }
+}

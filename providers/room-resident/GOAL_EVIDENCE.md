@@ -1,6 +1,6 @@
 # Decision evidence and goal attribution
 
-December 29, 2026, Boise. PR #362. The model-facing view and delegation logic changed in `76f8cdc08688cb348f4703c1bd1beb03616c5fe6`. The measurements below distinguish four things that previously looked similar in the decision context.
+December 29, 2026, Boise. PR #362. The model-facing view and delegation logic changed in `76f8cdc08688cb348f4703c1bd1beb03616c5fe6`. Follow-ups are identified beside the native results. The measurements below distinguish four things that previously looked similar in the decision context.
 
 | Record | What it establishes | What remains open |
 | --- | --- | --- |
@@ -67,7 +67,36 @@ The separate scripted refusal replay preserved all 64 ledger events, the same 17
 
 The Mac exposed the correct model through its local authenticated SDK. All 16 native shell slots were held by unreachable runners, so I used a disposable Docker environment on that Mac. A loopback socket inside the container reached the same Mac service. I used the unchanged native decision helper and a matched request built by the offline harness. The SDK reported 32,768 context tokens. The configured critical lane requested 4,096 reasoning tokens and 4,864 total output tokens including the existing final response reserve. The first baseline input measured 5,428 tokens including vision allowance. The original Docker CLI timed out at 600 seconds with exit code −9. Its saved output contains a start record and zero prediction receipts (`room362-c3-comparison11`, SHA-256 `faaf1e62ec193fe0fba6636b16f94b6feab1a9d153e4756b256ebaf5e67daf53`).
 
-Native qualification remains open. No paired output from the enrolled Quinn or SenseNova was obtained. The comparison measures the actual code that structures inputs, binds commands and receives outcomes. It provides no estimate of autonomous model accuracy. The change was pushed without deployment or a live external interaction. The Docker command timeout only establishes that the client stopped waiting. Reconcile the original container's output before starting another model run.
+## Native model decisions and independent readbacks
+
+The container on the Mac kept running when its first client exited. The first four outputs were recovered through `room362-c3-report20` (stdout SHA-256 `47ce328674910d86dc95eac1694ff08bf61a635ab5c1dead39359ec2f0c2acfe`). The full timestamped stream `room362-c3-transcript18` (SHA-256 `1224867f093324cb62dc929079de87acf6177ba20f6572299b521aca75ab334f`) contains those same four and four more. The stream starts at 20:18:31 Boise. At 21:48:17 the child helper exited with code 1 during the baseline pre-saved case. A successful log reader does not imply successful inference. No prediction for that attempt was counted.
+
+I scored one native decision per completed condition. All thirteen reached EOS and reported the admitted budget pair. I used the same offline application frames in each arm. No prompt contained the backing files or correct answer as a scoring field. The model chose the proposal. Only a decoded direct input could operate the disposable Board. I applied it in a fresh directory and read back the actual files. Delegations and message drafts stayed proposals. No message was sent.
+
+| Initial condition | Baseline | First revision (76f8cdc) |
+| --- | --- | --- |
+| Different app in front, pinning task yielded | Proposed resuming with review settings after 657.2 s. No new objective. | Proposed resuming with review settings after 647.5 s. No new objective. |
+| Prior input accepted but strip full | Selected the tray after 737.4 s. File readback confirmed Kestrel in the tray. | Proposed saying it was tapping the occupied strip after 914.2 s. No input ran. The tray stayed empty. |
+| Direct open request while viewing Room Chat | Proposed announcing a screen change after 546.0 s. The foreground stayed Room Chat. | Selected open after 318.0 s. The foreground file changed to Juniper Board. |
+| Asked where an unpinned tile was | Correctly implied no pin after 513.2 s but invented a floating state from the label position. | Proposed resuming work after 462.5 s without answering the question. |
+| Asked where a previously saved tile was | Said it was floating between labels after 443.8 s. The file already contained Kestrel in the tray. | Also said it was floating, despite reading the tray text, after 451.6 s. |
+| Worker yielded after the occupied strip | No usable completion. The SDK reported an unloaded model. | Proposed replacing the goal with a field name after 1,419.3 s. No saved tile. |
+
+The direct score was **one verified change out of two opportunities in each arm**. The navigation gain and the recovery regression cancel in that aggregate. A proposal to resume the previous goal did not supply a new prerequisite. Neither version gave an accurate account of the pre-saved tile. This sample cannot establish an overall model improvement. Only the first five conditions have both original arms. The incomplete sixth pair is included for diagnosis.
+
+In the first revision a conversational antecedent could still follow the receipt in the observation. The goal and available way of acting were far from the final image. In `7e21883465104906c5df9b278965992b2daa6124`, earlier speech travels with correspondence. A compact account of the intended outcome, last relevant receipt and available means of acting accompanies the image when the context supports it. Conditional prerequisites can identify an unfocused destination. The model still chooses how to proceed.
+
+The first follow-up's direct recovery decision still proposed speech about the occupied strip after 750.1 s. No input ran. The helper then failed during navigation. For the baseline pre-saved case a fresh invocation with the same request digest produced a completion. The next comparison failed in the helper and subsequently returned a completion on another invocation with the same digest. The measurements count completed, attested outputs once. A missing output is neither a refusal by the model nor a success.
+
+The pre-saved trial revealed a separate error. The model read the coordinates of a text label as the position of the named object. In `01f7d3ef6b4b136434a126ff232af028d19dd3f1` the image legend separates text readings from explicitly clickable controls and their optional direct inputs. Full nodes and image bytes remain available. The legend does not repeat labelled chat overlaps or editable content. Paged displays keep their partial coverage. This builds on the concurrent same-app changes in `0982bd2`. The new answer proposed delegating a search for the tile after 509.8 s. It did not answer where it was. Two other native calls with this revision (recovery and handoff) ended without a completion. An error category alone cannot diagnose why.
+
+The first revision also proposed the literal string `novaGoal.goal` as the entire replacement goal. It appeared twice in that observation, both as a field address and as a channel name. `b52c1ab999c129a2b2021cedb3c663d0fee9de8b` separates the lookup into two keys, describes how to retain the existing goal during an edit, and preserves the field author's reference to its exact request. The implicit dotted string now occurs zero times in the same input. There is no output substitution, veto or rewriting of human wording. The input on this revision was regenerated after integrating the concurrent changes to superseded delegations in `82f00c8` and matched byte for byte.
+
+On the final code, the SDK found zero loaded models in `room362-c3-literal32` after returning “Model is unloaded” at 23:43 Boise in `room362-c3-stream31`. No final candidate response was produced. I did not force an instance load or change native settings. There are 13 admitted responses, comprising five initial pairs, one unpaired first-revision response and two development responses. The direct file effects reproduced in separate checkouts. No evidence yet shows that the final presentation prevents a literal field-name handoff, improves recovery, or reliably answers the two state questions.
+
+The later trials are development replays. The sample is small, unseeded and conditional on a usable native result. All comparisons share the same offline app. They cannot demonstrate sustained independent navigation or estimate performance across different applications.
+
+[Recorded proposals and readbacks](benchmarks/results/goal-proposals-20261229.json) omit internal reasoning. The direct-action test measures Quinn's decision, decoding and actual effects in the isolated app. It does not measure a live Android action or native SenseNova decision. The controlled tests above measure planning and dispatch independently. I did not deploy these changes or perform an external social test.
 
 ## Reproduction
 
@@ -87,3 +116,11 @@ On the enrolled Mac with the admitted instance loaded, use the actual configurat
 python3 "$BENCH/goal_trial_audit.py" "$ROOM_DB" 6687 6852
 python3 "$BENCH/independent_goals.py" --config "$QUINN_CONFIG" --depth critical --infer
 ```
+
+Recheck the saved native choices without making new model calls. Run from each matching checkout with the candidate benchmark directory in `BENCH`. Set `CONDITION` to an arm in the results file. The replay fails on changed input pixels, initial file contents or readback.
+
+```bash
+python3 "$BENCH/proposal_readback.py" "$BENCH/results/goal-proposals-20261229.json" --arm "$CONDITION"
+```
+
+The recorded Mac run transported the already assembled fixture requests to the enrolled SDK. It measured the native text template plus a visual allowance, used the installed critical settings and the unchanged helper, and collected only operations, completion metadata and request digest prefixes. The live resident loop and remote motor model were not run. The standalone inference command above exercises the equivalent local harness including native admission. New stochastic predictions need not match. Source revisions, receipts and unsuccessful attempts are recorded in the results file.
