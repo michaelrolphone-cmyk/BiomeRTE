@@ -279,10 +279,15 @@ def _editor_interaction(snapshot):
 
 
 def options(ui, *, editor=None, resident=False, episode=None, literals=()):
-    menu=pc.direct_action_menu(ui,pc.targets(ui))
+    verbs=pc.targets(ui)
+    menu=pc.direct_action_menu(ui,verbs)
     # A real focused-editor operation is adjacent to the current field. Keep
     # every legitimate navigation/control candidate; order by immediate context.
     result=_author_options(editor)
+    if "swipe" in verbs:
+        from android import scroll_regions
+        result.extend(_option(dict(verb="swipe",index=-1,scrollRegion=binding),label)
+                      for binding,label in scroll_regions.options(ui))
     for label,entry in menu.items():
         verb=entry["verb"]
         # The native owner route cannot compose media; no fictional action.
@@ -450,6 +455,7 @@ def payload(snapshot,question,kind="bbox"):
     else:
         if snapshot.get("inventory"):android["inventory"]=snapshot["inventory"]
         if snapshot.get("lastInput"):android["lastInput"]=snapshot["lastInput"]
+        if ui.get("scrollRegions"):android["scrollRegions"]=deepcopy(ui["scrollRegions"])
         editor_interaction=_editor_interaction(snapshot)
         if editor_interaction:android["editorInteraction"]=editor_interaction
     body["state"]={**sp.view_fields(body),"android":android,
@@ -700,7 +706,7 @@ def select(provider,snapshot,goal):
     if verb in ("none","done"):
         _fresh_selection(snapshot,goal)
         return dict(target=verb),stages
-    index=entry.get("index",-1)
+    index=entry.get("index",-1);scroll=None;scroll_region=None
     if verb=="open" and resident and entry.get("input"):
         data=deepcopy(entry["input"])
     elif verb in ("open","install","store","type","replace","browse"):
@@ -711,6 +717,13 @@ def select(provider,snapshot,goal):
             return dict(target="unavailable", attempt=dict(action="phone",target=verb),
                         reason="No eligible literal or package for the selected Android action."),stages
         data=choose(provider,snapshot,prefix+". Select the exact available literal input for "+verb+".",values,stages)
+    elif verb=="swipe" and entry.get("scrollRegion"):
+        from android import scroll_regions
+        _fresh_selection(snapshot,goal);ui=snapshot["ui"]
+        scroll=entry["scrollRegion"]
+        measured=scroll_regions.resolve(ui,scroll)
+        if not measured:raise ValueError("Measured Android scroll region or direction changed")
+        scroll_region,data=measured
     elif verb in pc.TOUCH and index<0:
         _fresh_selection(snapshot,goal);ui=snapshot["ui"]
         if verb not in pc.targets(ui):raise ValueError("Selected Android gesture is no longer available")
@@ -726,11 +739,15 @@ def select(provider,snapshot,goal):
         if not resident:raise
         return dict(target="unavailable", attempt=dict(action="phone",target=verb,input=data),
                     reason=str(exc)),stages
-    selected=dict(target=verb,input=data,view=ui["view"],control=binding,visual=bool(verb in pc.TOUCH and index<0))
+    selected=dict(target=verb,input=data,view=ui["view"],control=binding,visual=bool(verb in pc.TOUCH and index<0 and not scroll))
     if verb in pc.TOUCH:
         selected["visualMapping"]=_visual_mapping(snapshot["meta"],data,stages[-1])
+        if scroll:
+            selected["scrollRegion"]=scroll
+            selected["visualMapping"].update(source="measured-scroll-region",**scroll,regionBounds=scroll_region["bounds"])
         boxes=[b["box"] for b in stages[-1].get("boxes",[])] if selected["visual"] else []
-        proof=interaction.create(ui,snapshot["frame"],verb,data,boxes,binding)
+        proof=interaction.create(ui,snapshot["frame"],verb,data,boxes,binding,scroll=scroll)
+        if scroll and not proof:raise ValueError("Measured Android scroll region proof unavailable")
         if proof:selected["interactionProof"]=proof
     return selected,stages
 
@@ -748,7 +765,7 @@ def validate_input(service,operation,snapshot,now):
     named=bool(operation.get("control") and pc.matches_reviewed_control(ui,operation["target"],operation["input"],operation["control"]))
     proof=operation.get("interactionProof")
     if operation["target"] in pc.TOUCH and not proof:
-        proof=interaction.create(snapshot.get("ui"),snapshot.get("frame"),operation["target"],operation["input"],control=operation.get("control"))
+        proof=interaction.create(snapshot.get("ui"),snapshot.get("frame"),operation["target"],operation["input"],control=operation.get("control"),scroll=operation.get("scrollRegion"))
     if operation["target"] in pc.TOUCH:
         if not same_mapping:
             meta["interactionValidation"]={"status":"rejected","reason":"Android focused surface or coordinate mapping changed","selectedView":before.get("view"),"currentView":meta.get("view")}

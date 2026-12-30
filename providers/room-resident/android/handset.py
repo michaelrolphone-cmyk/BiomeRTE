@@ -295,7 +295,7 @@ def observation(adb, component, png, *, capture=None):
     if not (0 < width <= 16384 and 0 < height <= 16384):
         raise Declined("Invalid display size")
     nodes, sensitive, blocked, focus_window = [], False, "", None
-    room_text=[]
+    room_text=[];scroll_regions=[]
     if package != APP or (capture and b'password="true"' in capture[3]) or capture:
         try:
             xml = capture[3] if capture else adb("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty", timeout=8)
@@ -310,6 +310,10 @@ def observation(adb, component, png, *, capture=None):
             elif sensitive:blocked="private"
             elif package==APP and capture and (focus_window or {}).get("package")==APP:
                 room_text=room_text_fingerprints(root,width,height)
+            elif capture and package!=APP and (focus_window or {}).get("package")==package and not sensitive and not blocked:
+                try: from . import scroll_regions as scroll
+                except ImportError: import scroll_regions as scroll
+                scroll_regions=scroll.from_hierarchy(root,width,height,package)
         except (ValueError, ET.ParseError, RuntimeError, OSError, subprocess.TimeoutExpired):
             # Do not disclose a raw screen whose privacy/focus cannot be verified.
             sensitive=True;blocked="unavailable";nodes=[]
@@ -318,7 +322,8 @@ def observation(adb, component, png, *, capture=None):
         surface_fields.extend([focus_window["windowId"],focus_window["windowType"],focus_window["kind"]])
         if "rotation" in focus_window:surface_fields.append(focus_window["rotation"])
     surface=hashlib.sha256(json.dumps(surface_fields).encode()).hexdigest()
-    stamp=json.dumps([surface,nodes,sensitive,blocked]+([room_text] if room_text and not sensitive and not blocked else []),separators=(",",":"))
+    stamp=json.dumps([surface,nodes,sensitive,blocked]+([room_text] if room_text and not sensitive and not blocked else [])
+                     +([scroll_regions] if scroll_regions and not sensitive and not blocked else []),separators=(",",":"))
     result=dict(package=package,width=width,height=height,nodes=nodes,sensitive=sensitive,
                 canReplace=not sensitive and package != APP and supports_replace(adb),
                 surface=surface,blocked=blocked,view=hashlib.sha256(stamp.encode()).hexdigest(),**metadata)
@@ -327,6 +332,8 @@ def observation(adb, component, png, *, capture=None):
         result["nativeComponent"]=component
     if room_text and not sensitive and not blocked:
         result["roomVisibleTextFingerprints"]=room_text
+    if scroll_regions and not sensitive and not blocked:
+        result["scrollRegions"]=scroll_regions
     return result
 
 

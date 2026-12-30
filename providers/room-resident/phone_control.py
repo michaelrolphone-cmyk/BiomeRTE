@@ -601,6 +601,11 @@ def observation(data):
         result['rotation']=rotation
         if focus is not None:result['focusWindow']['rotation']=rotation
     _app_metadata(data,result)
+    if (name!=ROOM and not sensitive and not blocked and (device,result['physical']) in (('play',False),('physical',True))
+            and (result.get('focusWindow') or {}).get('package')==name and result.get('captureState')=='current'):
+        from android import scroll_regions
+        regions=scroll_regions.normalize(data.get('scrollRegions'))
+        if regions:result['scrollRegions']=regions
     if name==ROOM and not sensitive and not blocked and (result.get('focusWindow') or {}).get('package')==ROOM and result.get('captureState')=='current':
         raw=data.get('roomVisibleTextFingerprints')
         if isinstance(raw,list):

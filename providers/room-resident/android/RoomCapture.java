@@ -56,6 +56,28 @@ public final class RoomCapture {
     static final String[] GETTERS={"getPackageName","getClassName","getText","getViewIdResourceName",
         "getContentDescription","getHintText","isPassword","isEditable","isFocused","isClickable",
         "isSelected","isCheckable","isChecked","isEnabled","isVisibleToUser"};
+    // Read platform action identities, not hardcoded numerical guesses. Older
+    // API levels may lack directional actions; isScrollable remains evidence.
+    static final Map<Integer,String> scrollActions=new LinkedHashMap<>();
+    static boolean scrollActionsReady=false;
+    static String scrollActions(Object node) throws Exception {
+        if(!scrollActionsReady){
+            Class<?> action=Class.forName("android.view.accessibility.AccessibilityNodeInfo$AccessibilityAction");
+            for(String direction:new String[]{"UP","DOWN","LEFT","RIGHT","FORWARD","BACKWARD"}){
+                try {
+                    Object field=action.getField("ACTION_SCROLL_"+direction).get(null);
+                    scrollActions.put(((Number)call(field,"getId")).intValue(),direction.toLowerCase(Locale.ROOT));
+                } catch(NoSuchFieldException unavailable) { /* Older API */ }
+            }
+            scrollActionsReady=true;
+        }
+        List<String> found=new ArrayList<>();
+        for(Object action:(List<?>)call(node,"getActionList")){
+            String direction=scrollActions.get(((Number)call(action,"getId")).intValue());
+            if(direction!=null&&!found.contains(direction))found.add(direction);
+        }
+        return String.join(",",found);
+    }
     // AccessibilityNodeInfo.equals identifies a node by its native window and
     // source, including virtual descendants. No label, screen point, public
     // resource name or app-specific heuristic can substitute for that identity.
@@ -95,6 +117,13 @@ public final class RoomCapture {
         if(b.length()>1800000)throw new IOException("large tree");
         b.append("<node");
         for(int i=0;i<KEYS.length;i++)attr(b,KEYS[i],value(n,GETTERS[i]));
+        try { attr(b,"scrollable",value(n,"isScrollable")); }
+        catch(NoSuchMethodException unavailable) { /* optional native evidence */ }
+        if(Boolean.TRUE.equals(call(n,"isVisibleToUser"))&&Boolean.TRUE.equals(call(n,"isEnabled"))
+                &&!Boolean.TRUE.equals(call(n,"isPassword"))) {
+            try { String actions=scrollActions(n);if(!actions.isEmpty())attr(b,"scroll-actions",actions); }
+            catch(Exception unavailable) { /* no invented direction metadata */ }
+        }
         // Accessibility text may contain the displayed hint rather than a
         // stored value. The native bit distinguishes identical visual labels.
         if(Boolean.TRUE.equals(call(n,"isEditable"))) {

@@ -133,22 +133,31 @@ def _bound_target(ui,target,data,control=None,expected=None):
         matches.append(identity)
     return matches[0] if len(matches)==1 else None
 
-def _proof(ui,frame,target,data,boxes,control):
+def _proof(ui,frame,target,data,boxes,control,scroll=None):
     image=_image(frame)
     if image is None:return None
     mapping=public_mapping(ui,list(image.size))
     if not mapping:return None
     coords=_coords(target,data)
+    if scroll is not None:
+        try: from . import scroll_regions
+        except ImportError: import scroll_regions
+        measured=scroll_regions.resolve(ui,scroll)
+        if target!='swipe' or not measured or measured[1]!=coords:return None
     mask=_region(target,coords,image.size,boxes,control)
-    return dict(version=2,mapping=mapping,target=target,coordinates=coords,
+    result=dict(version=2,mapping=mapping,target=target,coordinates=coords,
                 boxes=list(boxes),controlBounds=control.get('bounds') if control else None,
                 observedView=ui.get('view'),screenSHA256=hashlib.sha256(frame).hexdigest(),
                 localControls=_local_nodes(ui,mask),localPixels=_local_pixels(image,mask),
                 boundTarget=_bound_target(ui,target,coords,control=control))
+    if scroll is not None:result['scrollRegion']=dict(scroll)
+    return result
 
-def create(ui,frame,target,data,boxes=(),control=None):
+
+def create(ui,frame,target,data,boxes=(),control=None,scroll=None):
     if target not in TOUCH:return None
-    return _proof(ui,frame,target,data,boxes,control)
+    return _proof(ui,frame,target,data,boxes,control,scroll)
+
 
 def verify(proof,ui,frame,target,data):
     """Return non-disclosing before/current evidence, never authority to replay."""
@@ -159,8 +168,15 @@ def verify(proof,ui,frame,target,data):
     try:
         if proof.get('coordinates')!=_coords(target,data):
             return dict(result,reason='Android gesture coordinates changed')
+        scroll=proof.get('scrollRegion')
+        if scroll is not None:
+            try: from . import scroll_regions
+            except ImportError: import scroll_regions
+            measured=scroll_regions.resolve(ui,scroll)
+            if target!='swipe' or not measured or measured[1]!=proof['coordinates']:
+                return dict(result,reason='Android measured scroll region or direction changed')
         current=_proof(ui,frame,target,data,proof.get('boxes',()),
-                       {'bounds':proof['controlBounds']} if proof.get('controlBounds') else None)
+                       {'bounds':proof['controlBounds']} if proof.get('controlBounds') else None,scroll)
     except (TypeError,ValueError,KeyError,OSError):
         current=None
     if current is None:
@@ -190,7 +206,9 @@ def verify(proof,ui,frame,target,data):
 
 def audit(proof):
     if not proof:return None
-    return {k:proof.get(k) for k in ('observedView','screenSHA256','mapping','target','coordinates','localControls','localPixels','boundTarget')}
+    result={k:proof.get(k) for k in ('observedView','screenSHA256','mapping','target','coordinates','localControls','localPixels','boundTarget')}
+    if proof.get('scrollRegion'):result['scrollRegion']=proof['scrollRegion']
+    return result
 
 
 def summary(value):
