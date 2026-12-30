@@ -133,7 +133,21 @@ export function fittedSupport(ms,start,incoming,contacts,h,passes,skin,graph,aud
       const checks=[];
       for(const m of ms){
         const field=fields.get(m);
-        const work=supportedWork(graph(m),start.get(m),m.p,incoming.get(m),h,field.workRate);
+        const old=start.get(m),metric=graph(m);
+        let work=supportedWork(metric,old,m.p,incoming.get(m),h,field.workRate);
+        // If sticking would require unavailable work, retain only the
+        // supported part of the measured displacement. A contact repair
+        // must then stand on its own budget and pass a fresh audit.
+        while(!work&&!corrected){
+          let changed=false;
+          for(let i=0;i<m.p.length;i++){
+            const p=m.p[i],x=p.x,y=p.y,z=p.z;
+            p.lerp(old[i],.5);
+            if(x!==p.x||y!==p.y||z!==p.z)changed=true;
+          }
+          if(!changed)return null;
+          work=supportedWork(metric,old,m.p,incoming.get(m),h,field.workRate);
+        }
         if(!work)return null;
         checks.push({id:m.id,anchors:field.anchors,...work});
       }

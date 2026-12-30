@@ -40,3 +40,14 @@ test('unchanged material and rollback on an unsuccessful or interrupted audit',(
   assert.throws(()=>run(()=>{throw Error('interrupted')}),/interrupted/);
   assert.deepEqual(m.p,before);
 });
+
+test('insufficient sticking work allows only smaller displacement after a fresh audit',()=>{
+  const m={id:'sheet',p:prior.map(p=>p.clone())};
+  const samples=new Map([[0,[{normal:v(0,0,1),bodyTravel:v(0,0,.01),impulseNs:.005}]]]);
+  let calls=0;
+  const out=fittedSupport([m],new Map([[m,prior]]),new Map([[m,prior.map(()=>v(.1))]]),new Map([[m,samples]]),1,3,{},()=>graph,()=>{
+    calls++;return {body:0,self:0,between:0,materialSites:new Map()};
+  });
+  assert.equal(calls,1);assert.ok(out.checks[0].kineticJ<=.00005);
+  assert.ok(m.p.every(p=>p.z>0&&p.z<.01));
+});
