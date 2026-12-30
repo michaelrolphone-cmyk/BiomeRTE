@@ -27,3 +27,12 @@ test('dense local deformation witnesses preserve unrelated article and accepted 
  const actual=a.binding.dense;const exact=interactiveLiftIssues([a,b],[{a:actual,aIds:[17],depth:.001},{a:b.binding.dense,aIds:[23],depth:0}]);
  assert.ok(exact.get(a).has(17));assert.ok(!exact.has(b));
 });
+
+import {auditOutfit} from '../web/outfit-audit.js';
+test('static crossing and collapsed material are identified by exact authored addresses',()=>{
+ const m={id:'cloth',p:[[0,0,0],[1,0,0],[0,1,0],[2,0,0],[2,0,0],[2,1,0]],faces:[[0,1,2],[3,4,5]]};
+ const skin=[[[.1,.1,-1],[.1,.1,1],[.5,.1,0]]];
+ const r=auditOutfit([m],[],skin,{collectSites:true});
+ assert.ok(r.body>0);assert.deepEqual([...r.materialSites.get('cloth')].sort(),[0,1,2,3,4,5]);
+ assert.throws(()=>auditOutfit([m],[],skin),/Collapsed garment face/);
+});

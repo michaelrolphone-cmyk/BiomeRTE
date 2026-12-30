@@ -115,12 +115,30 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
    // Intrinsic rest lengths from the exact same material coordinate system
    // as the constitutive shell. Sewn edges use the area-weighted incident
    // chart metric; never use a deformed spatial endpoint as rest geometry.
-   let weight=0,length=0;
+   let weight=0,length=0,elastic=0,compression=0,hardening=0;
    for(const f of faces){
      const chart=coords.get(f)??f.map(i=>uv[i]),A=chart[f.indexOf(a)],B=chart[f.indexOf(b)],w=area.get(f);
-     length+=w*Math.hypot(B[0]-A[0],B[1]-A[1]);weight+=w;
+     const dx=B[0]-A[0],dy=B[1]-A[1],L=Math.hypot(dx,dy);
+     length+=w*L;weight+=w;
+     if(L>0){
+       // Partition incident membrane-cell energy among its three
+       // directional edge constraints. A/L² converts membrane N/m
+       // to edge N/m and preserves measured strain hardening.
+       const response=m.faceCharts?.get(f)?.material.response??r;
+       const u=dx/L,v=dy/L,dir=[u*u,v*v,2*u*v],C=response.membrane,share=w/(3*L*L);
+       let k=0,soft=0,h=0;
+       for(let i=0;i<3;i++){
+         h+=(response.hardening?.[i]??0)*dir[i]**4;
+         for(let j=0;j<3;j++){
+           const q=dir[i]*C[i][j]*dir[j];k+=q;
+           soft+=i===j?q*(response.compression?.[i]??1):q;
+         }
+       }
+       elastic+=share*k;compression+=share*soft;hardening+=share*h;
+     }
    }
    e.materialLength=length/weight;
+   e.materialElastic=elastic;e.materialCompression=compression;e.materialHardening=hardening;
    neighbors[a].add(b);neighbors[b].add(a);
    if(opposite.length!==2)continue;
    const f=faces[0],chart=coords.get(f);

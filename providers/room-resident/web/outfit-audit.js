@@ -122,9 +122,12 @@ function joined(a,b,seams){
   return seams.some(s=>s.boundaryJoin&&((on(s.a,a)&&on(s.b,b))||(on(s.a,b)&&on(s.b,a))));
 }
 
-export function auditOutfit(meshes,seams,triangles){
+export function auditOutfit(meshes,seams,triangles,{collectSites=false}={}){
   const result={body:0,self:0,between:0,examples:{body:[],self:[],between:[]},degenerateSkin:0};
   const faces=[];
+  const sites=collectSites?new Map():null;
+  const record=f=>{if(!sites||f.skin)return;const ids=sites.get(f.id)??new Set();for(const i of f.indices)ids.add(i);sites.set(f.id,ids);};
+  if(sites)result.materialSites=sites;
   for(const {id,p,faces:fs} of meshes){
     const vertices=p.map(point=>Array.isArray(point)?point:[point.x,point.y,point.z]);
     if(!vertices.every(valid))throw RangeError('Invalid garment coordinates in '+id);
@@ -132,11 +135,14 @@ export function auditOutfit(meshes,seams,triangles){
       const t=Array.from(indices,i=>vertices[i]);
       if(t.length!==3||!t.every(valid))throw RangeError('Invalid garment face '+id+' '+index);
       const axis=projection(t);
-      if(axis<0)throw RangeError('Collapsed garment face '+id+' '+index);
+      if(axis<0){
+        if(!sites)throw RangeError('Collapsed garment face '+id+' '+index);
+        record({id,indices});continue;
+      }
       faces.push({id,index,indices,t,axis,bounds:box(t),order:faces.length});
     }
   }
-  if(!faces.length)throw RangeError('No garment triangles to audit');
+  if(!faces.length){if(sites?.size)return result;throw RangeError('No garment triangles to audit');}
   const root=tree(faces);
   function visit(node,b){
     if(!overlap(node.bounds,b.bounds))return;
@@ -144,7 +150,7 @@ export function auditOutfit(meshes,seams,triangles){
     for(const a of node.rows){
       if(a.order>=b.order||!overlap(a.bounds,b.bounds)||!crossing(a.t,b.t,a.axis))continue;
       const key=b.skin?'body':a.id===b.id?'self':'between';
-      result[key]++;
+      result[key]++;record(a);record(b);
       const out=result.examples[key];
       if(out.length<5)out.push({a:[a.id,a.index],b:[b.id,b.index],sewn:!b.skin&&joined(a,b,seams)});
     }

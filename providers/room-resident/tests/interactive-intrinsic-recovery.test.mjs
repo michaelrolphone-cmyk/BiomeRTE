@@ -22,3 +22,11 @@ test('localized impossible fragment returns to last actual endpoint, unaffected 
  const actual=m.p[5].clone(),bad=repairInteractiveFragments(m,s,rest,old,.2);
  assert.ok(bad.has(0));assert.ok(!bad.has(5));assert.ok(m.p[0].equals(old[0]));assert.ok(m.prev[0].equals(old[0]));assert.ok(m.p[5].equals(actual));
 });
+
+test('interactive edge response derives finite directional material coefficients',()=>{
+ const m=patch(),s=makeShell(m);
+ const e=[...s.edges.values()];assert.ok(e.every(x=>x.materialElastic>0&&Number.isFinite(x.materialElastic)&&x.materialHardening>0));
+ const horizontal=e.find(x=>[x.a,x.b].includes(0)&&[x.a,x.b].includes(1)),vertical=e.find(x=>[x.a,x.b].includes(0)&&[x.a,x.b].includes(2));
+ assert.ok(horizontal.materialElastic>vertical.materialElastic);
+ assert.ok(horizontal.materialHardening>vertical.materialHardening);
+});

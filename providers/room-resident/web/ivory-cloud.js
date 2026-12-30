@@ -338,11 +338,21 @@ export function patternWear(sim){
   }
   function interactiveDenseIssues(dt){
     const dense=denseTrial();
-    // Actual full skin contact identifies material addresses omitted by
-    // the proxy. Dense differential strain is checked by the same helper
-    // before either native or coupled-room publication.
-    const witnesses=kinematicSurfaceContacts(dense,constraints,surface,dt,{collectOnly:true}).witnesses;
-    return interactiveLiftIssues(built.articles,witnesses);
+    const issues=interactiveLiftIssues(built.articles);
+    // First address the measured local tangent-lift discrepancy. If that
+    // is already invalid, no expensive contact calculation on the corrupt
+    // candidate is useful. Re-evaluate after rollback and physical refinement.
+    if(issues.size)return issues;
+    // Interactive physics intentionally approximates the swept thickness
+    // law. Its authored visual surface may not cross actual skin or itself.
+    // Exact static triangle intersections record every implicated original
+    // material address, not just the diagnostic sample.
+    const audit=auditOutfit(dense,dense.flatMap(m=>m.links),surfaceTriangles(surface),{collectSites:true});
+    for(const a of built.articles){
+      const m=a.binding?.dense??a.m,ids=audit.materialSites.get(m.id);
+      if(ids?.size)issues.set(a,ids);
+    }
+    return issues;
   }
   const copyLinks=(links,saved)=>{
     if(links.length!==saved.length)throw RangeError('Wardrobe seam count changed');

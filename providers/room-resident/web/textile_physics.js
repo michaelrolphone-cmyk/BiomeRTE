@@ -249,16 +249,20 @@ export function interactiveEdges(s){
 // A fragment cannot consume more mechanical work than was available to the
 // entire connected material interval. Recover only affected local vertices
 // from the last accepted endpoint, preserving unaffected material/history.
+function interactiveEdgeEnergy(edge,length,target){
+ const d=length-target,strain=d/target,k=Math.max(Number.EPSILON,d<0?edge.materialCompression:edge.materialElastic);
+ return .5*d*d*(k+.5*edge.materialHardening*strain*strain);
+}
 export function repairInteractiveFragments(m,s,rest,accepted,maxNewWork){
- const k=Math.sqrt((s.r.membrane[0][0])*(s.r.membrane[1][1])),bad=new Set();
+ const bad=new Set();
  const rows=[...s.edges.values()];
  const finite=p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Number.isFinite(p.z);
  for(let i=0;i<m.p.length;i++)if(!finite(m.p[i])||!finite(m.prev[i]))bad.add(i);
  for(let i=0;i<rows.length;i++){
-   const {a,b}=rows[i],target=rest[i];
+   const edge=rows[i],{a,b}=edge,target=rest[i];
    if(!finite(m.p[a])||!finite(m.p[b]))continue;
-   const prior=.5*k*(accepted[a].distanceTo(accepted[b])-target)**2;
-   const now=.5*k*(m.p[a].distanceTo(m.p[b])-target)**2;
+   const prior=interactiveEdgeEnergy(edge,accepted[a].distanceTo(accepted[b]),target);
+   const now=interactiveEdgeEnergy(edge,m.p[a].distanceTo(m.p[b]),target);
    // The available energy is a conservative upper bound on any local
    // increase. Float roundoff is expressed in energy units, not a length cap.
    if(now-prior>maxNewWork+Number.EPSILON*64*Math.max(1,prior,now)) {
@@ -272,12 +276,12 @@ export function repairInteractiveFragments(m,s,rest,accepted,maxNewWork){
 }
 function solveInteractiveShell(s,dt,rest){
  const {m,inv}=s,delta=V();
- const r=m.material.response?.membrane,stiffness=Math.max(Number.EPSILON,Math.sqrt((r?.[0]?.[0]??1)*(r?.[1]?.[1]??1)));
- const compliance=1/(stiffness*dt*dt);
  let k=0;
- for(const {a,b} of s.edges.values()){
-  const length=delta.subVectors(m.p[b],m.p[a]).length(),target=rest[k++];
+ for(const edge of s.edges.values()){
+  const {a,b}=edge,length=delta.subVectors(m.p[b],m.p[a]).length(),target=rest[k++];
   if(!(length>0)||!(target>0))continue;
+  const strain=length/target-1,stiffness=Math.max(Number.EPSILON,(strain<0?edge.materialCompression:edge.materialElastic)+edge.materialHardening*strain*strain);
+  const compliance=1/(stiffness*dt*dt);
   const correction=(length-target)/(length*(inv[a]+inv[b]+compliance));
   m.p[a].addScaledVector(delta,correction*inv[a]);m.p[b].addScaledVector(delta,-correction*inv[b]);
  }
@@ -314,8 +318,8 @@ function* interactiveIntegrate(meshes,shapes,seams,handles,options){
  // A previously stored deformation may release elastic work. Account for it
  // conservatively across all articles, instead of assuming a fixed limit.
  let storedJ=0;
- for(const m of meshes){const s=constraints(m),r=rests.get(m),old=start.get(m),k=Math.sqrt(s.r.membrane[0][0]*s.r.membrane[1][1]);let i=0;
-   for(const {a,b} of s.edges.values())storedJ+=.5*k*(old[a].distanceTo(old[b])-r[i++])**2;
+ for(const m of meshes){const s=constraints(m),r=rests.get(m),old=start.get(m);let i=0;
+   for(const edge of s.edges.values())storedJ+=interactiveEdgeEnergy(edge,old[edge.a].distanceTo(old[edge.b]),r[i++]);
  }
  let repaired=0;
  for(const m of meshes)repaired+=repairInteractiveFragments(m,constraints(m),rests.get(m),start.get(m),budget+storedJ).size;
@@ -326,9 +330,9 @@ function* interactiveIntegrate(meshes,shapes,seams,handles,options){
   m.prev[i].copy(m.p[i]).sub(v);
   if(!m.p[i].toArray().every(Number.isFinite)||!m.prev[i].toArray().every(Number.isFinite))throw RangeError('Nonfinite interactive material');
  }m.stepSeconds=dt;m.refinement=0;let edge=0;m.tension=0;
- const {inv}=constraints(m),r=m.material.response?.membrane,k=Math.sqrt((r?.[0]?.[0]??1)*(r?.[1]?.[1]??1));
+ const {inv}=constraints(m);
  let membraneJ=0,kineticJ=0,gravityJ=0;
- for(const {a,b} of constraints(m).edges.values()){const length=rests.get(m)[edge++],actual=m.p[a].distanceTo(m.p[b]);if(length>0)m.tension=Math.max(m.tension,actual/length-1);membraneJ+=.5*k*(actual-length)**2;}
+ for(const e of constraints(m).edges.values()){const length=rests.get(m)[edge++],actual=m.p[e.a].distanceTo(m.p[e.b]);if(length>0)m.tension=Math.max(m.tension,actual/length-1);membraneJ+=interactiveEdgeEnergy(e,actual,length);}
  for(const [i,p] of m.p.entries())if(inv[i]){kineticJ+=p.distanceToSquared(m.prev[i])/(2*inv[i]*dt*dt);gravityJ+=gravity*p.y/inv[i];}
  m.interactiveEnergy={membraneJ,bendingJ:0,kineticJ,gravityJ,totalJ:membraneJ+kineticJ+gravityJ};
  }
