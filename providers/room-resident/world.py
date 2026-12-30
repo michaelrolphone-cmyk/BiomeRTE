@@ -1598,7 +1598,11 @@ class World:
                     or (s.get('silk') and a['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS,*room_fabric.ACTIONS,*textiles.ACTIONS))):
                 s['roomRevision'] = a['id']
                 self.frame_seen = self.frame_action = None
-        if a.get('manualRoomCommand') or (a.get('novaOrigin') and a['action']!='phone') or (error and a.get('physicalOrigin') and not pending_android):
+        # A delegated passive action can finish without changing the physical
+        # room (for example, waiting while independently authoring a field).
+        # Only an actual physical owner change invalidates accepted custody.
+        physical_effect=a['action'] not in physical_state.PASSIVE or bool(a.get('physicalOrigin'))
+        if (physical_effect and (a.get('manualRoomCommand') or (a.get('novaOrigin') and a['action']!='phone'))) or (error and a.get('physicalOrigin') and not pending_android):
             # Even a walk or a partly failed grasp can change the eye view.
             # Only a renderer observation made for this resulting revision is valid.
             s['roomRevision']=a['id']

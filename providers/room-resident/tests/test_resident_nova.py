@@ -86,6 +86,16 @@ class GoalLoop(unittest.TestCase):
     def step(self):
         return nova.step(self.s, self.provider)
 
+    def test_delegated_passive_wait_keeps_physical_revision(self):
+        self.edit(goal="Wait for the existing task")
+        self.provider = Provider("wait")
+        revision = self.w.s["roomRevision"]
+        self.assertEqual(self.step(), "started")
+        self.assertEqual(self.w.s["activity"]["action"], "wait")
+        self.assertTrue(self.w.s["activity"].get("novaOrigin"))
+        self.finish()
+        self.assertEqual(self.w.s["roomRevision"], revision)
+
     def test_uninterrupted_steps_periodic_review_and_chart_feedback(self):
         self.w.inbox("private chat not for the worker", "private-inbox",time.time())
         self.edit(goal="Look around", expectedEffect="Local prediction", reviewEvery=2)
