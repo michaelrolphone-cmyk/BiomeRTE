@@ -117,3 +117,19 @@ export function heldSleepingPresentation(state,receipt,source,viewerRevision=sou
 }
 export const pendingPhysicalWork=state=>state?.physicalWork?.pending===undefined?
   ['physical','preparing','loading'].includes(state?.rendererWork?.phase):state.physicalWork.pending===true;
+
+// A fitted passive proposal owns its material interval by the exact
+// accepted wardrobe parent. Rejected/repeated or capture-only samples
+// cannot supply a different dt through renderer presentation history.
+export function acceptedPassiveInterval(state,time){
+ const q=state?._wardrobeCheckpoint,proposal=state?.passiveBodyInterval;
+ if(!q?.sha256||q.physicalEpoch!==state.physicalEpoch||state.paused||state.sleep?.asleep||
+    state.actionId||state.moving||state.physicalRecoveryReconstructed||state.physicalRecoveryPending||
+    state.fitMotion||state.fitDelta||state.fabricHold||state.fabricOperation||state.textileOperation||
+    state.directArticulation||state.directExpression||state.toolContact||state.grip||
+    state.shutter||state.recording||state.videoFrame!=null||
+    !Number.isFinite(q.frameClock)||!Number.isFinite(proposal)||!(proposal>0)||
+    !Number.isFinite(time)||time!==state.clock||time!==q.frameClock+proposal)return null;
+ const elapsed=time-q.frameClock;
+ return elapsed>0?elapsed:null;
+}

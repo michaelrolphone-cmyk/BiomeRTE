@@ -1,3 +1,4 @@
+import {acceptedPassiveInterval} from './physical_recovery.js';
 import {encodePhysicalValue,decodePhysicalValue,checkpointNative,installCheckpointNative,equalPhysicalValue} from './host_checkpoint.js';
 // The resident's pose is expressed in metres relative to her feet. +Y is up,
 // +Z is forward. Both the built-in character and imported skins use this pose.
@@ -1310,7 +1311,7 @@ async function bindPortrait(gltf,physics,kit,nativeContact){
         readings[key]=edits[name][axis]/range[axis];
       }
     }
-    const coat=outfitSlots(outfit).top==='Blush',elapsed=time-previousTime;
+    const coat=outfitSlots(outfit).top==='Blush',passiveInterval=acceptedPassiveInterval(state,time),elapsed=passiveInterval??(time-previousTime);
     // A slow live renderer can take longer than a playback seek threshold.
     // Bound its integration step below, preserving the current drape even
     // if every frame takes longer than 1.5 seconds.
@@ -1319,7 +1320,13 @@ async function bindPortrait(gltf,physics,kit,nativeContact){
     if(relocated)sim.contact15?.drop?.();
     const reset=relocated||(change&&!continuing)||elapsed<0||
       (!(fabric&&state.silk)&&elapsed>(fabric?1.5:.3));
-    const dt=dermis.frameTime(fabric?.firstInterval??elapsed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
+    const naturalInterval=fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15));
+    // Existing first-wear and reset substeps remain intact. A proposal
+    // with an accepted parent already owns the elapsed body/material
+    // time; neither a first-wear flag nor duplicate native application
+    // may reduce that physical interval to the numerical minimum.
+    const retainedInterval=!reset&&fabric&&state.silk?passiveInterval:null;
+    const dt=dermis.frameTime(retainedInterval??fabric?.firstInterval??elapsed,retainedInterval??naturalInterval,reset);
     previousTime=time;
     // Silk writes free vertices directly in the same frame as its joint
     // matrices. Apply the room transform just once, after all contacts,
