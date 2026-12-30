@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 
 import server
 import execution_checkpoint
+import execution_custody
 import execution_observations
 import sensenova_manual
 import view_capture
@@ -216,6 +217,12 @@ class Room(server.Resident):
             w.s = s
             self.world = w
             restore_controls(w,bundle.get('controls'))
+            if bundle.get('wardrobeCustody') is not None:
+                # Restore actual joint ownership before the renderer imports
+                # native history. The checkpoint is private to this owner.
+                with w.lock,w.db:
+                    execution_custody.adopt_current(w,self.portrait,bundle['wardrobeCustody'])
+                    w.persist()
             self.sequence = self.step_id = bundle['sequence']
             self.last_order = self.last_applied = bundle['lastOrder']
             self.active_input = bundle.get('activeInput')
@@ -448,6 +455,10 @@ class Room(server.Resident):
                                 portrait=self.portrait, source=self.source, sequence=self.step_id,
                                 lastOrder=self.last_applied, outcomes=self.outcomes,
                                 activeInput=self.active_input,effects=self.effects)
+                # Copy the actual current wardrobe slot and immutable BRP1
+                # dependencies while the joint boundary is still owned.
+                if self.current.get('outfitPatternVersion') and self.current.get('silk'):
+                    snapshot['wardrobeCustody'] = execution_custody.export_current(w,self.portrait)
                 frozen = json.dumps(snapshot,allow_nan=False,separators=(',',':')).encode()
                 self.packing = True
             else:
