@@ -42,19 +42,21 @@ def capture(value="", *, token=TOKEN, window=42, multiline=True, limit=120, hint
 class Phone:
     mode = "play"
     physical = False
-    _can_replace = True
+    capture_stream = Mock()
 
     def adb(self, *args, **kwargs):
         raise AssertionError("Bound text must never reach the shell")
 
 
-def state(frame):
-    return dict(handset.observation(Phone().adb, COMPONENT, None, capture=frame),
-                apps=[], device="play", physical=False, internet=False, catalog=[])
+def state(frame, mode="play"):
+    phone=Phone()
+    phone.mode,phone.physical=mode,mode=="physical"
+    return dict(handset.observation(phone.adb, COMPONENT, None, capture=frame),
+                apps=[], device=mode, physical=phone.physical, internet=False, catalog=[])
 
 
-def command(frame, final):
-    ui = pc.observation(state(frame))
+def command(frame, final, mode="play"):
+    ui = pc.observation(state(frame,mode))
     field = pc.observed_editor(ui)
     decision = pc.bound_edit(field, final, "language-7")
     return dict(pc.plan(ui, decision, resident=True), action="phone",
@@ -178,6 +180,26 @@ class BoundEditor(unittest.TestCase):
             relay.dispatch(action, state(original), COMPONENT)
             self.assertEqual(relay.acknowledge.call_count, 2)
             write.assert_called_once()
+
+    def test_actual_physical_transport_bound_fill_and_replacement(self):
+        for original_value in ("","Existing value"):
+            final="An exact new value 🌊"
+            original=capture(original_value)
+            ui=pc.observation(state(original,"physical"))
+            self.assertTrue(ui["canReplace"])
+            field=pc.observed_editor(ui)
+            self.assertEqual(field["existingText"],original_value)
+            action=command(original,final,"physical")
+            phone=Phone()
+            phone.mode,phone.physical="physical",True
+            phone.capture_stream=stream(original,capture(final))
+            result=handset.perform(phone.adb,action,state(original,"physical"))
+            self.assertEqual(result,dict(editorVerified=True,editorId=TOKEN,
+                editorOperationId="language-7",editorTextDigest=hashlib.sha256(final.encode()).hexdigest()))
+            phone.capture_stream.proc.stdin.write.assert_called_once()
+            self.assertIsNone(pc.observed_editor(dict(ui,physical=False)))
+            self.assertIsNone(pc.observed_editor(dict(ui,sensitive=True)))
+            self.assertIsNone(pc.observed_editor(dict(ui,captureState="transition")))
 
     def test_accepted_write_can_precede_accessibility_refresh(self):
         original = capture()

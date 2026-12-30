@@ -44,10 +44,12 @@ class Coordination(unittest.TestCase):
             worker.join(5)
             self.assertFalse(worker.is_alive())
 
-    def choose(self, name="search", *, delayed=False, limit=None):
+    def choose(self, name="search", *, delayed=False, limit=None, physical=False):
         f = self.f
         snapshot, goal, self.mode = field_selection.fixture(name)
         self.ui = dict(snapshot["ui"], bridgeInstance="isolated-handset")
+        if physical:
+            self.ui.update(device="physical",physical=True,canReplace=True,captureState="current")
         self.ui.pop("capturedAt")
         self.ui.pop("frameSequence")
         if limit is not None:
@@ -92,9 +94,9 @@ class Coordination(unittest.TestCase):
         self.assertIsNone(self.w.s.get("activity"))
         self.assertEqual(len(self.requests), 1)
 
-    def success(self, case, suffix):
+    def success(self, case, suffix, *, physical=False):
         self.result["text"] = suffix
-        self.choose(case)
+        self.choose(case,physical=physical)
         cmd = self.send()
         field = self.requests[0]["field"]
         self.assertEqual(cmd["input"]["text"], (field["existingText"] if self.mode=="append" else "")+suffix)
@@ -111,6 +113,12 @@ class Coordination(unittest.TestCase):
 
     def test_search_then_an_independent_selection(self):
         self.success("search", "北極光 🌌")
+
+    def test_physical_search_and_same_goal_native_readback(self):
+        self.success("search", "山の花 🌼", physical=True)
+
+    def test_physical_replacement_and_same_goal_native_readback(self):
+        self.success("form", "Original revised title", physical=True)
 
     def test_multiline_reply(self):
         self.success("reply", "¡Sí!\nWhen works? ☕️")

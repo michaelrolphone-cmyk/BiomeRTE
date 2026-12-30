@@ -15,7 +15,7 @@ def clean_text(value):
 
 
 def editor_metadata(node):
-    """Accept only complete metadata from the Play accessibility capture."""
+    """Accept only complete metadata from the enrolled native accessibility capture."""
     import re
     token = node.get("editorId")
     mode, multiline = node.get("inputType"), node.get("multiline")
@@ -32,7 +32,7 @@ def editor_metadata(node):
 
 def observed_editor(ui):
     """A single native editor. A label or position alone cannot identify a field."""
-    if (not ui or ui.get("device") != "play" or ui.get("physical") or ui.get("sensitive")
+    if (not ui or (ui.get("device"),ui.get("physical")) not in (("play",False),("physical",True)) or ui.get("sensitive")
             or ui.get("blocked") or ui.get("stale") or ui.get("captureState", "current") != "current"
             or not ui.get("package") or not ui.get("view") or not ui.get("surface")):
         return None

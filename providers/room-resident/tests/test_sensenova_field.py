@@ -42,6 +42,39 @@ class FieldChoice(unittest.TestCase):
                 other, _ = self.choose(snapshot,goal,"No physical input is appropriate")
                 self.assertEqual(other, {"target":"none"})
 
+    def test_historical_physical_search_loop_routes_to_actual_field_author(self):
+        # Actual failed rev3 goal and selected literal ID from native receipts
+        # 5792–5813; the recorded editor lengths were 0→6→12→0 repeatedly.
+        goal="Tap the search icon on TikTok to find creators posting about beauty, fashion, makeup, dance, gymnastics, cheer, and swim."
+        self.assertEqual(hybrid._option({"text":"search"},"")["id"],"a_7db97dfc39ab40df9ffffacd")
+        for name,old,phrase in (("search","","fill the empty"),
+                                 ("form","searchsearch","rewrite the entire")):
+            snap,_,_=field_selection.fixture(name)
+            ui=snap["ui"]
+            ui.update(device="physical",physical=True,canReplace=True,captureState="current")
+            snap["meta"].update(device="physical")
+            snap["goalEpisode"]["goal"]=goal
+            ui["nodes"][1].update(label=old or "Dance trend ideas",hint="Search",
+                                  editorState="text" if old else "empty",showingHint=not old,
+                                  textUnits=len(old))
+            editor=hybrid._editor(snap)
+            self.assertEqual(editor["existingText"],old)
+            self.assertEqual(hybrid.text_candidates(goal),[])
+            choices=hybrid.options(ui,editor=editor,resident=True)
+            self.assertFalse(any(row["operation"]["verb"] in ("type","replace") for row in choices))
+            self.assertEqual(hybrid.arguments("type",ui,goal),[])
+            self.assertTrue(any(row["operation"]["verb"]=="author_field" for row in choices))
+            selection,_=self.choose(snap,goal,phrase)
+            self.assertEqual(selection["action"],"author_field")
+            self.assertEqual(selection["input"]["purpose"],goal)
+            self.assertEqual(selection["input"]["references"]["fieldId"],editor["id"])
+            explicit='Put “blue tiles” in the current field'
+            literals=hybrid.text_candidates(explicit)
+            self.assertEqual(literals,["blue tiles"])
+            self.assertTrue(any(row["operation"]["verb"]=="type"
+                                for row in hybrid.options(ui,editor=editor,resident=True,literals=literals)))
+            self.assertEqual(hybrid.arguments("type",ui,explicit)[0]["operation"],{"text":"blue tiles"})
+
     def test_offered_without_goal_keywords_or_a_known_app(self):
         snapshot, _, _ = field_selection.fixture("reply")
         snapshot["ui"]["package"] = snapshot["ui"]["focusWindow"]["package"] = "another.domain"

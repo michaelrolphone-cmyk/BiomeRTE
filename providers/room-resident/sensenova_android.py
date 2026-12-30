@@ -238,7 +238,7 @@ def _package_description(ui,package):
     return (json.dumps(identity['label'],ensure_ascii=False)+' ('+package+'; measured app label)') if identity else package
 
 
-def options(ui, *, editor=None, resident=False, episode=None):
+def options(ui, *, editor=None, resident=False, episode=None, literals=()):
     menu=pc.direct_action_menu(ui,pc.targets(ui))
     result=[]
     for label,entry in menu.items():
@@ -256,8 +256,13 @@ def options(ui, *, editor=None, resident=False, episode=None):
             label={"home":"Android Home: show the launcher to navigate to another app.",
                    "back":"Android Back: return from the current screen, dialog or prior navigation.",
                    "recent":"Android Recents: see and switch between recently used apps."}[verb]
-        if editor and verb in ("type","replace"):
-            label += " using exact literal words copied from the goal"
+        if verb in ("type","replace"):
+            # A selector has no language-generation head. Without an explicit
+            # value, use the local author_field choice, not a substring of an
+            # instruction. Direct literal owner/fallback input remains intact.
+            if not literals:
+                continue
+            label += " using an explicitly quoted source value"
         index=entry.get("index",-1)
         if editor and index>=0 and ui["nodes"][index].get("editorId")==editor["id"]:
             hint=editor["requirements"].get("hint") or "focused editor"
@@ -283,16 +288,17 @@ def options(ui, *, editor=None, resident=False, episode=None):
 
 
 def text_candidates(goal):
-    """Extract literal contiguous spans, not invented text or app aliases."""
-    ranges=list(re.finditer(r"\S+",goal))
+    """Only exact, explicitly delimited values; an instruction is not a draft."""
+    if not isinstance(goal,str):
+        return []
     values=[]
-    for a in range(len(ranges)):
-        for b in range(a,len(ranges)):
-            text=goal[ranges[a].start():ranges[b].end()].strip(' \t\r\n.,!?;:"“”')
-            if not text or text in values:continue
-            try:value=pc.clean_text(text)
-            except ValueError:continue
-            if value==text:values.append(value)
+    for quoted in re.finditer(r'"([^"]+)"|“([^”]+)”',goal):
+        value=next(x for x in quoted.groups() if x is not None)
+        try:
+            if pc.clean_text(value)==value and value not in values:
+                values.append(value)
+        except ValueError:
+            continue
     return values
 
 
@@ -303,7 +309,7 @@ def arguments(verb,ui,goal):
         packages=apps if verb=="open" else [x for x in catalog if x not in apps] if verb=="install" else list(dict.fromkeys([*apps,*catalog]))
         values.extend(_option({"package":x},f"{verb} exact package {_package_description(ui,x)}") for x in packages)
     if verb in ("store","type","replace"):
-        values.extend(_option({"text":x},f"Exact literal from the goal {x}") for x in text_candidates(goal))
+        values.extend(_option({"text":x},f"Exact quoted source value {x}") for x in text_candidates(goal))
     if verb=="browse":
         for value in re.findall(r"https://[^\s<>]+",goal):
             try:clean=pc.clean_input("browse",{"url":value.strip('.,!?;')},ui)
@@ -624,13 +630,14 @@ def select(provider,snapshot,goal):
            "This worker cannot purchase, log in, post or message. " if resident else
            "Only free installation, navigation and local play are authorized here; no purchase, login, credential, post or message. ")
     if editor:
-        scope+="Quinn can draft original text for this field. Drafting does not submit or transfer control. "
+        scope+="Quinn can compose the text needed for this observed editor, including a search query, a form value or correspondence. Select fill, append or replace according to the actual current value. Drafting does not submit or transfer control. "
     question=(prefix.rstrip(".")+". Select the next genuinely available Android action from this actual screen. "+scope+
                "Numbered controls bind a measured location. Visual coordinates require estimating a new location from the image. "+
                ("If the desired screen or control is not visible, a relevant available Home, Back, Recents or direct installed-app open can be a useful prerequisite. " if resident else "")+
                ("Choose completion only when current evidence supports the active objective; that does not establish the larger goal." if episode.get("objective") else
                 "Choose completion only when the visible effect supports the entire goal."))
-    entry=choose(provider,snapshot,question,options(ui,editor=editor,resident=bool(resident),episode=episode),stages);verb=entry["verb"]
+    literals=list(dict.fromkeys([*text_candidates(goal),*text_candidates(episode.get("objective"))]))
+    entry=choose(provider,snapshot,question,options(ui,editor=editor,resident=bool(resident),episode=episode,literals=literals),stages);verb=entry["verb"]
     if verb=="author_field":
         # Return the exact observed snapshot to resident_nova for admission.
         # Never refresh in place and inadvertently bind this choice to another field.

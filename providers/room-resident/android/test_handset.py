@@ -144,26 +144,27 @@ class AndroidInput(unittest.TestCase):
             self.assertEqual(handset.hierarchy(xml.replace(b'content-desc="Name"', secret),
                                                720, 1280), ([], True))
 
-    def test_replace_capability_requires_play_and_caches_version(self):
+    def test_replace_capability_tracks_actual_enrolled_native_transport(self):
         class Phone:
-            count = 0
             mode = 'play'
             physical = False
-
+            capture_stream = Mock()
             def adb(self, *args, **kw):
-                if args == ('shell', 'getprop', 'ro.build.version.sdk'):
-                    self.count += 1
-                    return b'35\n'
+                if args == ('shell','getprop','ro.build.version.sdk'):
+                    raise AssertionError("No unsupported SDK guess")
                 return adb(*args, **kw)
-
-        p = Phone()
-        for _ in range(2):
-            self.assertTrue(handset.observation(p.adb, ACTIVITY, PNG)["canReplace"])
-        self.assertEqual(p.count, 1)
-        p.physical = True
-        self.assertFalse(handset.observation(p.adb, ACTIVITY, PNG)["canReplace"])
-        self.assertNotIn("canReplace", handset.observation(p.adb, "com.google.android.gms/.Login", None))
+        p=Phone()
+        self.assertTrue(handset.observation(p.adb,ACTIVITY,PNG)["canReplace"])
+        p.mode,p.physical='physical',True
+        self.assertTrue(handset.observation(p.adb,ACTIVITY,PNG)["canReplace"])
+        p.physical=False
+        self.assertFalse(handset.observation(p.adb,ACTIVITY,PNG)["canReplace"])
+        p.physical=True
+        p.capture_stream=None
+        self.assertFalse(handset.observation(p.adb,ACTIVITY,PNG)["canReplace"])
+        self.assertNotIn("canReplace",handset.observation(p.adb,"com.google.android.gms/.Login",None))
         self.assertFalse(state()["canReplace"])
+
 
     def test_tiktok_button_count_keeps_accessible_action_and_checked_state(self):
         xml = b'''<hierarchy>
@@ -255,6 +256,7 @@ class AndroidInput(unittest.TestCase):
     def test_literal_play_editor_preserves_unicode_without_shell(self):
         class Phone:
             mode = "play"
+            physical = False
             capture_stream = Mock()
             def adb(self, *args, **kwargs):
                 raise AssertionError("literal input must not reach shell")

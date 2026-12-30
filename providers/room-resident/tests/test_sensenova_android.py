@@ -183,8 +183,10 @@ class AndroidManual(unittest.TestCase):
         row=nova.status(self.svc,"a"*32)
         self.assertEqual(row["status"],"protected-observation");self.assertIsNone(row["after"]["screenSHA256"]);self.assertIsNone(row["after"]["package"])
     def test_literal_text_candidates_generic_not_hardcoded(self):
-        self.assertIn("blue tiles",nova.text_candidates("Find blue tiles in the catalog"))
-        self.assertIn("blue tiles",[x["operation"]["text"] for x in nova.arguments("store",self.ui,"Find blue tiles in the catalog") if "text" in x["operation"]])
+        self.assertEqual(nova.text_candidates("Find blue tiles in the catalog"),[])
+        goal='Find explicitly supplied “blue tiles” in the catalog'
+        self.assertEqual(nova.text_candidates(goal),["blue tiles"])
+        self.assertIn("blue tiles",[x["operation"]["text"] for x in nova.arguments("store",self.ui,goal) if "text" in x["operation"]])
         with self.assertRaises(ValueError):
             nova.authorize_measured_operation(dict(self.ui,nodes=[dict(label="Buy $2.99",clickable=True,x=200,y=300,bounds=[100,200,300,400])]),"tap",dict(x=200,y=300))
     def test_owner_routes(self):

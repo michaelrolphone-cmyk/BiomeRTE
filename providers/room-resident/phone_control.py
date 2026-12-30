@@ -554,8 +554,8 @@ def observation(data):
     if blocked not in ('authentication','private','unavailable') or not sensitive: blocked=''
     result=dict(package=name, view=view, surface=surface, device=device, blocked=blocked,
                 canCompose=data.get('canCompose') is True and device=='play' and not data.get('physical') and not sensitive,
-                canReplace=data.get('canReplace') is True and device=='play' and not data.get('physical'),
-                rawTouch=data.get('rawTouch') is True and device=='play' and not data.get('physical'),
+                canReplace=data.get('canReplace') is True and not sensitive and ((device=='play' and not data.get('physical')) or (device=='physical' and data.get('physical') is True)),
+                rawTouch=data.get('rawTouch') is True and ((device=='play' and not data.get('physical')) or (device=='physical' and data.get('physical') is True)),
                 apps=packages(data.get('apps', [])),
                 catalog=packages(data.get('catalog', [])), nodes=nodes, sensitive=sensitive,
                 internet=data.get('internet') is True, physical=data.get('physical') is True)
@@ -564,7 +564,7 @@ def observation(data):
             if type(data.get(key)) is not int or not 0<data[key]<=16384:
                 raise ValueError('Invalid Android display dimensions')
             result[key]=data[key]
-    if device=='play' and not result['physical']:
+    if (device,result['physical']) in (('play',False),('physical',True)):
         if data.get('captureState') in ('transition','locked','unavailable','protected','current'):
             result['captureState']=data['captureState']
             if data.get('captureReason') in ('focus','display','keyguard','worker','screenshot','empty','timeout'):
@@ -932,7 +932,7 @@ def matches_reviewed_control(ui,target,data,binding):
 
 def approval(ui, target, data):
     if target in ('open','browse','home','recent','back','store','swipe','install'): return ''
-    if ui['physical'] or ui['sensitive'] or ui['package'] in ('com.android.settings','com.android.permissioncontroller',
+    if ui['sensitive'] or ui['package'] in ('com.android.settings','com.android.permissioncontroller',
             'com.google.android.permissioncontroller','com.android.packageinstaller','com.google.android.packageinstaller'):
         return 'Review '+target+' in '+ui['package']
     if target in ('tap','hold','enter'):
@@ -965,7 +965,7 @@ def resident_effect_safe(ui,target,data):
     owner task words, prior goal, and receipt success never control access.
     """
     if ui.get('stale'):return False
-    if ui.get('physical') or ui.get('sensitive'):
+    if ui.get('sensitive'):
         return target in ('back','home')
     package=ui.get('package','')
     # Settings, permission and installer applications contain ordinary

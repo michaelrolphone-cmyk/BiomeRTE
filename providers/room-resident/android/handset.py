@@ -213,17 +213,13 @@ def hierarchy(xml, width, height, *, root=None):
 
 
 def supports_replace(adb):
-    # Handset.poll adds the device tag *after* the observation. Probe the
-    # enrolled Play bridge once per connection, never an arbitrary USB device.
+    # The enrolled native capture transport performs ACTION_SET_TEXT on the
+    # actual focused editor, including on physical Android. The old SDK-35
+    # assumption described key events, not this available transport.
     phone = getattr(adb, "__self__", None)
-    if getattr(phone, "mode", None) != "play" or phone.physical:
-        return False
-    if not hasattr(phone, "_can_replace"):
-        try:
-            phone._can_replace = int(adb("shell", "getprop", "ro.build.version.sdk")) >= 35
-        except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired):
-            return False
-    return phone._can_replace
+    return ((getattr(phone, "mode", None), getattr(phone, "physical", None))
+            in (("play", False), ("physical", True))
+            and callable(getattr(getattr(phone, "capture_stream", None), "edit_text", None)))
 
 
 def window_evidence(root,component):
@@ -506,8 +502,9 @@ def perform(adb, cmd, state):
         # Play's existing automation session can atomically set the literal
         # focused editor instead of injecting dozens of lossy IME key events.
         stream=getattr(getattr(adb,"__self__",None),"capture_stream",None)
-        if (state.get("device")=="play" and not state.get("physical")
-                and state["package"]!=APP and getattr(getattr(adb,"__self__",None),"mode",None)=="play"):
+        if ((state.get("device"),state.get("physical")) in (("play",False),("physical",True))
+                and state["package"]!=APP and getattr(getattr(adb,"__self__",None),"mode",None)==state.get("device")
+                and getattr(getattr(adb,"__self__",None),"physical",None)==state.get("physical")):
             if stream is None:
                 raise Declined("Exact editor entry awaits a fresh Android capture")
             component=same_foreground(adb,state,command=cmd if bound else None)
@@ -519,7 +516,7 @@ def perform(adb, cmd, state):
                 stream.edit_text(component,fields[0],text,target=="replace")
             return None
         if bound:
-            raise Declined("Bound editor requires native Play capture")
+            raise Declined("Bound editor requires enrolled native capture")
         # The legacy ADB key-event transport cannot deliver arbitrary literal
         # Unicode or %s. Do not silently alter text or partially select a field.
         if not re.fullmatch(r"[ -~]+", text) or "%s" in text:
