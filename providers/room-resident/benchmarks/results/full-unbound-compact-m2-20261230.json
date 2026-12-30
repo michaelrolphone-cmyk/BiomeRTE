@@ -6,7 +6,7 @@
   "compactPackMs": 407.2,
   "compactBytes": 29977622,
   "firstAnchorBytes": 32140919,
-  "previousObservedFullBytes": 88827411,
+  "previousObservedFullBytes": 88827802,
   "fullResult": {
     "checked": true,
     "accepted": true,
