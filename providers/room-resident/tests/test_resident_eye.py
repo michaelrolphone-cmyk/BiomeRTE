@@ -43,7 +43,7 @@ class ResidentEyes(unittest.TestCase):
         receipt = dict(id=key*32,digest=key*64,capturedAt=at,clock=clock,poseAt=at-.1,
                        physicalEpoch=self.w.s.get('physicalEpoch'),roomRevision=self.w.s['roomRevision'],
                        portraitDigest=self.r.portrait,cameraBases=dict(eyes=self.camera),
-                       quiltSeq=9,shopSeq=11,**extra)
+                       quiltSeq=9,shopSeq=11);receipt.update(extra)
         with self.w.lock, self.w.db:
             self.w.db.execute("INSERT INTO owner_capture_sources VALUES(?,?)",(receipt['id'],json.dumps(receipt)))
             self.r.latest_eye_source=receipt['id']
@@ -75,7 +75,7 @@ class ResidentEyes(unittest.TestCase):
             self.assertEqual(meta['quiltSequence'],9)
             self.assertGreater(meta['ageSeconds'],120)
             self.assertTrue(meta['materialPending'] and meta['retained'])
-            self.assertIsNone(self.r.renderer_progress.accepted)
+            self.assertEqual(self.r.renderer_progress.seq,-1)
             self.assertIsNone(getattr(self.w,'articulation_observation',None))
             _,body,_=self.request(dict(self.first,renderedAt=time.time()))
             self.assertFalse(json.loads(body)['accepted'])
@@ -95,7 +95,7 @@ class ResidentEyes(unittest.TestCase):
         self.assertEqual(self.request(self.first)[0],200)
         second=self.source('2',91,time.time()-.5)
         self.assertFalse(self.request()[2]['latestSource'])
-        self.assertEqual(self.request(self.first)[0],409)
+        status,body,_=self.request(self.first);self.assertEqual(status,200);self.assertFalse(json.loads(body)['accepted'])
         self.assertEqual(self.request(second)[0],200)
         self.assertEqual(self.request()[2]['freshness'],'current')
         self.assertEqual(self.request(self.first)[0],409)
@@ -105,6 +105,19 @@ class ResidentEyes(unittest.TestCase):
         self.assertEqual(self.request()[0],503)
         self.assertIsNone(inference_observations.eye(self.r,time.time())[0])
 
+    def test_retained_late_actual_source_is_not_current(self):
+        second=self.source('2',91,time.time()-.2)
+        self.assertEqual(self.request(self.first)[0],200)
+        meta=self.request()[2];self.assertEqual(meta['sourceId'],self.first['id'])
+        self.assertTrue(meta['retained']);self.assertFalse(meta['latestSource'])
+        self.assertEqual(self.request(second)[0],200)
+        self.assertEqual(self.request(self.first)[0],409)
+        self.assertEqual(self.request()[2]['sourceId'],second['id'])
+    def test_older_material_same_body_clock_cannot_replace_newer_eye(self):
+        newer=self.source('2',90,time.time()-.1,quiltSeq=10)
+        self.assertEqual(self.request(newer)[0],200)
+        self.assertEqual(self.request(self.first)[0],409)
+        self.assertEqual(self.request()[2]['quiltSequence'],10)
     def test_same_body_clock_and_recovery_unknown_time(self):
         self.assertEqual(self.request(self.first)[0],200)
         updated=self.source('3',90,time.time()-.2)

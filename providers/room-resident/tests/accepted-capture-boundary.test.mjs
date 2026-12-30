@@ -63,3 +63,31 @@ test('native accepted-material yield has one scoped capture aperture, not a migr
  assert.ok(lastToken);
  console.log(JSON.stringify({acceptedBoundarySamples:n,lastClock:record.state.clock,quilt:record.state.quiltSurface.seq,finalQuilt:room.quiltPhysics.sequence}));
 });
+
+
+test('failed passive suffix exposes exact previously accepted prefix before invalidation',async t=>{
+ const context=new Proxy({},{get:()=>()=>({addColorStop(){}})});
+ const old=globalThis.document;globalThis.document={createElement:()=>({getContext:()=>context})};
+ t.after(()=>{globalThis.document=old});
+ const scene=new Scene(),room=buildBedroom(scene,{domElement:{dataset:{lite:'1'}},shadowMap:{}});
+ t.after(()=>room.dispose());
+ const body=buildBody(scene),q=new Sheet();
+ for(const row of [q.p,q.prev])for(const v of row){v.x+=1.5;v.y+=1;v.z+=1.5;}
+ q.mesh.refinement=0;q.mesh.refinementPhase=0;const xyz=quant(q.p);
+ const state={roomRevision:'neutral',portraitDigest:'f'.repeat(64),physicalEpoch:3,clock:17,x:2,z:1,yaw:.3,posture:'standing',outfit:'Pink',silk:true,
+    quiltSurface:{seq:0,revision:'neutral',operationId:'',positions:xyz,previous:xyz,dynamics:saveDynamics(q.mesh),materialClock:{attemptedSteps:0,acceptedSteps:0,acceptedAt:null}}};
+ body.update(state,state.clock);await room.updateAsync(state,{wall:0},body.fabricBody,true,()=>{});
+ let prefix=null,flushed=false;
+ state.clock+=4*H;body.update(state,state.clock);
+ const deliberate=Error('neutral suffix interruption');
+ await assert.rejects(room.updateAsync(state,{wall:4*H},body.fabricBody,true,event=>{
+  if(event?.acceptedBoundary){
+    if(prefix)throw deliberate;
+    prefix=structuredClone(event.checkpoint.quilt);
+  }
+ },null,error=>{
+  assert.equal(error,deliberate);assert.ok(prefix);assert.equal(room.writing,true);
+  assert.ok(prefix.materialClock.acceptedSteps>0);assert.ok(prefix.dynamics);flushed=true;
+ }),/neutral suffix interruption/);
+ assert.ok(flushed);assert.equal(room.writing,false);assert.equal(room.acceptedCaptureBoundary,null);
+});

@@ -45,6 +45,20 @@ class MaterialCheckpointTest(unittest.TestCase):
                 # Original final packet still advances the same accepted journal.
                 self.assertTrue(room_fabric.receive(self.w,final))
             finally:server.shutdown();thread.join()
+    def test_passive_final_packet_preserves_all_real_accepted_intervals(self):
+        first,final=self.fixture()
+        self.assertGreater(final['materialClock']['acceptedSteps'],first['quilt']['materialClock']['acceptedSteps'])
+        packet=dict(revision=first['revision'],physicalEpoch=first['physicalEpoch'],actionId='',quilt=final)
+        with self.w.db:
+            self.assertTrue(material_checkpoint.receive(self.w,packet))
+            self.w.persist()
+        q=self.w.s['quiltSurface'];self.assertEqual(q['materialClock'],final['materialClock'])
+        self.assertEqual(q['dynamics'],final['dynamics']);self.assertEqual(q['previous'],final['previous'])
+        self.assertIsNone(self.w.s.get('activity'))
+        self.assertFalse(material_checkpoint.receive(self.w,first))
+        other=world.World(self.path,now=101,silk=True)
+        try:self.assertEqual(other.s['quiltSurface'],q)
+        finally:other.db.close()
     def test_lost_ack_then_superseded_owner_retains_exact_float64_boundary(self):
         packet,_=self.fixture(shop=True)
         svc=SimpleNamespace(data=Path(self.temp.name),world=self.w,keys={'renderer':'renderer-neutral','owner':'owner-neutral','coach':'coach-neutral'},renderer_progress=SimpleNamespace(request=contextlib.nullcontext))

@@ -1322,7 +1322,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     if(writing)throw Error('Room transaction already in progress');
     return immediate(updateSteps(...args));
   }
-  async function updateAsync(state,clock,body,authority,present,transport){
+  async function updateAsync(state,clock,body,authority,present,transport,acceptedPrefixFailure){
     if(writing)throw Error('Room transaction already in progress');
     writing=true;
     try{
@@ -1336,6 +1336,8 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
         finally{acceptedCaptureBoundary=null;}
       });
     }catch(error){
+      try{await acceptedPrefixFailure?.(error);}
+      catch(issue){console.warn('Accepted room prefix not durably committed',issue.name);}
       textiles.invalidate();quiltPhysics.invalidate();
       throw error;
     }finally{writing=false;}
@@ -1534,7 +1536,6 @@ function buildRing(parent,{part,cylinder,box,brass,pack}){
     diffuser.emissiveIntensity=2.8*power;
   };
 }
-
 
 // Read the same accepted solve as the body report. The durable workshop
 // packet is throttled and can otherwise lag the hand by several frames.

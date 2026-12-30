@@ -150,7 +150,7 @@ def _bound_document(data,binding,*,verified_source=None):
     return json.dumps(doc,allow_nan=False,separators=(',',':')).encode()
 
 
-def save_retained(world,data,compressed,*,current=None):
+def save_retained(world,data,compressed,*,current=None,eye_viewer=None,eye_pins=None):
     # Trusted renderer only. One immutable physical source may serve any
     # number of independent owner shutters. Neither current state nor a
     # later owner request is used to recreate its geometry.
@@ -197,6 +197,19 @@ def save_retained(world,data,compressed,*,current=None):
                 raise ValueError('Expired retained source revision')
             os.replace(tmp,path)
             world.db.execute('INSERT OR IGNORE INTO owner_capture_sources VALUES(?,?)',(key,encoded))
+            if eye_viewer:
+                # A child may still encode this actual source when the next
+                # accepted material interval arrives. Keep it through real ACK.
+                world.db.execute("DELETE FROM owner_capture_source_deliveries WHERE viewer LIKE 'resident-eye:%' AND viewer<>?",(eye_viewer,))
+                if eye_pins is not None:
+                    # Actual transport slots, not a timer or arbitrary source
+                    # count: the displayed, in-flight, queued and encoding poses.
+                    keep=set(eye_pins)|{key}
+                    for item in world.db.execute('SELECT source FROM owner_capture_source_deliveries WHERE viewer=?',(eye_viewer,)).fetchall():
+                        if item[0] not in keep:world.db.execute('DELETE FROM owner_capture_source_deliveries WHERE viewer=? AND source=?',(eye_viewer,item[0]))
+                    for item in world.db.execute('SELECT id FROM owner_capture_sources ORDER BY rowid').fetchall():
+                        if item[0] in keep:capture_delivered(world.db,eye_viewer,item[0])
+                else:capture_delivered(world.db,eye_viewer,key)
     finally:Path(tmp).unlink(missing_ok=True)
     return rec
 

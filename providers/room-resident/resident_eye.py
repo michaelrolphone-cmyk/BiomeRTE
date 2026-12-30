@@ -20,6 +20,22 @@ def latest(world, portrait):
         return json.loads(row[0])
 
 
+def legacy_receipt(data, receipt):
+    """Recover epoch from the immutable archive, never assign a fresh pose time."""
+    if not receipt or 'physicalEpoch' in receipt:
+        return receipt
+    import capture_refinement
+    raw=capture_refinement.read_snapshot(data,receipt['digest'])
+    if hashlib.sha256(raw).hexdigest()!=receipt['digest'] or len(raw)!=receipt['bytes']:
+        raise ValueError('Retained eye archive changed')
+    doc=json.loads(raw);state=doc['state']
+    if (doc['requestId']!=receipt['id'] or state['clock']!=receipt['clock']
+          or state['roomRevision']!=receipt['roomRevision'] or state.get('portraitDigest')!=receipt['portraitDigest']
+          or doc['capturedAt']!=receipt['capturedAt'] or not state.get('physicalEpoch')):
+        raise ValueError('Retained eye authority unavailable')
+    return dict(receipt,physicalEpoch=state['physicalEpoch'],recovered=True,materialPending=True)
+
+
 def accept(service, frame, receipt, marker, now):
     """Compare and install atomically, including cold restores and late encodes."""
     world = service.world
@@ -55,6 +71,9 @@ def accept(service, frame, receipt, marker, now):
                   and previous.get('physicalEpoch') == receipt.get('physicalEpoch'))
     if same_epoch and previous.get('bodyClock',-math.inf) > receipt['clock']:
         raise ValueError('Older eye pose')
+    if same_epoch:
+        for old,new in ((previous.get('quiltSequence'),receipt.get('quiltSeq')),(previous.get('shopSequence'),receipt.get('shopSeq'))):
+            if type(old) is int and type(new) is int and new<old:raise ValueError('Older eye material boundary')
     same_pose = same_epoch and previous.get('bodyClock') == receipt['clock']
     recovered = receipt.get('recovered',False)
     accepted = receipt.get('poseAt',captured) if not recovered else None
@@ -88,7 +107,8 @@ def describe(service, now):
     current = (meta['roomRevision'] == world.s['roomRevision']
                and meta.get('physicalEpoch',world.s.get('physicalEpoch')) == world.s.get('physicalEpoch')
                and service.observer_safe(meta['roomRevision'],meta['screenView']))
-    pending = bool(meta['pending'] or work.get('pending'))
+    progress = getattr(service,'renderer_progress',None)
+    pending = bool(meta['pending'] or work.get('pending') or (progress and progress.snapshot().get('outstandingRequests')))
     # Same window as the existing local inference admission. A pending pose
     # remains last measured evidence, even immediately after its redraw.
     retained = (pending or not current or latest_id != meta['sourceId'] or meta['sameBodyPose'] or meta['recovered']

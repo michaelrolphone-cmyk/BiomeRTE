@@ -23,7 +23,7 @@ function fixture(mode){
     const document=await new Response(opts.body.stream().pipeThrough(new DecompressionStream('gzip'))).json();
     assert.deepEqual(document.eyeBoundary,{poseAt:100,recovered:mode==='recovered',materialPending:mode!=='ordinary'});
     calls.push(path);return {json:async()=>({id:'f'.repeat(32),clock:12,roomRevision:'r'})}},
-  console:{warn:(...args)=>warnings.push(args)},retainedCapture:null});
+  console:{warn:(...args)=>warnings.push(args)},retainedCapture:null,wardrobeCache:null,frameTiming:null,performance});
  vm.runInContext(code,ctx);
  return {state,boundary,snapshots,calls,warnings,run:()=>ctx.retainAcceptedCapture(state,mode==='recovered',mode==='intermediate'?boundary:null)};
 }

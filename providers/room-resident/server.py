@@ -1768,8 +1768,14 @@ class Handler(BaseHTTPRequestHandler):
             session=self.headers.get('X-Presentation-Session')
             if getattr(service,'presentation_session',None) and session!=service.presentation_session:
                 return self.reply(409,{'error':'expired capture source session'})
+            pins=self.headers.get('X-Eye-Source-Pins')
+            if pins is not None:
+                try:
+                    pins=json.loads(pins)
+                    if not isinstance(pins,list) or any(not isinstance(x,str) or not re.fullmatch('[a-f0-9]{32}',x) for x in pins):raise ValueError()
+                except (TypeError,ValueError):return self.reply(400,{'error':'invalid eye source pins'})
             receipt=capture_refinement.save_retained(w,service.data,self.body(capture_refinement.LIMIT),
-                current=lambda:session==getattr(service,'presentation_session',None))
+                current=lambda:session==getattr(service,'presentation_session',None),eye_viewer='resident-eye:'+session if session else None,eye_pins=pins)
             with w.lock:
                 latest=resident_eye.latest(w,service.portrait)
                 if latest:service.latest_eye_source=latest['id']
@@ -1788,15 +1794,18 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/eye' and self.headers.get('X-Eye-Source'):
                 if self.client_address[0]!='127.0.0.1':return self.reply(403)
                 marker=json.loads(self.headers['X-Eye-Source'])
-                with w.lock:
+                with w.lock,w.db:
                     session=self.headers.get('X-Presentation-Session')
                     if not session or session!=getattr(service,'presentation_session',None):
                         return self.reply(409,{'error':'expired resident eye session'})
                     try:
-                        latest=resident_eye.latest(w,service.portrait)
+                        # The producer's actual immutable source is authoritative,
+                        # not whichever material interval happened to arrive last.
+                        receipt=capture_refinement.retained(w.db,marker.get('id'))
                         legacy=getattr(service,'legacy_eye_receipt',None)
-                        if latest and 'physicalEpoch' not in latest and legacy and legacy['id']==latest['id']:latest=legacy
-                        accepted=resident_eye.accept(service,b,latest,marker,time.time())
+                        if receipt and 'physicalEpoch' not in receipt and legacy and legacy['id']==receipt['id']:receipt=legacy
+                        accepted=resident_eye.accept(service,b,receipt,marker,time.time())
+                        if receipt:capture_refinement.acknowledge_delivery(w.db,'resident-eye:'+session,receipt['id'],())
                     except ValueError as exc:return self.reply(409,{'error':str(exc)})
                     result=dict(accepted=accepted,sourceId=service.eye_material['sourceId'])
                 return self.reply(200,result)
