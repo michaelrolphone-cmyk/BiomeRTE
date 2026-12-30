@@ -3,7 +3,7 @@ import {immediate,resultOf,retainedRigReaction} from './textile_async.js';
 import * as T from 'three';
 import {PhysicalIslandSleep,islandBounds,supportedIsland} from './physical_sleep.js';
 import {H,CATCH_UP,poseStamp,sweepBreak,recoveryInterval,interpolatePose,collisionShapes,garmentSurface,interpolateCapsules,describeCollider,fingerCapsules} from './room_fabric.js';
-import {sweptBounds,coupleSurfacesSteps} from './textile_physics.js';
+import {stepClothSteps,sweptBounds,coupleSurfacesSteps} from './textile_physics.js';
 import {roomTextileSteps,recordRoomFull} from './room_textile_lod.js';
 import {roomAttention} from './physical_attention.js';
 import {Workshop} from './textile_shop.js';
@@ -460,7 +460,7 @@ export function textileController(root,catalog,items,sleepConfig={}){
    pending(state,now=performance.now()){
      if(!shop||!dirty||shop.epoch!==state.textiles?.epoch||packetRevision!==state.roomRevision||
         packetEpoch!==state.physicalEpoch||shop.observation.op!==(state.actionId||''))return;
-     if(!Number.isFinite(state.physicalRecoveryStep)&&!state.execution?.save&&now-lastSent<250&&!shop.observation.failed&&!shop.done&&rest<45)return;
+     if(!Number.isFinite(state.physicalRecoveryStep)&&now-lastSent<250&&!shop.observation.failed&&!shop.done&&rest<45)return;
      lastSent=now;
      return {revision:packetRevision,physicalEpoch:packetEpoch,physicalFrame:packetFrame,state:durable(),settled:island.sleeping};
    },

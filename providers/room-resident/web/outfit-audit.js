@@ -122,9 +122,13 @@ function joined(a,b,seams){
   return seams.some(s=>s.boundaryJoin&&((on(s.a,a)&&on(s.b,b))||(on(s.a,b)&&on(s.b,a))));
 }
 
-export function auditOutfit(meshes,seams,triangles){
+export function auditOutfit(meshes,seams,triangles,{collectSites=false}={}){
   const result={body:0,self:0,between:0,examples:{body:[],self:[],between:[]},degenerateSkin:0};
   const faces=[];
+  const sites=collectSites?new Map():null,materialFaces=collectSites?new Map():null;
+  const record=f=>{if(!sites||f.skin)return;const ids=sites.get(f.id)??new Set();for(const i of f.indices)ids.add(i);sites.set(f.id,ids);
+    const rows=materialFaces.get(f.id)??new Set();rows.add(f.index);materialFaces.set(f.id,rows);};
+  if(sites){result.materialSites=sites;result.materialFaces=materialFaces;}
   for(const {id,p,faces:fs} of meshes){
     const vertices=p.map(point=>Array.isArray(point)?point:[point.x,point.y,point.z]);
     if(!vertices.every(valid))throw RangeError('Invalid garment coordinates in '+id);
@@ -132,11 +136,14 @@ export function auditOutfit(meshes,seams,triangles){
       const t=Array.from(indices,i=>vertices[i]);
       if(t.length!==3||!t.every(valid))throw RangeError('Invalid garment face '+id+' '+index);
       const axis=projection(t);
-      if(axis<0)throw RangeError('Collapsed garment face '+id+' '+index);
+      if(axis<0){
+        if(!sites)throw RangeError('Collapsed garment face '+id+' '+index);
+        record({id,index,indices});continue;
+      }
       faces.push({id,index,indices,t,axis,bounds:box(t),order:faces.length});
     }
   }
-  if(!faces.length)throw RangeError('No garment triangles to audit');
+  if(!faces.length){if(sites?.size)return result;throw RangeError('No garment triangles to audit');}
   const root=tree(faces);
   function visit(node,b){
     if(!overlap(node.bounds,b.bounds))return;
@@ -144,7 +151,7 @@ export function auditOutfit(meshes,seams,triangles){
     for(const a of node.rows){
       if(a.order>=b.order||!overlap(a.bounds,b.bounds)||!crossing(a.t,b.t,a.axis))continue;
       const key=b.skin?'body':a.id===b.id?'self':'between';
-      result[key]++;
+      result[key]++;record(a);record(b);
       const out=result.examples[key];
       if(out.length<5)out.push({a:[a.id,a.index],b:[b.id,b.index],sewn:!b.skin&&joined(a,b,seams)});
     }
@@ -156,4 +163,36 @@ export function auditOutfit(meshes,seams,triangles){
     visit(root,{id:'skin',index,t,bounds:box(t),skin:true,order:Infinity});
   }
   return result;
+}
+
+
+// Exact endpoint receipt for the same live material transaction. A
+// constitutive/velocity update may not require a second geometric audit;
+// any change of actual geometry or topology requires a fresh audit.
+export function retainAuditEndpoint(meshes,audit){
+  if(audit.body||audit.self||audit.between||audit.materialSites?.size)return null;
+  return {audit,rows:meshes.map(m=>{
+    const xyz=new Float64Array(m.p.length*3);
+    for(let i=0;i<m.p.length;i++)m.p[i].toArray(xyz,i*3);
+    const indices=new Float64Array(m.faces.length*3);
+    for(let i=0;i<m.faces.length;i++){const f=m.faces[i];if(f.length!==3)return null;indices.set(f,i*3);}
+    return {mesh:m,faces:m.faces,id:m.id,revision:m.revision,material:m.material,xyz,indices};
+  })};
+}
+export function unchangedAuditEndpoint(receipt,meshes){
+  if(!receipt||receipt.rows.length!==meshes.length)return false;
+  for(let j=0;j<meshes.length;j++){
+    const m=meshes[j],r=receipt.rows[j];
+    if(!r||m!==r.mesh||m.faces!==r.faces||m.id!==r.id||m.revision!==r.revision||m.material!==r.material||
+       m.p.length*3!==r.xyz.length||m.faces.length*3!==r.indices.length)return false;
+    for(let i=0;i<m.faces.length;i++){
+      const f=m.faces[i],k=i*3;
+      if(f.length!==3||!Object.is(f[0],r.indices[k])||!Object.is(f[1],r.indices[k+1])||!Object.is(f[2],r.indices[k+2]))return false;
+    }
+    for(let i=0;i<m.p.length;i++){
+      const p=m.p[i],k=i*3;
+      if(!Object.is(p.x,r.xyz[k])||!Object.is(p.y,r.xyz[k+1])||!Object.is(p.z,r.xyz[k+2]))return false;
+    }
+  }
+  return true;
 }
