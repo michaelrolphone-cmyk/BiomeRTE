@@ -90,6 +90,8 @@ def run(args):
     if not 1 <= args.port <= 65535:
         raise ValueError("Invalid room port")
     bridge.HOST_PORT = args.port
+    os.environ["ANDROID_SDK_ROOT"] = str(args.sdk)
+    os.environ["ANDROID_HOME"] = str(args.sdk)
     os.environ["ROOM_INTERNET"] = "1" if args.internet else "0"
     phone = USB(secret(args.data, "phone"), "physical", args.serial)
     idle(args.data)
