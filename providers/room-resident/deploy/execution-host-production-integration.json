@@ -1,0 +1,25 @@
+{
+  "format": "room-host-production-integration/1",
+  "state": "source-built-neutral-only-no-deployment",
+  "parentSource": "6866405b38e46ab7fadde5fbbb09caebe17c3d43",
+  "sourceDigest": "bb60fdcbb14bdb1acdbd8c68c6d9e3a89639ec6421982e15969be7244afdb6cc",
+  "sourceFiles": 197,
+  "runtimePaths": {
+    "appearance.py": "7551e11a6840377ea1d60511e4e622686df4e787c13bff7ca96eb2c12b9fb4fe",
+    "execution_authority.py": "1444e5cf95f3447078f49955805ace046f25f4b45fafd43e16cf0f988aaf7140",
+    "execution_gateway.py": "590b50d6ff36f292e49fc208d115dfa822ea7111e0ff192f645bc3a6f6e802eb",
+    "execution_host.py": "10ab96ade4f7ea90b205578861443700dfba9384ffe1e4725f5fd6344447f437",
+    "execution_observations.py": "c79837706f6ecbdb6ad03097beca23b94297e48aac81a86f83c8982011a9edd6",
+    "execution_projection.py": "c8768a6ab59e1f8896cd30ad563220b6a0976e25d9572c520b1a0165d2b7ea9f",
+    "execution_service.py": "a83770bc23268ddf8e2d136015b86011bb841148c5099eb35d5f29d8822b30a4",
+    "execution_source_custody.py": "699ccfd9d118f2cadfdc4d2bd02401fb2c07e08347b2edb0087ae7766675f15d",
+    "execution_sources.py": "bb1777347f4a9f3a81425b8dd011bc56d8df210f58f30c45907453444f00673c",
+    "server.py": "a1c3645fcb7be82b52071e89e7184d013f0d7ca1186d56a8636cb3cc0b7f46ed",
+    "web/app.js": "544ccd65a47f4f9f7baf13abf19c86e2b0641690846cd1b86174de6a28e20b5b",
+    "world.py": "30f58a2841c6a3742c9dad9baee296793844ef727ff593cc2054bafdd762e0d1",
+    "tests/test_execution_custody.py": "ffbe187710e99a19cfdaa6bc66010fac749605072610e85a3745fa6e88e5cf9a"
+  },
+  "focusedNeutralTests": 6,
+  "actualEnrolledQualification": false,
+  "recoverableSide": "143f2c7024deb8dd7321eb23cdbfa4b921d09b3b"
+}
