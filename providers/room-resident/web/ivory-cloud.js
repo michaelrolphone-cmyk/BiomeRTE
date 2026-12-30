@@ -19,6 +19,7 @@ import {checkpointMesh,installCheckpointMesh,encodePhysicalValue,equalPhysicalVa
 import {requestFullResolution,inspectPhysicalLOD,recordLOD,wardrobePolicy,crossingSites} from './physical_lod.js';
 import {replaceChart,localResolution,trialDense,transferRepresentation,updateAcceptedDense,protectContacts,useFull,reduceDraft,denseBinding,installConstitutiveHistory,checkpointAdaptive,restoreAdaptive,interactiveResolution,interactiveLiftIssues} from './adaptive_garment.js';
 import {interactiveSkin,interactiveContactReceipt} from './physical_lod.js';
+import {fittedSupport} from './fitted_support.js';
 import {focusedSkin} from './focused_skin.js';
 
 
@@ -701,8 +702,8 @@ export function patternWear(sim){
                 maxCheckedFaces:Math.max(prior?.maxCheckedFaces??0,local.faces.length)};
               return local;
             };
-            const staticAudit=()=>{
-              const local=focus(),audit=auditOutfit(ms,seams,surfaceTriangles(local),{collectSites:true,patchSpacing:policy.spacingM/2});
+            const staticAudit=(collectBody=false)=>{
+              const local=focus(),audit=auditOutfit(ms,seams,surfaceTriangles(local),{collectSites:true,collectBody,patchSpacing:policy.spacingM/2});
               // A local disk certificate is only a geometric proof for
               // this actual trial. Failed patches and cross-patch pairs
               // still run the original exact intersection predicate.
@@ -723,6 +724,15 @@ export function patternWear(sim){
             }
             function repairFitted(ms,h,start,incoming){
               let workBoundJ=0,count=0,previousSelf=Infinity;
+              if(!stationarySkin){
+                const supported=fittedSupport(ms,start,incoming,velocityContacts,h,policy.passes,surface,constraints,staticAudit);
+                if(supported){
+                  finalAuditReceipt=retainAuditEndpoint(ms,supported.result);
+                  report.fittedContactAudit={body:supported.result.body,self:supported.result.self,between:supported.result.between,sites:[]};
+                  report.fittedSupport={articles:supported.checks,corrected:supported.corrected};
+                  return {workBoundJ,count:ms.reduce((n,m)=>n+m.p.length,0)};
+                }
+              }
               function restoreAffected(audit,expand){
                 const selected=new Map();
                 for(const m of ms){

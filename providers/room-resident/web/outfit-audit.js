@@ -122,7 +122,7 @@ function joined(a,b,seams){
   return seams.some(s=>s.boundaryJoin&&((on(s.a,a)&&on(s.b,b))||(on(s.a,b)&&on(s.b,a))));
 }
 
-export function auditOutfit(meshes,seams,triangles,{collectSites=false,patchSpacing=0}={}){
+export function auditOutfit(meshes,seams,triangles,{collectSites=false,collectBody=false,patchSpacing=0}={}){
   const result={body:0,self:0,between:0,examples:{body:[],self:[],between:[]},degenerateSkin:0};
   const faces=[],certificate=Number.isFinite(patchSpacing)&&patchSpacing>0?{spacingM:patchSpacing,certifiedFaces:0,patches:0,certifiedPatches:0,skippedPairs:0}:null;
   if(certificate)result.patchCertificate=certificate;
@@ -167,7 +167,7 @@ export function auditOutfit(meshes,seams,triangles,{collectSites=false,patchSpac
       const key=b.skin?'body':a.id===b.id?'self':'between';
       result[key]++;record(a);record(b);
       const out=result.examples[key];
-      if(out.length<5)out.push({a:[a.id,a.index],b:[b.id,b.index],sewn:!b.skin&&joined(a,b,seams)});
+      if((collectBody&&key==='body')||out.length<5)out.push({a:[a.id,a.index],b:[b.id,b.index],sewn:!b.skin&&joined(a,b,seams)});
     }
   }
   for(const f of faces)visit(root,f);
