@@ -249,8 +249,25 @@ export function denseBinding(origin,reduced,mesh,material,baseline){
    }));
    return {panels,baseline:Float64Array.from(referenceEdges,e=>e.base)};
  }
+ // Identify the exact original material support of a false physical
+ // chord. Do not enlarge every face sharing a vertex, and preserve welded
+ // seam identity across charts. Retained corner vertices are included.
+ function sourceSitesForFaces(faces){
+   const key=f=>[...f].sort((a,b)=>a-b).join(':');
+   const targets=new Set(),sites=new Set();
+   for(const n of faces){
+     const f=mesh.faces[n];if(!f)throw RangeError('Missing physical chart face');
+     targets.add(key(f));for(const i of f)sites.add(sourceIndex[i]);
+   }
+   for(const [id,{binding}] of reduced.charts){
+     const a=coarseNodes.get(id),b=denseNodes.get(id);
+     for(const [i,row] of binding.bindings)
+       if(targets.has(key(row.f.map(j=>a.get(j)))))sites.add(b.get(i));
+   }
+   return sites;
+ }
  const exact=update();
- return {dense,update,retained,sourceIndex,protect,supportAt,strainSites,advanceHistory,deviceHistoryDescriptor,checkpoint,evidence:{prepareMs:reduced.prepareMs,originalFaces:dense.faces.length,solverFaces:mesh.faces.length,originalNodes:dense.p.length,solverNodes:mesh.p.length,mass0,mass1,massErrorKg:Math.abs(mass1-mass0),seamDelta,...exact}};
+ return {dense,update,retained,sourceIndex,protect,supportAt,sourceSitesForFaces,strainSites,advanceHistory,deviceHistoryDescriptor,checkpoint,evidence:{prepareMs:reduced.prepareMs,originalFaces:dense.faces.length,solverFaces:mesh.faces.length,originalNodes:dense.p.length,solverNodes:mesh.p.length,mass0,mass1,massErrorKg:Math.abs(mass1-mass0),seamDelta,...exact}};
 }
 
 // Reconstruct the cut from accepted material addresses, not from the

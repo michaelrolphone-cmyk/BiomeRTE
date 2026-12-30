@@ -352,6 +352,16 @@ export function patternWear(sim){
       const m=a.binding?.dense??a.m,ids=audit.materialSites.get(m.id);
       if(ids?.size)issues.set(a,ids);
     }
+    if(issues.size)return issues;
+    if(built.articles.some(a=>a.binding)){
+      const ms=built.articles.map(a=>a.m);
+      const coarse=auditOutfit(ms,ms.flatMap(m=>m.links),surfaceTriangles(surface),{collectSites:true});
+      for(const a of built.articles){
+        const faces=coarse.materialFaces.get(a.m.id);
+        if(!faces?.size)continue;
+        issues.set(a,a.binding?a.binding.sourceSitesForFaces(faces):coarse.materialSites.get(a.m.id));
+      }
+    }
     return issues;
   }
   const copyLinks=(links,saved)=>{
@@ -544,6 +554,7 @@ export function patternWear(sim){
             api.report.roomIntegrity=Array.from(issues,([a,ids])=>({id:a.m.id,sites:ids.size}));
             return false;
           }
+          for(const a of built.articles)a.chordQualification={mesh:a.m,body:prior};
           qualified=true;publish();return true;
         }
         const dense=denseTrial();
@@ -630,7 +641,7 @@ export function patternWear(sim){
       if(interactive&&prior){
         const saved=built.articles.map(a=>({m:a.m,binding:a.binding,extra:a.extra,world:a.world,inv:a.inv,lod:a.lod,refineRoom:a.refineRoom}));
         const integrity=new Map(built.articles.map(a=>[a,new Set(a.lod?.integrity??[])]));
-        let fallback=false;
+        let fallback=false,acceptedSkin;
         try{
           // Active native grip/material addresses and local attention keep
           // original support. No dense global cloth-thickness veto in this tier.
@@ -654,6 +665,40 @@ export function patternWear(sim){
           }
           for(;;){
            const ms=built.articles.map(a=>a.m),seams=ms.flatMap(m=>m.links),shapes=[],handles=[];
+           // A valid dense lift does not imply its coarse straight
+           // collision triangles are valid on a curved body. Do not let
+           // a false chord create an impulse and then chase it through
+           // dense strain repair. Locate actual crossed material faces
+           // against the enrolled skin, before moving any native vertex.
+           if(built.articles.some(a=>a.binding&&(a.chordQualification?.mesh!==a.m||a.chordQualification?.body!==prior))){
+             acceptedSkin??=surfaceTriangles({...surface,p:surface.prev});
+             const audit=auditOutfit(ms,seams,acceptedSkin,{collectSites:true});
+             if(audit.materialFaces.size){
+               let refined=false;
+               for(const [a,local] of integrity){
+                 const faces=audit.materialFaces.get(a.m.id);
+                 if(!faces?.size)continue;
+                 if(!a.binding){fallback=true;continue;}
+                 const sites=a.binding.sourceSitesForFaces(faces),before=local.size;
+                 for(const i of sites)local.add(i);
+                 if(local.size===before){fallback=true;continue;}
+                 const wanted=new Set([...(a.lod?.required??[]),...local]);
+                 if(interactiveResolution(a,policy.spacingM,wanted,report)&&[...local].every(i=>a.binding.retained.has(i))){
+                   a.lod={...a.lod,integrity:new Set(local)};refined=true;
+                 }else{
+                   // The actual involved surface requires the authored
+                   // representation; unrelated articles retain their chart.
+                   full(a,'physical chord crossed actual enrolled skin',report);
+                   refined=true;
+                 }
+               }
+               report.chordRepairs=[...(report.chordRepairs??[]),{body:audit.body,self:audit.self,between:audit.between,sites:Array.from(audit.materialSites,([id,ids])=>[id,ids.size])}];
+               if(fallback||!refined){fallback=true;break;}
+               if(shouldYield?.())yield;
+               continue;
+             }
+             report.chordPrecondition={body:audit.body,self:audit.self,between:audit.between,faces:ms.map(m=>m.faces.length)};
+           }else report.chordPrecondition={reusedAccepted:true,faces:ms.map(m=>m.faces.length)};
           handContact(contact,groups(),shapes,handles,false);
           for(const h of handles){const a=built.articles.find(a=>a.m.id===h.id);
             if(a?.binding)h.binding.f=h.binding.f.map(i=>{const j=a.binding.retained.get(i);if(j===undefined)throw RangeError('Unresolved interactive grip support');return j;});
@@ -693,7 +738,7 @@ export function patternWear(sim){
           Object.assign(report,{result,solveMs:performance.now()-solve,profile,quality:'interactive-position',readings:ms.map(m=>({id:m.id,nodes:m.p.length,faces:m.faces.length,quality:'interactive-position',peakExtension:m.tension,forceEstimateN:m.contactEstimate?.forceN??0,skinNodes:m.contactNodes?.['resident-surface']?.size??0})),handles:handles.length,
             handleReceipts:handles.map(h=>({id:h.id,capacityN:h.capacityN,forceEstimateN:h.forceEstimateN,slipM:h.slipM}))});
           for(const {m,group} of built.articles){for(const side of ['L','R']){const n=m.contactNodes['hand'+side]?.size??0;if(n){contact.hitCount+=n;contact.reports[group.id]=(contact.reports[group.id]??0)+n;}}contact.total+=m.p.length;}
-          prior=surface.source;version++;publish();report.elapsedMs=performance.now()-start;report.rejected=false;report.accepted=true;break;
+          prior=surface.source;for(const a of built.articles)a.chordQualification={mesh:a.m,body:prior};version++;publish();report.elapsedMs=performance.now()-start;report.rejected=false;report.accepted=true;break;
           }
         }finally{
           if(!report.accepted)for(const [i,a] of built.articles.entries())Object.assign(a,saved[i]);

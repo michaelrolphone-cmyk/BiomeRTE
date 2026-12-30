@@ -33,6 +33,16 @@ test('static crossing and collapsed material are identified by exact authored ad
  const m={id:'cloth',p:[[0,0,0],[1,0,0],[0,1,0],[2,0,0],[2,0,0],[2,1,0]],faces:[[0,1,2],[3,4,5]]};
  const skin=[[[.1,.1,-1],[.1,.1,1],[.5,.1,0]]];
  const r=auditOutfit([m],[],skin,{collectSites:true});
- assert.ok(r.body>0);assert.deepEqual([...r.materialSites.get('cloth')].sort(),[0,1,2,3,4,5]);
+ assert.ok(r.body>0);assert.deepEqual([...r.materialSites.get('cloth')].sort(),[0,1,2,3,4,5]);assert.deepEqual([...r.materialFaces.get('cloth')].sort(),[0,1]);
  assert.throws(()=>auditOutfit([m],[],skin),/Collapsed garment face/);
+});
+
+test('crossed physical chord maps to its actual original material face support',()=>{
+ const a=curved('a'),r={adaptive:[]};assert.ok(interactiveResolution(a,.03,new Set(),r));
+ const f=a.m.faces.findIndex((f,i)=>{const p=a.binding.sourceSitesForFaces([i]);return p.size>3&&p.size<a.dense.p.length/2;});
+ assert.ok(f>=0);
+ const local=a.binding.sourceSitesForFaces([f]);
+ for(const i of a.m.faces[f])assert.ok(local.has(a.binding.sourceIndex[i]));
+ assert.ok(local.size<a.dense.p.length/2);
+ assert.ok(interactiveResolution(a,.03,local,r));assert.ok([...local].every(i=>a.binding.retained.has(i)));
 });

@@ -125,9 +125,10 @@ function joined(a,b,seams){
 export function auditOutfit(meshes,seams,triangles,{collectSites=false}={}){
   const result={body:0,self:0,between:0,examples:{body:[],self:[],between:[]},degenerateSkin:0};
   const faces=[];
-  const sites=collectSites?new Map():null;
-  const record=f=>{if(!sites||f.skin)return;const ids=sites.get(f.id)??new Set();for(const i of f.indices)ids.add(i);sites.set(f.id,ids);};
-  if(sites)result.materialSites=sites;
+  const sites=collectSites?new Map():null,materialFaces=collectSites?new Map():null;
+  const record=f=>{if(!sites||f.skin)return;const ids=sites.get(f.id)??new Set();for(const i of f.indices)ids.add(i);sites.set(f.id,ids);
+    const rows=materialFaces.get(f.id)??new Set();rows.add(f.index);materialFaces.set(f.id,rows);};
+  if(sites){result.materialSites=sites;result.materialFaces=materialFaces;}
   for(const {id,p,faces:fs} of meshes){
     const vertices=p.map(point=>Array.isArray(point)?point:[point.x,point.y,point.z]);
     if(!vertices.every(valid))throw RangeError('Invalid garment coordinates in '+id);
@@ -137,7 +138,7 @@ export function auditOutfit(meshes,seams,triangles,{collectSites=false}={}){
       const axis=projection(t);
       if(axis<0){
         if(!sites)throw RangeError('Collapsed garment face '+id+' '+index);
-        record({id,indices});continue;
+        record({id,index,indices});continue;
       }
       faces.push({id,index,indices,t,axis,bounds:box(t),order:faces.length});
     }
