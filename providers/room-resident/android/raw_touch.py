@@ -83,10 +83,16 @@ class Worker:
         self.thread=threading.Thread(target=self.run,daemon=True)
         self.thread.start()
 
-    def report(self,ident,ok,error=None):
-        with contextlib.suppress(OSError,ValueError,RuntimeError):
-            bridge.call(self.phone.token,'POST','/api/handset/raw-touch-result',
-                        json.dumps(dict(sessionId=ident,ok=ok,error=error)).encode(),'application/json')
+    def report(self,ident,ok,error=None,batch_id=None):
+        # Retry only the idempotent receipt, never the physical input.
+        while not self.stop.is_set() and self.lifecycle.ident==ident:
+            try:
+                code,_,_=bridge.call(self.phone.token,'POST','/api/handset/raw-touch-result',
+                    json.dumps(dict(sessionId=ident,ok=ok,error=error,batchId=batch_id)).encode(),'application/json')
+                if code in (200,409):return
+            except (OSError,ValueError,RuntimeError):pass
+            if not batch_id:return
+            self.stop.wait(.1)
 
     def run(self):
         previous=None
@@ -116,10 +122,17 @@ class Worker:
                     self.stop.wait(.1);continue
                 for batch in result.get('batches',[]):
                     if self.stop.is_set() or self.lifecycle.ident!=ident:break
+                    batch_id=batch.get('batchId')
                     try:
+                        if batch.get('physical'):
+                            # Real OS authorization at initial contact, independently of frame polling.
+                            import owner_display
+                            blocked,_=owner_display.protection(self.phone)
+                            if blocked:raise OSError('Native Android screen is protected or unavailable')
                         if not self.native:
                             # Recreate the input process only on a new actual press.
-                            if not batch['events'] or batch['events'][0]['phase']!='down':continue
+                            if not batch['events'] or batch['events'][0]['phase']!='down':
+                                self.report(ident,False,'Original touch unavailable',batch_id);continue
                             self.native=NativeTouch(self.phone,self.jar)
                         completed=False
                         for row in batch['events']:
@@ -127,11 +140,11 @@ class Worker:
                             if batch.get('display'):self.native.send(row,batch['display'])
                             else:self.native.send(row)
                             completed|=row['phase'] in ('up','cancel')
-                        if completed:self.report(ident,True)
+                        self.report(ident,True,batch_id=batch_id)
                     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as exc:
                         if self.native:
                             self.native.cancel();self.native.close();self.native=None
-                        self.report(ident,False,'Android raw touch not accepted')
+                        self.report(ident,False,'Android raw touch not accepted',batch_id)
                         print('Manual native input:',type(exc).__name__,flush=True)
         finally:
             if self.native:self.native.cancel();self.native.close()

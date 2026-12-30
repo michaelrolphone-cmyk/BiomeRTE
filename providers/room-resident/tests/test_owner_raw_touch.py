@@ -15,7 +15,9 @@ class OwnerRawTouchTests(unittest.TestCase):
     def send(self,rows,gesture='gesture1',view='screen0',private=False):
         self.inbox.submit(self.w,dict(tab='tab1',gesture=gesture,view=view,events=rows),private)
     def next(self):
-        return self.inbox.take('session0')['batches'][0]['events']
+        batch=self.inbox.take('session0')['batches'][0]
+        self.assertTrue(self.inbox.receipt('session0',batch['batchId'],True))
+        return batch['events']
     def test_stream_retains_path_timing_multiple_fingers_and_view_transitions(self):
         a=[row('down',111,10.2)]
         self.send(a);self.assertEqual(self.next(),a)
@@ -29,11 +31,14 @@ class OwnerRawTouchTests(unittest.TestCase):
         self.assertEqual(self.next()[0]['id'],99)
         self.inbox.cancel()
         self.assertEqual(self.next()[0]['phase'],'cancel')
-    def test_cancel_on_resume_even_if_up_is_queued(self):
+    def test_return_preserves_queued_up_before_native_release(self):
         self.send([row('down',1,1)]);self.next()
         self.send([row('up',1,5000)])
-        self.inbox.cancel()
-        self.assertEqual(self.next()[0]['phase'],'cancel')
+        self.assertFalse(self.inbox.request_return())
+        self.assertEqual(self.next()[0]['phase'],'up')
+        self.assertTrue(self.inbox.return_ready())
+        self.inbox.finish_return()
+        self.assertFalse(self.inbox.return_requested)
     def test_owner_and_session_and_private_initial_view(self):
         self.w.s['paused']=False
         with self.assertRaises(ValueError):self.send([row('down',1,1)])

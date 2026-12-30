@@ -16,7 +16,7 @@ try{
 async function exercise(code,check){
   const page=await browser.newPage({viewport:{width:400,height:850}});
   const html=web('index.html').match(/<section id="display"[^>]*>[\s\S]*?<\/section>/)[0].replace(' hidden','');
-  await page.setContent('<style>'+web('room.css')+' #glass{flex:none;width:360px;height:640px}</style>'+html);
+  await page.setContent('<style>'+web('room.css')+' #glass{flex:none;width:360px;height:640px}</style><button id=pause>Take control</button><div id=action></div>'+html);
   const part=(start,end)=>{
     const i=code.indexOf(start),j=code.indexOf(end,i);
     assert(i>=0&&j>i,start);
@@ -33,7 +33,7 @@ async function exercise(code,check){
     const $=selector=>document.querySelector(selector);
     const tab='display',source=false,hosted=false,localDisplay=false,refreshPlay=()=>{},key='test';
     function tikTokControls(){refreshTikTok=()=>{}}
-    let s={paused:true,screen:true,snapshotAt:0,handset:{device:'play',package:'test.app',apps:[],rawTouch:true}};
+    let s={paused:true,screen:true,snapshotAt:0,handset:{device:'physical',physical:true,package:'test.app',apps:[],rawTouch:true}};
     let screenUrl,screenView,transport,fixture,seq=0,texture,poll;
     const updateTexture=img=>{texture=!!img};
     const requests=[];
@@ -41,6 +41,7 @@ async function exercise(code,check){
       if(path==='/api/state')return Response.json(fixture);
       if(path==='/api/observer'&&JSON.parse(req.body).snapshot)return poll;
       if(path==='/api/screen.png')return poll;
+      if(path==='/api/pause'){const {paused}=JSON.parse(req.body);requests.push({paused});return Response.json({paused,requestedPaused:paused,returning:false});}
       if(path!=='/api/phone-control')throw Error('Unexpected request');
       requests.push(JSON.parse(req.body));
       return new Response();
@@ -69,7 +70,7 @@ async function exercise(code,check){
     }
     const gap=()=>send({view:null,waiting:true,stale:true,blocked:'unavailable'},[]);
     function shown(v){return screenView===v&&!img.hidden&&img.complete&&img.naturalWidth&&stale.hidden}
-    phoneControls();phoneStream(true);
+    phoneControls();bindOwnerControl();phoneStream(true);
   `});
   const results=await page.evaluate(async()=>{
     async function sample(race){
@@ -99,13 +100,19 @@ async function exercise(code,check){
   const rect=await page.locator('#screen').boundingBox();
   const click=(x,y)=>page.mouse.click(rect.x+x*rect.width/1000,rect.y+y*rect.height/1000);
   await click(852,495);
-  assert.equal(await page.evaluate(()=>requests.length),0);
+  assert.equal(await page.evaluate(()=>requests.flatMap(r=>r.events||[]).filter(e=>e.phase==='down').length),1);
+  // Return/take accepts owner request without paired display or a state poll.
+  await page.locator('#pause').click();
+  await page.waitForFunction(()=>!ownerPaused());
+  await page.locator('#pause').click();
+  await page.waitForFunction(()=>ownerPaused());
+  assert.deepEqual(await page.evaluate(()=>requests.filter(r=>'paused' in r).map(r=>r.paused)),[false,true]);
   const until=condition=>page.waitForFunction(condition,null,{timeout:2000});
   await page.evaluate(()=>send({package:'android'}));
   await until(()=>shown(view(seq)));
   await click(852,495);await click(852,772);
-  const taps=await page.evaluate(()=>requests.flatMap(r=>r.events).filter(e=>e.phase==='down'));
-  assert.deepEqual(taps.map(e=>[Math.round(e.x),Math.round(e.y)]),[[852,495],[852,772]]);
+  const taps=await page.evaluate(()=>requests.flatMap(r=>r.events||[]).filter(e=>e.phase==='down'));
+  assert.deepEqual(taps.map(e=>[Math.round(e.x),Math.round(e.y)]),[[852,495],[852,495],[852,772]]);
   await page.mouse.move(rect.x+100,rect.y+150);await page.mouse.down();
   await page.evaluate(async()=>{
     fixture={...s,snapshotAt:seq+.01,handset:{...s.handset,view:view(seq+100)}};
