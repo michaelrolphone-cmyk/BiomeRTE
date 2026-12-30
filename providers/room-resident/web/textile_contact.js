@@ -26,14 +26,23 @@ function topology(m,inv,edges){
 }
 // Compute each vertex sweep once. Faces and edges use the exact union
 // of the incident vertex sweeps, including both endpoints and thickness.
-function refitPoints(o){
+function refitPoints(o,compare=false){
+ let same=compare&&o.streamReady;
+ // Any partial refit (capsules, import, cover lists) invalidates this
+ // certificate. Only a complete streamed refit can publish it again.
+ o.streamReady=false;
  const {m,r,points}=o;
  for(let i=0;i<points.length;i++){
    const t=points[i],a=m.prev[i],b=m.p[i];
-   t.x0=Math.min(a.x,b.x)-r;t.x1=Math.max(a.x,b.x)+r;
-   t.y0=Math.min(a.y,b.y)-r;t.y1=Math.max(a.y,b.y)+r;
-   t.z0=Math.min(a.z,b.z)-r;t.z1=Math.max(a.z,b.z)+r;
+   const x0=Math.min(a.x,b.x)-r,x1=Math.max(a.x,b.x)+r,
+         y0=Math.min(a.y,b.y)-r,y1=Math.max(a.y,b.y)+r,
+         z0=Math.min(a.z,b.z)-r,z1=Math.max(a.z,b.z)+r;
+   if(same&&Object.is(x0,t.x0)&&Object.is(x1,t.x1)&&Object.is(y0,t.y0)&&
+      Object.is(y1,t.y1)&&Object.is(z0,t.z0)&&Object.is(z1,t.z1))continue;
+   same=false;
+   t.x0=x0;t.x1=x1;t.y0=y0;t.y1=y1;t.z0=z0;t.z1=z1;
  }
+ return same;
 }
 function refitFaces(o){
  for(const t of o.tris){
@@ -272,9 +281,20 @@ function sewnNeighbor(A,B,trial){
  return rows.some(([a,b])=>a.every(i=>A.ids.includes(i))&&b.every(i=>B.ids.includes(i)));
 }
 function contact(A,B,report,touch,witness){
+ // A reject-only local construction query may restrict expensive CCD
+ // to the actual changed material primitives. It never certifies a
+ // complete state; the caller must run the full query for acceptance.
+ const changed=report.trial?.rejectOnlyChanged;
+ if(changed&&!A.ids.some(i=>changed.get(A.owner.m)?.has(i))&&!B.ids.some(i=>changed.get(B.owner.m)?.has(i)))return;
  if(sewnNeighbor(A,B,report.trial))return;
  const toi=sweep(A,B,report.trial,witness);if(toi===undefined)return;
  const a=A.owner,b=B.owner;
+ if(report.trial?.intrinsicContact&&Number.isFinite(report.trial.intrinsicContact.distance(a.m,A.ids,w.slice(0,A.ids.length),b.m,B.ids,w.slice(A.ids.length),a.r+b.r))){
+   // A proven continuous material neighborhood is not a separate
+   // layer. The independent proper crossing audit and real bending
+   // response still apply; this changes no nonlocal contact clearance.
+   report.intrinsicLocal=(report.intrinsicLocal??0)+1;return;
+ }
  if(a===b&&samePatch(A,B)){
    if(witness&&toi===0&&witness.gap<=a.r+b.r+tol)witness.skip=true;
    return;
@@ -417,9 +437,9 @@ export function retainContactOrder(mesh,identity){
  const o=cache.get(mesh);
  if(!identity||mesh.kinematicSurface||contactOrderIdentity(mesh)!==identity||!o)return false;
  o.generation=null;o.lists=new WeakMap();
- refitPoints(o);refitFaces(o);refitEdges(o);
- update(o.triTree);update(o.edgeTree);
- if(o.triPack)refreshPacked(o.triPack);if(o.edgePack)refreshPacked(o.edgePack);
+ // This runs before the new positions are applied. Every query reads
+ // the current sweep before using the hierarchy, so defer that refit.
+ o.streamReady=false;
  return true;
 }
 export function exportContactOrder(mesh){
@@ -498,7 +518,8 @@ export function importContactOrder(mesh,constraints,order){
  }
  if(order.edges!==null){
    o.edgeTree=threaded(buildOrdered(order.edges.map(i=>o.edges[i])));
-   refitPoints(o);refitEdges(o);update(o.edgeTree);
+   if(!o.triTree)refitPoints(o);
+   refitEdges(o);update(o.edgeTree);
  }
 }
 function update(node){
@@ -564,12 +585,15 @@ function updateStreaming(o,edges){
  if(edges&&o.edges.length>=128)refreshPacked(o.edgePack??=packedTree(o.edgeTree,o.edges.length));
 }
 function refitSurface(o,stream,isolated=false){
- refitPoints(o);refitFaces(o);refitEdges(o);
+ // The swept bounds are the entire input to this hierarchy. A changed
+ // direction of travel inside an identical box still runs fresh CCD.
+ if(refitPoints(o,stream)){o.streamReady=true;return;}
+ refitFaces(o);refitEdges(o);
  if(!stream&&o.generation&&o.points.every(p=>covers(p.cover,p)))return;
  // Sorted copies preserve the original order used by capsule contact.
  o.triTree??=threaded(build(o.tris.slice()));o.edgeTree??=threaded(build(o.edges.slice()));
  if(stream){
-   updateStreaming(o,true);
+   updateStreaming(o,true);o.streamReady=true;
    return;
  }
  // Padding affects only search reuse. Exact swept bounds decide admission.
@@ -698,7 +722,7 @@ function pairs(a,b,edges,report){
  }
 }
 export function softContacts(meshes,constraints,dt,profile,trial,partition,collectOnly=false,collectActive=false){
- const owners=[],report=diagnostics(dt);if(collectActive)report.collectActive=true;report.trial=trial;report.collectOnly=collectOnly;report.witnesses=[];
+ const owners=[],report=diagnostics(dt);if(collectActive||(collectOnly&&trial?.collectActive===true))report.collectActive=true;report.trial=trial;report.collectOnly=collectOnly;report.witnesses=[];
  // A high-resolution moving surface can invalidate tens of thousands
  // of slots per projection. Stream exact BVH queries for this coupled
  // solve instead. The threshold changes storage only, never pair count.
@@ -898,4 +922,3 @@ export function projectCapsules(m,shapes,inv,dt,touch,collectOnly=false,collectA
  }
  return report;
 }
-

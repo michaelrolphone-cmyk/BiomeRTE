@@ -245,11 +245,20 @@ export function coupledSeamPacket(meshes,links){
  return concat([words(columns),words(seams)]);
 }
 
+// invalidate(dense) replaces the shell whenever its material chart changes.
+// Only the topology packet needs the per-face material index vector. The
+// two warm modes retain the table and transmit just its checked length.
+const fineMaterialCounts=new WeakMap();
 export function fineHistoryPacket(index,fine,mode,token=0,base=0,keep=[]){
  if(!fine||!mode)return command(277,{n:index});
- const shell=constraints(fine.dense),materials=[],lookup=new Map();
- const ids=shell.tris.map(t=>{if(!lookup.has(t.response)){lookup.set(t.response,materials.length);materials.push(t.response);}return lookup.get(t.response);});
- const chunks=[command(277,{n:index,h:fine.dense.p.length,f:shell.tris.length,materials:materials.length,incidents:fine.rows.length,passes:mode}),words([token,base,keep.length]),words(keep)];
+ const shell=constraints(fine.dense);
+ let count=fineMaterialCounts.get(shell),materials,ids;
+ if(mode===1||count===undefined){
+   const lookup=new Map();materials=[];
+   ids=shell.tris.map(t=>{if(!lookup.has(t.response)){lookup.set(t.response,materials.length);materials.push(t.response);}return lookup.get(t.response);});
+   count=materials.length;fineMaterialCounts.set(shell,count);
+ }
+ const chunks=[command(277,{n:index,h:fine.dense.p.length,f:shell.tris.length,materials:count,incidents:fine.rows.length,passes:mode}),words([token,base,keep.length]),words(keep)];
  if(mode===1||mode===3)chunks.push(doubles(fine.initial));
  if(mode===1){
    for(const r of fine.rows){
