@@ -2255,6 +2255,13 @@ class Handler(BaseHTTPRequestHandler):
                 if get:return self.reply(200,{'instructions':resident_interface.read_personality_instructions(service.data)})
                 if verb=='POST':
                     edit=self.data(131072)
+                    if edit=={'operation':'read-quinn-model'}:
+                        import quinn_model
+                        return self.reply(200,quinn_model.status(service.data,getattr(service,'quinn_controller',None)))
+                    if set(edit)=={'operation','generation','model'} and edit['operation']=='select-quinn-model':
+                        import quinn_model
+                        try:return self.reply(200,quinn_model.select(service.data,edit['model'],edit['generation'],getattr(service,'quinn_controller',None)))
+                        except ValueError as exc:return self.reply(409,{'error':str(exc)})
                     if edit=={'operation':'read-quinn-config'}:
                         import quinn_config
                         return self.reply(200,quinn_config.Store(service.data).status())
