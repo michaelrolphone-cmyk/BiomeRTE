@@ -187,7 +187,7 @@ export function cutOrigin(snapshot,state){
   // The durable format owns the original material charts and their full
   // physical history. Bind those directly, without remeasuring this pose.
   if(pattern?.format==='wardrobe-interactive-source/1'){
-    const row=decode(pattern);return mergeInteractivePattern(row.anchor,row.patch);
+    const row=decode(pattern);return mergeInteractivePattern(row.anchor,row.patch,{skin:decode(snapshot.payload.body.native.native.skin)});
   }
   if(pattern?.format==='wardrobe-physical/1')return decode(pattern);
   const raw=pattern?.cut;
@@ -239,7 +239,7 @@ export async function restorePhysical(ctx,snapshot){
   requireState(snapshot?.format===format&&same(snapshot.identity,identity(ctx.state)),'world boundary');
   const data=decode(snapshot.payload);
   const cloth=data.body?.native?.garments?.textiles,compact=cloth?.pattern?.format==='wardrobe-interactive-source/1';
-  if(compact)cloth.pattern=mergeInteractivePattern(cloth.pattern.anchor,cloth.pattern.patch);
+  if(compact)cloth.pattern=mergeInteractivePattern(cloth.pattern.anchor,cloth.pattern.patch,data.body.native.native);
   requireState(data.quilt.sheet?data.quilt.seq>=(ctx.state.quiltSurface?.seq??0):!ctx.state.silk,'stale quilt');
   const saved=ctx.state.textiles;
   requireState(saved?data.textiles.shop?.epoch===saved.epoch&&data.textiles.shop.seq>=saved.seq:
@@ -464,15 +464,30 @@ export function interactivePatternAnchor(full){
  return {format:'wardrobe-interactive-anchor/1',signature:full.signature,addresses:full.addresses,skinOrder:full.skinOrder,
   entries:full.entries.map(e=>({slot:e.slot,itemId:e.itemId,itemKey:e.itemKey,material:e.material,draft:e.draft,adaptive:{format:e.adaptive.format,binding:e.adaptive.binding,fine:e.adaptive.fine}}))};
 }
-export function mergeInteractivePattern(anchor,patch){
+export function mergeInteractivePattern(anchor,patch,native=null){
  if(anchor?.format!=='wardrobe-interactive-anchor/1'||patch?.format!=='wardrobe-interactive-pattern/1'||anchor.signature!==patch.signature||anchor.entries.length!==patch.entries.length)
   throw Error('Interactive wardrobe anchor mismatch');
- const {priorAddresses,...dynamic}=patch;
- if(priorAddresses){
-  if(!(priorAddresses instanceof Uint32Array)||priorAddresses.length!==anchor.addresses.length)throw Error('Interactive skin source addresses changed');
+ const {priorAddresses,priorAddressOrder,skinNativeUnitM,skinPreviousF32,skinPreviousUnitM,...dynamic}=patch;
+ if(skinNativeUnitM!==undefined){
+  const B=native?.skin?.B,unit=skinNativeUnitM;
+  if(!(B instanceof Float32Array)||!(unit>0)||!Number.isFinite(unit))throw Error('Missing exact native skin coordinate source');
+  dynamic.positions=Array.from(anchor.addresses,key=>{
+   if(12*key+2>=B.length)throw Error('Changed native skin address');
+   return new T.Vector3(B[12*key]*unit,B[12*key+1]*unit,B[12*key+2]*unit);
+  });
+ }
+ if(skinPreviousF32){
+  const unit=skinPreviousUnitM;
+  if(!(skinPreviousF32 instanceof Float32Array)||skinPreviousF32.length!==3*anchor.addresses.length||!(unit>0)||!Number.isFinite(unit))throw Error('Invalid exact previous skin units');
+  dynamic.previous=Array.from({length:anchor.addresses.length},(_,i)=>new T.Vector3(skinPreviousF32[3*i]*unit,skinPreviousF32[3*i+1]*unit,skinPreviousF32[3*i+2]*unit));
+ }
+ if(priorAddressOrder!==undefined&&priorAddressOrder!=='anchor')throw Error('Invalid retained skin address order');
+ const order=priorAddressOrder==='anchor'?anchor.addresses:priorAddresses;
+ if(order){
+  if(!(order instanceof Uint32Array)||order.length!==anchor.addresses.length)throw Error('Interactive skin source addresses changed');
   const index=new Map(Array.from(anchor.addresses,(key,i)=>[key,i]));
-  dynamic.prior=new Map(Array.from(priorAddresses,key=>{
-   if(!index.has(key))throw Error('Unknown interactive skin address');return [key,patch.positions[index.get(key)].clone()];
+  dynamic.prior=new Map(Array.from(order,key=>{
+   if(!index.has(key))throw Error('Unknown interactive skin address');return [key,dynamic.positions[index.get(key)].clone()];
   }));
   if(dynamic.prior.size!==index.size)throw Error('Duplicate interactive skin address');
  }

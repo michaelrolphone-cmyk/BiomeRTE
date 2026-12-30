@@ -2470,7 +2470,7 @@ async function mount(){
     const decoded=row.binaryBytes?decodePhysicalBinary(row.binaryBytes):decodePhysicalValue(JSON.parse(row.interactive?.patchBlob??row.blob));
     if(row.interactive){
       const anchor=decodePhysicalValue(JSON.parse(row.interactive.anchorBlob)),patch=decoded.pattern;
-      decoded.pattern=mergeInteractivePattern(anchor,patch);
+      decoded.pattern=mergeInteractivePattern(anchor,patch,decoded.native);
     }
     wardrobeRestoreTiming={restoreReadMs,restoreDecodeMs:performance.now()-decodeStart};
     return {...state,clock:row.frameClock,physicalRecoveryPose:row.pose,physicalRecoveryReconstructed:true,physicalRecoveryRestored:true,
