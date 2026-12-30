@@ -45,11 +45,24 @@ export function reduceDraft(draft,material,ratio,extraProtected=new Map(),resolu
        if(a!==b){changed=add(aid,A[i])||changed;changed=add(bid,B[i])||changed;}
      }
    }
+   if(changed)continue;
+   for(const chart of charts.values()){
+     const {p,coarse}=chart;
+     if(chart.binding)continue;
+     const panel={pattern:{faces:p.faces,uv:p.uv},used:new Set(p.faces.flat())};
+     try{chart.binding=bindSewnChart(panel,p.p.map(q=>new Vector3(...q)),coarse);}
+     catch(error){
+       // A numerical chart contraction can expose an authored boundary
+       // point which the resulting triangles cannot represent. Retain
+       // that actual material address (and its paired partner on the next
+       // seam closure pass) rather than inventing an extrapolated position.
+       if(!paired||!Array.isArray(error.materialAddresses))throw error;
+       let recovered=false;for(const i of error.materialAddresses)recovered=add(p.id,i)||recovered;
+       if(!recovered)throw error;
+       changed=true;
+     }
+   }
    if(!changed)break;
- }
- for(const {p,coarse} of charts.values()){
-   const panel={pattern:{faces:p.faces,uv:p.uv},used:new Set(p.faces.flat())};
-   charts.get(p.id).binding=bindSewnChart(panel,p.p.map(q=>new Vector3(...q)),coarse);
  }
  return {draft:sewnDraft(draft,panels,charts),charts,prepareMs:performance.now()-start};
 }

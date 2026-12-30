@@ -538,6 +538,16 @@ export function bindSewnChart(panel,reference,coarse,{baseOverride,sewnBoundary,
  for(const t of triangles)for(const i of t.f)if(!incident.has(i)&&t.det)incident.set(i,t);
  const tangent=V(),bitangent=V(),normal=V(),offset=V(),point=V();
  const used=[...panel.used],hits=chartHits(used,panel.pattern.uv,triangles,periodU);
+ // A coarsened boundary must still address every original material
+ // coordinate. Report all uncovered source addresses together so the
+ // paired physical chart can retain exactly the necessary points.
+ if(!nearestMaterial){
+   const missing=used.filter(i=>!hits.has(i)&&!(retained.has(i)&&incident.has(retained.get(i))));
+   if(missing.length){
+     const error=new RangeError('Dense source lies outside reconstructed material chart at '+missing[0]);
+     error.materialAddresses=missing;throw error;
+   }
+ }
  for(const i of used){
    const coord=panel.pattern.uv[i];
    let {hit,weights}=hits.get(i)??{};

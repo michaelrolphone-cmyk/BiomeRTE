@@ -27,3 +27,11 @@ test('paired straight material seams condense only in physical interactive repre
  restored.binding.update(false);
  assert.deepEqual(restored.binding.dense.p,binding.dense.p);assert.deepEqual(restored.binding.dense.prev,binding.dense.prev);
 });
+
+import {bindSewnChart} from '../web/wardrobe_textiles.js';
+test('uncovered authored material addresses are identified together, never extrapolated',()=>{
+ const uv=[[0,0],[1,0],[0,1],[1,1],[.9,.9]],reference=uv.map(([x,y])=>new Vector3(x,y,0));
+ const panel={pattern:{uv,faces:[[0,1,2],[1,3,4],[2,4,3]]},used:new Set([0,1,2,3,4])};
+ const coarse={uv:uv.slice(0,3),sites:[0,1,2],faces:[[0,1,2]]};
+ assert.throws(()=>bindSewnChart(panel,reference,coarse),e=>e instanceof RangeError&&e.materialAddresses.length===2&&e.materialAddresses.includes(3)&&e.materialAddresses.includes(4));
+});
