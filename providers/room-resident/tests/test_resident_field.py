@@ -328,6 +328,50 @@ class Coordination(unittest.TestCase):
         self.check("inserted")
         self.assertEqual(self.f.view()["deferredFieldDirection"]["fieldOutcome"]["status"],"inserted")
 
+    def test_native_field_readback_blocks_same_goal_room_only_selection(self):
+        # Actual rev14: local authoring completed and native field edit was
+        # admitted at 6523.867 while the body was independently idle. A room
+        # decision started at 6524.307, before exact field receipt 6526.643.
+        # Exercise the real World.begin independent Android ownership path,
+        # with a pending native material proposal and no Android device.
+        import sensenova_android as hybrid
+        import sensenova_manual as motor
+        self.choose("form",delayed=True,physical=True)
+        physical=dict(self.w.physical_work(),pending=True)
+        with patch.object(self.w,"physical_work",return_value=physical):
+            self.wait()
+        pending=self.w.s.get("residentPendingAndroid")
+        self.assertIsNotNone(pending)
+        self.assertIsNone(self.w.s.get("activity"))
+        self.assertTrue(pending["independentAndroid"])
+        self.assertNotIn("fieldAuthor",self.f.mind)
+        self.assertEqual(pending["id"],self.operation)
+        self.assertEqual(nova._field_dependency(self.w,self.f.mind["novaGoal"]),
+                         dict(operation=self.operation,phase="awaiting native field readback"))
+        other=deepcopy(self.f.mind["novaGoal"]);other["id"]="unrelated-goal"
+        self.assertIsNone(nova._field_dependency(self.w,other))
+        observed=self.f.view()
+        calls=len(self.f.calls)
+        with patch.object(motor,"readiness",return_value={"eyeMatchesRoom":True}), \
+             patch.object(hybrid,"capture",side_effect=AssertionError("No unrelated room selection")) as capture:
+            self.assertEqual(self.f.choose("unused"),"awaiting native field readback")
+            self.assertEqual(self.f.choose("unused"),"awaiting native field readback")
+            capture.assert_not_called()
+        self.assertEqual(len(self.f.calls),calls)
+        self.assertEqual(self.f.view(),observed)
+        command=self.f.pair(self.ui)
+        self.assertEqual(command["id"],self.operation)
+        self.assertIsNone(self.f.pair(self.ui))
+        self.ack(command)
+        self.check("inserted")
+        self.assertIsNone(nova._field_dependency(self.w,self.f.mind["novaGoal"]))
+        self.assertIsNone(self.f.pair(dict(self.ui,afterReceipt=self.operation)))
+        # Release exactly this same goal once, with actual receipt context.
+        # The following model is free to choose no action or any real action.
+        self.assertEqual(self.f.choose("No physical input"),"yielded")
+        self.assertEqual(self.f.calls[-1]["state"]["goalEpisode"]["steps"][-1]["fieldResult"],
+                         dict(mode="replace",status="inserted",submitted=False))
+
     def test_real_editor_invalidation_still_settles_deferred_proposal(self):
         self.choose(delayed=True,physical=True)
         with self.w.lock,self.w.db:

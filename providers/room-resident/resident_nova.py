@@ -963,6 +963,13 @@ def step(service, provider=None):
             return "asleep"
         if g.get("state") != "active" or service.stop.is_set() or w.s["paused"]:
             return "idle"
+        # One language operation owns both authorship and the subsequent
+        # native editor write. The body may legitimately be idle while that
+        # exact Android operation is pending independently. Do not switch
+        # this goal to a room-only selector before the write's receipt.
+        dependency = _field_dependency(w, g)
+        if dependency and dependency["phase"] == "awaiting native field readback":
+            return dependency["phase"]
         occupied = _occupied(w)
         if occupied:
             if not _independent_android(w) or not hybrid.readiness(service)["matched"]:
@@ -977,6 +984,9 @@ def step(service, provider=None):
     with w.lock, w.db:
         if not _current(service, stamp):
             return "superseded"
+        dependency = _field_dependency(w, _goal(w))
+        if dependency and dependency["phase"] == "awaiting native field readback":
+            return dependency["phase"]
         mixed=hybrid.capture(service,resident=True)
         mixed["_fieldLanguage"] = True
         snap=mixed.get("room")
