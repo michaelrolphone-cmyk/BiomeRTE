@@ -88,14 +88,16 @@ class ExperienceHistory(unittest.TestCase):
     d=dict(action='phone',target='tap',input=dict(x=200,y=300),view=before['view'],intent='Continue editing')
     with w.db:history.decision_record(w.db,dict(id='editor',at=11,action='phone',target='tap',result='not executed',feedback='Android view changed',intent='Continue editing'),obs,d)
     w.phone_seen=11;w.frame_seen=11
-    op=w.begin(dict(action='photo',target='front'),12,resident=True)
-    self.assertEqual(w.handset(before,12.1)['command'],{'action':'return'})
-    self.assertEqual(w.handset(before,12.2)['command'],{'action':'return'})
+    # A photo and an incoming handset frame cannot foreground Room. The
+    # externally observed transition still belongs in interruption history.
+    w.begin(dict(action='photo',target='front'),12,resident=True)
+    self.assertIsNone(w.handset(before,12.1)['command'])
+    self.assertIsNone(w.handset(before,12.2)['command'])
     after=dict(before,package='org.biomerte.room',view='b'*64,nodes=[dict(label='Camera',clickable=True,x=100,y=100,bounds=[50,50,150,150])])
     w.handset(after,12.3)
     rows=history.review(w.db,0,100000)['events']
     requests=[r for r in rows if r['kind']=='native foreground return requested']
-    self.assertEqual(len(requests),1);self.assertEqual(requests[0]['operation'],op)
+    self.assertFalse(requests)
     changes=[r for r in rows if r['kind']=='foreground transition']
     self.assertEqual(len(changes),1)
     self.assertEqual(changes[0]['before']['package'],'org.example.editor')

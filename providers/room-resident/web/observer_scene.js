@@ -387,7 +387,8 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     if(!channel||(!resident&&!ready))return false;
     if(!waiting||resident){
       nodes=modelNodes(body.root);
-      const {brain,appearance,motionLearning,playSetup,portraitVersions,...snapshot}=state;
+      const {brain,appearance,motionLearning,playSetup,portraitVersions,
+        wardrobeCheckpoint,physicalRecoveryPose,...snapshot}=state;
       // Observer demand is backpressured. Sample the same live topology
       // as the body pose, independently of the slower persistence cadence.
       if(workshop&&workshop.epoch===state.textiles?.epoch&&workshop.seq>state.textiles.seq)
@@ -414,7 +415,9 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
         if(channel!==owner||acknowledged>=target){
           poseWaiters.delete(check);const accepted=channel===owner&&acknowledged>=target;report("wait-result",{publication:target,eligible:accepted,reason:accepted?"acknowledged":"channel-closed"});resolve(accepted);return;
         }
-        const remaining=50000-(performance.now()-(localSession?Math.max(beat,started):beat));
+        // A child can heartbeat while blocked on scene restore. Only an
+        // actual pose acknowledgement satisfies a publication wait.
+        const remaining=50000-(performance.now()-(localSession?started:beat));
         if(remaining<=0){report("channel-error",{child:childID,reason:"heartbeat-expired"});stop();return}
         timer=setTimeout(check,remaining);
       };
@@ -443,7 +446,7 @@ export function presentationSchedule(){
     const previous=sent.get(demand.id);
     const repeated=previous?.publication===publication;
     if(repeated&&samePresentationCamera(previous.camera,demand)&&now-previous.at<1000)return null;
-    const fresh=!repeated&&!pose.materialPending&&samePresentationCamera(original,demand)&&
+    const fresh=!repeated&&!pose.materialPending&&!pose.captureSource?.archiving&&samePresentationCamera(original,demand)&&
       wall>=pose.poseAt&&wall-pose.poseAt<2.5;
     return {
       receipt:fresh?null:pose,

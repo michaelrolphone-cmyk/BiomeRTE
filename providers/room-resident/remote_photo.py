@@ -7,6 +7,7 @@ import hf_loras
 import photo_capacity
 import vast_compute as vast
 from remote_photo_runtime import BASE_REVISION,CONTROL_REVISION,digest
+from mflux_control_transform import still_grid
 
 def adapter_path(jobs,job):
     p=jobs.folder(job["id"])
@@ -63,16 +64,21 @@ def build_bundle(path,job,primary,archive,check):
 
 def verify_receipt(path,manifest,receipt,result):
     from PIL import Image
+    requested=[manifest["width"],manifest["height"]]
+    # Older bundles only carry one resolution. They are exact-size only.
+    expected=list(still_grid(*requested)) if "requestedResolution" in receipt else requested
     if (receipt.get("manifestSHA256")!=digest(path/"photo-manifest.json")
             or receipt.get("baseRevision")!=BASE_REVISION
             or receipt.get("controlRevision")!=(CONTROL_REVISION if manifest["controls"] else None)
             or receipt.get("layers")!=manifest["layers"] or receipt.get("backend")!="rented-cuda"
-            or receipt.get("resolution")!=[manifest["width"],manifest["height"]]
+            or receipt.get("requestedResolution",requested)!=requested
+            or receipt.get("resolution")!=expected
             or receipt.get("bytes")!=result.stat().st_size or receipt.get("resultSHA256")!=digest(result)):
         raise ValueError("Rented still output receipt differs from frozen inputs")
     with Image.open(result) as im:
-        if im.format!="PNG" or im.size!=(manifest["width"],manifest["height"]):raise ValueError("Rented still output dimensions differ")
+        if im.format!="PNG" or im.size!=tuple(expected):raise ValueError("Rented still output dimensions differ")
         im.verify()
+    return dict(inferenceWidth=expected[0],inferenceHeight=expected[1],inferenceGrid=16) if expected!=requested else {}
 
 def ssh_request(ssh,cmd,check,lease):
     """Only SSH transport/timeout is retried; real script failures are not."""
@@ -192,8 +198,11 @@ def failure_reason(log,exit_code):
 
 def recover_result(jobs,job):
     path=jobs.folder(job["id"]);receipt=json.loads((path/"remote-photo-receipt.json").read_text())
-    verify_receipt(path,json.loads((path/"photo-manifest.json").read_text()),receipt,path/"result.png")
-    jobs.change(job["id"],executionBackend="rented",actualPhotoBackend="rented-cuda",remotePhotoVerified=True)
+    manifest=json.loads((path/"photo-manifest.json").read_text())
+    if any(manifest.get(k)!=job[k] for k in ("id","width","height")):
+        raise ValueError("Saved still request differs from this job")
+    grid=verify_receipt(path,manifest,receipt,path/"result.png")
+    jobs.change(job["id"],executionBackend="rented",actualPhotoBackend="rented-cuda",remotePhotoVerified=True,**grid)
 
 def execute(jobs,job):
     path=jobs.folder(job["id"]);key=job["id"];settings=vast.Settings(jobs.data)
@@ -279,10 +288,10 @@ def execute(jobs,job):
                 receipt=json.loads(receipt_raw)
                 if done.strip() and done.strip()!=b"0":raise ValueError("Rented still failed after output")
                 out=fetch_result(ssh,remote,path,receipt,lease,check,lambda received,total,verified:jobs.change(key,stage="Downloading verified still output",resultTransport=dict(bytesReceived=received,bytesTotal=total,verified=verified)))
-                verify_receipt(path,manifest,receipt,out)
+                grid=verify_receipt(path,manifest,receipt,out)
                 atomic_json(path/"remote-photo-receipt.json",receipt)
                 out.replace(path/"result.png");(path/"remote-photo.partial.json").unlink(missing_ok=True)
-                jobs.change(key,executionBackend="rented",actualPhotoBackend="rented-cuda",remotePhotoVerified=True,
+                jobs.change(key,executionBackend="rented",actualPhotoBackend="rented-cuda",remotePhotoVerified=True,**grid,
                             remoteDurationSeconds=round(time.time()-started,2),resultTransport=dict(bytesReceived=receipt["bytes"],bytesTotal=receipt["bytes"],verified=True),stage="Rented still verified on Mac")
                 return
             if done.strip():raise ValueError(failure_reason(log,done.decode().strip()))

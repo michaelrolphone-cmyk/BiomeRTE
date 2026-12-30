@@ -299,9 +299,11 @@ def _separate_foreign_operations(context, goal):
 
 
 def _authored_report(row):
-    """Keep the actual selection state, separate a model's explanation from sensors."""
+    """Keep selection status, with the original explanation in the journal."""
     if row.get('observationSource') == 'model selection report' and 'observation' in row:
-        row['modelReport'] = row.pop('observation')
+        row.pop('observation')
+        if row.get('goalId'):
+            row['contextLookupId'] = 'goal:' + row['goalId'] + ':0'
 
 
 def _historical_record(row):

@@ -785,13 +785,18 @@ def native_receipt(world,action,now,error,data=None):
     row=read(world,action["manualAndroidCommand"])
     if not row:return
     evidence={k:data[k] for k in ("ok","inputStarted","uncertain","retryableBeforeInput","transportInterrupted","interactionValidation","touchPixels","displaySize") if isinstance(data,dict) and k in data}
-    outcome=dict(id=action["id"],action="phone",target=action["target"],ok=not bool(error),inputStarted=evidence.get("inputStarted"),
-                 uncertain=bool(action.get("outcomeUncertain")),notExecuted=bool(action.get("notExecuted") or not action.get("issued")),bridge=evidence,
+    skipped=bool(action.get("notExecuted") or not action.get("issued") or evidence.get("inputStarted") is False)
+    uncertain=bool(action.get("outcomeUncertain") or evidence.get("uncertain")) and not skipped
+    accepted=not (skipped or uncertain or error or evidence.get("ok") is False)
+    outcome=dict(id=action["id"],action="phone",target=action["target"],ok=accepted,inputStarted=evidence.get("inputStarted"),
+                 uncertain=uncertain,notExecuted=skipped,bridge=evidence,
                  manualIntervened=bool(action.get("manualIntervened")))
+    result=("Android bridge accepted "+action["target"] if accepted else str(error) if error else
+            "No input started" if skipped else "Input outcome unknown" if uncertain else "Input reported failure")
     row.update(status="awaiting-observation",receiptAt=now,outcome=outcome,updatedAt=now,
                interactionValidation=action.get("interactionValidation"),nativeInteractionValidation=action.get("nativeInteractionValidation"),
-               actualResult=str(error) if error else "Android bridge accepted "+action["target"],
-               executed=bool(action.get("issued") and not outcome["notExecuted"] and not outcome["uncertain"]),
+               actualResult=result,
+               executed=accepted or (not skipped and not uncertain and evidence.get("inputStarted") is True),
                meaning="Native input receipt only; waiting for a fresh observed screen.")
     write(world,row)
 
@@ -826,5 +831,8 @@ def observe(service,now,raw=None):
     for k in ("package","focusWindow","screenSize","view","screenSHA256"):
         if before.get(k)!=meta.get(k):changes[k]=dict(before=before.get(k),after=meta.get(k))
     final="outcome-unknown" if outcome.get("uncertain") else "not-started" if outcome.get("notExecuted") else "operation-complete" if outcome.get("ok") else "operation-failed"
+    if final!="operation-complete" or not correlated or outcome.get("manualIntervened"):
+        return update(world,row["id"],status=final,after=meta,unattributedChange=changes,completedAt=now,
+                      meaning="Refreshed screen retained. Changes cannot be attributed to this operation.")
     return update(world,row["id"],status=final,after=meta,observedChange=changes,changes={"android":changes},completedAt=now,
                   meaning="Actual refreshed screen observed; native input acceptance is not proof of install, play, or overall goal completion.")

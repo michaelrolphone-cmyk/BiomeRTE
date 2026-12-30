@@ -132,3 +132,36 @@ class RetainedPresentation(unittest.TestCase):
   self.assertEqual(read()['presentation']['bodyClock'],4.)
   self.assertEqual(self.upload()[0],200)
   self.assertNotIn('presentation',read())
+
+ def test_display_and_exact_click_while_archive_is_arriving(self):
+  import gzip
+  stamp=time.time()-1
+  key='d'*32
+  view=dict(matrix=[float(i%5==0) for i in range(16)],fov=43,near=.03,far=65,focus=1.,aspect=776/1280)
+  display=dict(width=776,height=1280,lens='room',view=view)
+  receipt=dict(session=self.r.presentation_session,poseAt=stamp,bodyClock=12.,materialPending=False)
+  marker=dict(id=key,clock=12.,capturedAt=stamp,archiving=True,display=display)
+  headers={'X-Observer':self.generation,'X-Room-Revision':self.revision,'X-Observer-Outfit':self.r.fitting(),
+           'X-Presentation-Session':self.r.presentation_session,'X-Capture-Source':json.dumps(marker),
+           'X-Accepted-Presentation':json.dumps(receipt),'X-Observer-Pose':'[0,0,1,1]','X-View':''}
+  last=self.r.observer_at
+  self.assertEqual(self.call('renderer','PUT','/api/observer',self.jpeg,headers)[0],200)
+  code,h,image=self.call('owner','POST','/api/observer',self.controls)
+  self.assertEqual((code,image,self.r.observer_at),(200,self.jpeg,last))
+  self.assertEqual(json.loads(h['X-Accepted-Presentation'])['captureSource'],marker)
+  spec=dict(display,id='e'*32,sourceId=key,sourceClock=12.,requestedAt=time.time())
+  self.assertEqual(self.call('owner','POST','/api/view-capture',spec)[0],202)
+  self.assertEqual(self.call('owner','GET','/api/view-capture/'+spec['id'])[0],404)
+  state=dict(clock=12.,roomRevision=self.revision,portraitDigest=self.r.portrait)
+  doc=dict(version=1,requestId=key,frame=0,capturedAt=stamp,state=state,camera=dict(view,lens='phone'),
+           physical=dict(format='room-physical/1',identity=state,payload=dict(body=dict(pose=[1]),quilt={},textiles={})),
+           cameraBases=dict(eyes={},phone={},follow={},room={},eyePosition=[0,1,0]))
+  code,_,raw=self.call('renderer','PUT','/api/capture-source',gzip.compress(json.dumps(doc).encode()),
+                        {'X-Presentation-Session':self.r.presentation_session})
+  self.assertEqual(code,200,raw)
+  for _ in range(2):
+   code,_,raw=self.call('owner','POST','/api/view-capture',spec)
+   self.assertEqual(code,200,raw)
+   actual=json.loads(raw)
+   self.assertEqual((actual['status'],actual['sourceId'],actual['view']),('queued',key,view))
+  self.assertEqual(self.r.world.db.execute('SELECT count(*) FROM owner_view_captures').fetchone()[0],1)

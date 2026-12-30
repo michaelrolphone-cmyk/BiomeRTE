@@ -10,7 +10,10 @@ def join(row, receipt):
     evidence.update({k: deepcopy(receipt[k]) for k in
                      ("receiptAt", "observedAt", "at", "before", "after", "changed", "status", "observation", "visualComparison")
                      if k in receipt})
-    if receipt.get("status") == "post-input change observed" or receipt.get("confidence") == "observed change":
+    # Old bridge logs can include a linked later screen despite an explicit
+    # rejection or uncertainty. Retain the observation without crediting it.
+    if (row.get("executed", True) is True and row.get("confidence") == "input accepted"
+            and (receipt.get("status") == "post-input change observed" or receipt.get("confidence") == "observed change")):
         row["effect"] = "post-input change observed"
 
 

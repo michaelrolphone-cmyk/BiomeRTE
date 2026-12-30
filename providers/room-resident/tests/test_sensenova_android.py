@@ -75,6 +75,22 @@ class AndroidManual(unittest.TestCase):
         self.world.ack(dict(id=op,ok=False,inputStarted=True,uncertain=True,transportInterrupted=True),13)
         self.assertIsNone(self.pair(dict(self.ui,lastOperation=op,afterReceipt=op),14))
         row=nova.status(self.svc,"a"*32);self.assertEqual(row["status"],"outcome-unknown");self.assertFalse(row["executed"]);self.assertTrue(row["outcome"]["uncertain"])
+    def test_failed_input_and_changed_screen_do_not_teach_a_transition(self):
+        import sensenova_episode
+        self.select()
+        op=self.pair(self.ui,12)["id"]
+        self.world.ack(dict(id=op,ok=False,error="Android declined"),13)
+        self.pair(dict(self.ui,view="c"*64,afterReceipt=op),14,"blue")
+        row=nova.status(self.svc,"a"*32)
+        self.assertEqual(row["status"],"operation-failed")
+        self.assertFalse(row["executed"])
+        self.assertIn("view",row["unattributedChange"])
+        self.assertNotIn("observedChange",row)
+        for receipt in (row,dict(row,executed=True)):
+            episode=sensenova_episode.project([receipt],row["after"],row["command"])
+            self.assertEqual(episode["summary"]["executedInputs"],0)
+            self.assertFalse(episode["observedTransitions"])
+            self.assertIsNone(episode["steps"][0]["observedEffect"]["interactionChanged"])
     def test_existing_resident_pending_input_not_overwritten(self):
         self.world.s["residentPendingAndroid"]={"id":"existing","action":"phone"}
         self.receipt("b"*32)

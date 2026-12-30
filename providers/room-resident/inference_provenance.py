@@ -256,6 +256,22 @@ def _actual_layers(rows,proof):
     return True
 
 
+def _model_recipe(job,recipe):
+    """Match worker evidence to the actual grid, retaining gallery dimensions separately."""
+    fit=_obj(recipe.get("dimensionFit"))
+    if recipe.get("kind")!="photo" or not fit:return recipe
+    output=(recipe.get("width"),recipe.get("height"))
+    grid=(fit.get("inferenceWidth"),fit.get("inferenceHeight"))
+    if (output!=(job.get("width"),job.get("height"))
+            or output!=(fit.get("outputWidth"),fit.get("outputHeight"))
+            or not all(type(side) is int and side>=16 for side in output)
+            or grid!=tuple(side//16*16 for side in output)):return recipe
+    if not recipe.get("outputRecoveredWithoutInference") and (
+            job.get("inferenceGrid")!=16 or grid!=(job.get("inferenceWidth"),job.get("inferenceHeight"))):
+        return recipe
+    return dict(recipe,width=grid[0],height=grid[1])
+
+
 def _metadata(folder,job,recipe):
     if folder is None:return {}
     v=_read(folder/"result.metadata.json")
@@ -301,19 +317,24 @@ def _zstage(data,recipe,job,folder,*,appearance=False,reference=None):
                                recipe.get("actualVideoBackend") if recipe.get("actualVideoBackend")!="rented-wan" else None,
                                recipe.get("actualPhotoBackend"),job.get("executionBackend") if ref.get("jobId")!=job.get("id") or job.get("actualVideoBackend")!="rented-wan" else None)
     requested=_first(job.get("requestedPhotoBackend"),job.get("videoBackend"),recipe.get("videoBackend"))
-    metadata=_metadata(folder,job,recipe) if job and recipe.get("kind")!="video" else {}
+    model_recipe=recipe if appearance else _model_recipe(job,recipe)
+    metadata=_metadata(folder,job,model_recipe) if job and recipe.get("kind")!="video" else {}
     actual_remote=backend in ("rented","rented-cuda")
     remote=_read(folder/"remote-photo-receipt.json") if actual_remote and folder is not None and job else {}
     if remote:
         remote_manifest=_read(folder/"photo-manifest.json")
         if (not job.get("remotePhotoVerified") or remote.get("backend")!="rented-cuda"
-                or remote.get("resolution")!=[recipe.get("width"),recipe.get("height")]
+                or remote.get("resolution")!=[model_recipe.get("width"),model_recipe.get("height")]
+                or (model_recipe is not recipe and remote.get("requestedResolution")!=[recipe["width"],recipe["height"]])
                 or remote.get("manifestSHA256")!=_file_sha(folder/"photo-manifest.json")
                 or remote_manifest.get("id")!=job.get("id") or remote.get("layers")!=remote_manifest.get("layers")):
             remote={}
     logs=_log_evidence(folder,"remote-run.log" if actual_remote else "run.log") if job else _log_evidence(None,"run.log")
     if appearance and ref.get("adapterLayers") and ref.get("modelSnapshot"):logs=dict(logs,appliedGroups=[])
-    executions=_execution(folder,job,recipe) if not appearance and not actual_remote and job else []
+    # Before explicit alignment, the command requested the full viewport and
+    # MFLUX rounded internally. Keep that command's actual receipt intact.
+    command_recipe=recipe if recipe.get("outputRecoveredWithoutInference") else model_recipe
+    executions=_execution(folder,job,command_recipe) if not appearance and not actual_remote and job else []
     exec_row=executions[0] if len(executions)==1 else {}
     # New actual local receipts may show several distinct weight versions for
     # a resumed video. Retain all configurations; don't collapse them.
@@ -356,7 +377,7 @@ def _zstage(data,recipe,job,folder,*,appearance=False,reference=None):
     actual_steps=progress.get("stepsCompleted") if progress.get("stepsCompleted")==progress.get("totalSteps") and _number(progress.get("stepsCompleted")) is not None else (steps[0] if len(steps)==1 else None)
     controls=_first(recipe.get("controlsUsed"),["depth","pose"] if job.get("useControls") is True else [] if job.get("useControls") is False else None)
     if appearance:controls=[] if ref.get("modelSnapshot") else None
-    width,height=(ref.get("resolution") or [None,None]) if appearance else [recipe.get("width"),recipe.get("height")]
+    width,height=(ref.get("resolution") or [None,None]) if appearance else [model_recipe.get("width"),model_recipe.get("height")]
     result=dict(kind="appearance-reference" if appearance else "z-image",label="Z-Image appearance reference / keyframes" if appearance else "Image inference" if recipe.get("kind")=="photo" else "Z-Image video inference",
         model=model,baseRepository=repository,baseRevision=revision,runtimeVersion=_first(metadata.get("mflux_version"),exec_row.get("runtimeVersion"),logs.get("runtimeVersion")),
         quantization=quant,backend=backend,requestedBackend=requested if not appearance else None,
@@ -375,6 +396,7 @@ def _zstage(data,recipe,job,folder,*,appearance=False,reference=None):
         promptText=job.get("promptText") if not appearance else None,sceneDescription=recipe.get("sceneDescription") or job.get("sceneDescription"),
         triggerPrefix=_trigger_prefix(recipe,job,appearance),
         adapters=rows,adapterOrderEvidence=order,lorasBaked=logs.get("baked"),bakedUpdatePercent=logs.get("bakedUpdatePercent"))
+    if model_recipe is not recipe:result["dimensionFit"]=recipe["dimensionFit"]
     if selected_rows is not None:
         result["savedSelectedAdapters"]=[{k:v for k,v in r.items() if k!="snapshotFile"} for r in selected_rows]
     if len(executions)>1:

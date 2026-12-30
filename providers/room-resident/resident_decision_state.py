@@ -191,6 +191,8 @@ def relate(data):
             phone['goalComparison'] = route
     delegation = evidence.get('delegation')
     if delegation:
+        if goal.get('recentDelivery'):
+            delegation['recentDelivery'] = goal.pop('recentDelivery')
         latest = delegation.get('latestReport') or {}
         op = delegation.get('lastOperation') or latest
         if op.get('operation') and not delegation.get('operationScope'):
@@ -201,18 +203,25 @@ def relate(data):
                 delegation['delivery'] = 'Unknown. The operation may have taken effect.'
             elif op.get('action') == 'phone':
                 if measured.get('observedAt') is None or not measured.get('after'):
-                    delegation['delivery'] = 'Executed. No linked later display in this excerpt.'
+                    delegation['delivery'] = 'Input accepted. No linked later display in this excerpt.'
                 elif not measured.get('before'):
-                    delegation['delivery'] = 'Executed. The linked display lacks a comparable earlier view.'
+                    delegation['delivery'] = 'Input accepted. The linked display lacks a comparable earlier view.'
+                elif any(measured[side].get('controlsAvailable') is False for side in ('before','after')):
+                    delegation['delivery'] = 'Input accepted. Compare the measured foreground packages. Controls cannot be compared.'
                 elif measured.get('changed') in (False, []) or (
                         'changed' not in measured and measured.get('status') == 'input accepted; effect pending'):
                     if (measured.get('visualComparison') or {}).get('pixelsDiffer') is True:
-                        delegation['delivery'] = ('Executed. Accessibility controls matched; correlated display pixels differed. '
+                        delegation['delivery'] = ('Input accepted. Accessibility controls matched; correlated display pixels differed. '
                                                   'The difference may be incidental; intended effect remains unverified.')
                     else:
-                        delegation['delivery'] = 'Executed. No change measured in the accessibility controls at the linked observation; pixel change not established.'
+                        delegation['delivery'] = 'Input accepted. No change measured in the accessibility controls at the linked observation; pixel change not established.'
                 else:
-                    delegation['delivery'] = 'Executed. Compare the linked observation with the intended result.'
+                    delegation['delivery'] = 'Input accepted. Compare the linked observation with the intended result.'
+    # Room correspondence and a simultaneous delegation edit can both succeed
+    # without any motor input. Scope the result to the exact operation chosen.
+    last = (data.get('recentDecisions') or {}).get('last') or {}
+    if last.get('action') in ('text','room_message') and last.get('result') == 'delivered':
+        last['effectScope'] = 'Private Room message only. This operation issued no body or Android input.'
     _reference_repeated_attention(data)
     if data.get('intent'):
         data['previousProposedIntent'] = data.pop('intent')
@@ -274,13 +283,18 @@ def display_context(data):
     route = phone.get('goalComparison') or {}
     ui = data.get('android') or {}
     goal = data.get('novaGoal') or {}
-    if (not ui.get('package') or ui.get('package') != phone.get('package')
-            or goal.get('state') not in ('active', 'yielded')):
+    if not ui.get('package') or ui.get('package') != phone.get('package'):
         return {}
     delegated = (data.get('sensorimotorRouting') or {}).get('mode') == 'sensenova'
     controls = (data.get('available') or {}).get('phone')
+    # Direct Quinn input has no SenseNova goal. Never borrow a paused or
+    # retired worker's last receipt to describe that independent interaction.
+    if goal.get('state') not in ('active', 'yielded'):
+        if delegated or not controls:
+            return {}
+        goal = {}
     result = {}
-    summary = (data.get('decisionEvidence') or {}).get('delegation') or {}
+    summary = ((data.get('decisionEvidence') or {}).get('delegation') or {}) if goal else {}
     op = summary.get('lastOperation') or summary.get('latestReport') or {}
     attributed = (op.get('operation') and op.get('action') == 'phone'
                   and not summary.get('operationScope')
@@ -288,9 +302,9 @@ def display_context(data):
     report = summary.get('latestReport') or {}
     # A reported yield is not an operation. Keep its status near the display
     # even when package focus already matches the intended application.
-    same_report = (report.get('goalId') == goal.get('id')
+    same_report = (bool(report) and report.get('goalId') == goal.get('id')
                    and report.get('goalRevision') == goal.get('revision')
-                   and report.get('observationSource') == 'model selection report')
+                   and not report.get('operation') and report.get('executed') is False)
     if delegated:
         candidates = {app: relation for app,relation in (route.get('focusComparison') or {}).items()
                       if relation != 'focused'}
@@ -300,12 +314,17 @@ def display_context(data):
                      objective='Reach a usable view of the intended application' if relation=='not focused'
                      else 'Resolve the covering window to access the intended view')
                 for app,relation in candidates.items()]
-        if candidates or attributed or same_report:
+        if candidates or attributed or same_report or summary.get('pending'):
             result['delegation'] = ('If relevant, specify an observable objective and targetPackage. '
                                     'Changing review timing does not change the objective. SenseNova chooses the method.')
     elif controls:
         result['directInput'] = dict(action='phone',targets=controls)
         result['effect'] = 'A Room reply delivers speech only. Phone input acts on this display.'
+        for key in ('activeInput','lastInputReceipt'):
+            if phone.get(key):
+                result[key] = phone[key]
+        if phone.get('lastInputReceipt') and phone['lastInputReceipt'].get('operation') != op.get('operation'):
+            attributed = False
     if not result and not attributed and not same_report:
         return {}
     # Do not repeat a model-authored method as the outcome paired with the
@@ -324,20 +343,29 @@ def display_context(data):
             'Earlier delegated wording is a proposed method, not a reading of this display. '
             'Use the measured window to decide whether a fresh intermediate outcome is useful. '
             'Preserve the larger owner goal; do not infer a control in the intended destination.')
-    else:
+    elif goal.get('objective') or goal.get('goal'):
         result['intendedOutcome'] = goal.get('objective') or goal.get('goal')
         result['intendedOutcomeMeaning'] = 'Last issued desired result, not an observation.'
     owner = (data.get('ownerRequests') or {}).get('current') or {}
     if owner.get('ids') and owner.get('goal'):
         result['ownerRequest'] = {k:owner[k] for k in ('goal','ids','source') if k in owner}
     if same_report:
-        result['lastSelectionReport'] = {k:report[k] for k in ('status','executed','goalOutcome') if k in report}
+        result['lastSelectionReport'] = {k:report[k] for k in
+            ('action','target','status','executed','goalOutcome','observationSource') if k in report}
+        if report.get('observationSource') != 'model selection report' and report.get('observation'):
+            result['lastSelectionReport']['observation'] = report['observation']
+    if summary.get('recentDelivery'):
+        result['recentDelivery'] = summary['recentDelivery']
     if attributed:
         result['lastPhoneReceipt'] = {k:op[k] for k in (
             'operation','target','executed','status','effect','observation','goalOutcome') if k in op}
         device = op.get('deviceEvidence') or {}
         if device:
             linked={k:device[k] for k in ('observedAt','status','observation','changed') if k in device}
+            for side in ('before','after'):
+                view = device.get(side) or {}
+                if view.get('package'):
+                    linked[side] = {k:view[k] for k in ('package','controlsAvailable') if k in view}
             visual=device.get('visualComparison') or {}
             if 'pixelsDiffer' in visual:
                 linked['visualComparison']={k:visual[k] for k in ('pixelsDiffer','meaning') if k in visual}

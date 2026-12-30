@@ -72,6 +72,10 @@ class Handoff(unittest.TestCase):
         self.assertFalse(report["executed"])
         self.assertEqual(report["observationSource"], "model selection report")
         self.assertIn("unverified", report["goalOutcome"])
+        from resident_grounding import active_projection
+        projection = active_projection(dict(novaGoal=nova.view(self.mind,13)))
+        self.assertNotIn(claim,json.dumps(projection))
+        self.assertFalse(projection["decisionEvidence"]["delegation"]["latestReport"]["executed"])
         self.edit(goal="Choose a geology exhibit", change="replace")
         prior = self.goal["priorWork"]["latest"]
         self.assertEqual(prior["goalOutcome"], report["goalOutcome"])
@@ -79,6 +83,15 @@ class Handoff(unittest.TestCase):
         self.assertNotIn(claim, json.dumps(prior))
         self.assertIn(claim, json.dumps(list(self.world.db.execute("SELECT body FROM resident_experience_events"))))
         self.assertEqual(self.episode()["steps"], [])
+
+    def test_historical_link_cannot_upgrade_an_unconfirmed_operation(self):
+        event=self.result("unknown")
+        progress.observe_device(self.mind,dict(operation=event["operation"],status="post-input change observed",
+                                                changed=["package"],observedAt=15))
+        latest=nova.view(self.mind,16)["latest"]
+        self.assertEqual(latest["effect"],"unknown")
+        self.assertIsNone(latest["executed"])
+        self.assertEqual(latest["deviceEvidence"]["changed"],["package"])
 
     def test_declined_choice_does_not_overwrite_an_uncertain_dispatch(self):
         self.result("unknown")

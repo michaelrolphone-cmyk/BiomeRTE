@@ -19,6 +19,7 @@ import uuid
 import zipfile
 import camera_roll as roll
 import hf_loras
+from mflux_control_transform import still_grid as local_photo_grid,prepare_still_inputs
 from training_caption import DEFAULT_SCENE_PROMPT
 from mflux_jobs import Jobs,ACTIVE,ID,Stopped,atomic_json,check_id,executable,model_snapshot,run_child,latest_checkpoint,extract_checkpoint_adapter,checkpoints
 
@@ -835,34 +836,11 @@ def prepare_scene_description(jobs,job,*,priority=False,scene_images=None):
     prompt=effective_prompt(combined,job.get("trigger",""),job.get("includeTrigger",True))
     return jobs.change(key,sceneDescription=description,prompt=prompt,stage="Scene described; waiting for MFLUX")
 
-def local_photo_grid(width,height):
-    # MFLUX Z-Image's latent grid rounds each requested side down to 16.
-    # Keep the gallery's requested dimensions independent of the model grid.
-    if type(width) is not int or type(height) is not int or min(width,height)<16:
-        raise ValueError("Invalid local photo dimensions")
-    return width//16*16,height//16*16
-
-
 def local_photo_inputs(jobs,job,path,source,*,controls=False):
-    """Prepare explicit grid-aligned model inputs without altering the capture."""
-    from PIL import Image,ImageOps
-    width,height=local_photo_grid(job["width"],job["height"])
-    desired=(job["width"],job["height"])
-    source=Path(source)
-    prepared={"image":source}
-    if controls:prepared.update(depth=path/"depth.png",pose=path/"pose.png")
-    if (width,height)!=desired:
-        for kind,original in list(prepared.items()):
-            target=path/("inference-"+kind+(".jpg" if kind=="image" else ".png"))
-            with Image.open(original) as im:
-                rgb=im.convert("RGB")
-                fitted=ImageOps.fit(rgb,(width,height),method=Image.Resampling.LANCZOS)
-                tmp=target.with_name("."+target.name+".tmp")
-                fitted.save(tmp,format="JPEG" if kind=="image" else "PNG",**({"quality":95} if kind=="image" else {}))
-                os.replace(tmp,target)
-            prepared[kind]=target
-    jobs.change(job["id"],inferenceWidth=width,inferenceHeight=height,inferenceGrid=16)
-    return dict(job,width=width,height=height),prepared
+    hints={k:path/(k+".png") for k in ("depth","pose")} if controls else {}
+    inference,prepared=prepare_still_inputs(job,path,source,hints)
+    jobs.change(job["id"],inferenceWidth=inference["width"],inferenceHeight=inference["height"],inferenceGrid=16)
+    return inference,prepared
 
 
 def output_photo_rgb(image,job,*,legacy_grid_recovery=False):
@@ -870,7 +848,10 @@ def output_photo_rgb(image,job,*,legacy_grid_recovery=False):
     from PIL import Image,ImageOps
     desired=(job["width"],job["height"]);rgb=image.convert("RGB")
     if rgb.size==desired:return rgb,None
-    if job.get("executionBackend","local")!="local" or job.get("transformKind")=="video":
+    backend=job.get("executionBackend","local")
+    verified_remote=(backend=="rented" and job.get("actualPhotoBackend")=="rented-cuda"
+                     and job.get("remotePhotoVerified") is True and not legacy_grid_recovery)
+    if (backend!="local" and not verified_remote) or job.get("transformKind")=="video":
         raise ValueError("Unexpected MFLUX output dimensions")
     grid=local_photo_grid(*desired)
     recorded=(job.get("inferenceWidth"),job.get("inferenceHeight"))
@@ -1017,43 +998,78 @@ def publish(jobs,job,*,legacy_grid_recovery=False):
         db.execute("INSERT OR IGNORE INTO photos(id,image,source) VALUES(?,?,?)",(key,poster.read_bytes(),"mflux"))
         db.execute("INSERT OR IGNORE INTO renders(id,created,recipe,status,completed,phone) VALUES(?,?,?,?,1,0)",
                    (key,job["created"],json.dumps(recipe,separators=(",",":")),"ready"))
+        if job.get("autoPipeline"):
+            # A recovered result supersedes only its own failure. An owner
+            # may already have requested a different attempt on this source.
+            db.execute("""UPDATE renders SET recipe=json_remove(recipe,'$.autoPipelineError')
+                          WHERE id=? AND status='ready' AND json_extract(recipe,'$.autoPipelineJob')=?
+                          AND json_extract(recipe,'$.autoPipelineError') IS NOT NULL""",
+                       (job["sourceCaptureId"],key))
     jobs.change(key,status="complete",stage="Photorealistic copy saved as a new camera-roll photo",stepsCompleted=job["totalSteps"],resultId=key,error="")
+
+def saved_local_dimension_failure(job):
+    return (job.get("status")=="failed" and job.get("error")=="ValueError: Unexpected MFLUX output dimensions"
+            and job.get("executionBackend","local")=="local" and job.get("transformKind")!="video"
+            and not (job.get("stopRequested") or job.get("localPhotoClaim") or job.get("photoRentalRequested")))
+
 
 def recover_saved_local_dimensions(jobs,key):
     """Finalize a positively completed old local model output, never rerun it."""
     from PIL import Image
     import inference_provenance as provenance
     check_id(key)
-    with (jobs.root/"worker.lock").open("a+") as guard:
+    path=jobs.folder(key)
+    # This terminal job cannot be claimed by a worker. Unrelated ongoing
+    # inference must not prevent recovery of an already completed file.
+    with (path/"finalize.lock").open("a+") as guard:
         fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        job=jobs.read(key);path=jobs.folder(key)
+        job=jobs.read(key)
+        if job.get("id")!=key:raise ValueError("Existing result identity differs")
         if job.get("status")=="complete":return job
-        if (job.get("status")!="failed" or job.get("error")!="ValueError: Unexpected MFLUX output dimensions"
-            or job.get("executionBackend","local")!="local" or job.get("transformKind")=="video"
-            or job.get("stopRequested") or job.get("localPhotoClaim") or job.get("photoRentalRequested")):
+        if not saved_local_dimension_failure(job):
             raise ValueError("Not an unclaimed completed local dimension failure")
         source=job["sourceCaptureId"];check_id(source)
+        evidence=path/"inference-execution.json"
+        has_evidence=evidence.exists()
         with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db:
             if db.execute("SELECT status FROM renders WHERE id=?",(source,)).fetchone()!=("ready",):
                 raise ValueError("Original photo is not ready")
             existing=db.execute("SELECT recipe,status FROM renders WHERE id=?",(key,)).fetchone()
             if existing and (existing[1]!="ready" or json.loads(existing[0]).get("sourceCaptureId")!=source):
                 raise ValueError("Existing result identity differs")
-        log=(path/"run.log").read_text(errors="replace")
-        if ("Width and height should be multiples of 16. Rounding down." not in log
-            or "Image saved successfully at: "+str(path/"result.png") not in log
-            or job["totalSteps"] not in provenance._log_evidence(path,"run.log")["completedDenoiseCounts"]):
-            raise ValueError("No completed local inference receipt")
-        execution=json.loads((path/"inference-execution.json").read_text())
-        wanted={"jobId":key,"backend":"local","width":job["width"],"height":job["height"],
-                "seed":job["seed"],"configuredSteps":job["steps"],"strength":job["strength"]}
-        if execution.get("jobId")!=key or not any(all(row.get(k)==v for k,v in wanted.items()) for row in execution.get("executions",[])):
-            raise ValueError("Saved inference configuration differs")
-        with Image.open(path/"result.png") as im:
-            if im.format!="PNG" or im.size!=local_photo_grid(job["width"],job["height"]):
-                raise ValueError("Saved inference size differs")
-            im.verify()
-        with Image.open(path/"input.jpg") as im:im.verify()
+            # Older jobs could finish without the optional command record.
+            # In that case independently match the entire frozen input.
+            if not has_evidence:
+                if job["sourceVariant"]=="raw":
+                    row=db.execute("SELECT image FROM photos WHERE id=?",(source,)).fetchone()
+                    original=row[0] if row else None
+                else:
+                    original=(roll.gallery(jobs.data)/(source+".jpg")).read_bytes()
+                if original!=(path/"input.jpg").read_bytes():
+                    raise ValueError("Saved input differs from the source photograph")
+        # Command-line and ControlNet workers use different success text.
+        # The local worker records inferenceMs only after a successful exit.
+        if not (type(job.get("inferenceMs")) in (int,float) and math.isfinite(job["inferenceMs"]) and job["inferenceMs"]>0):
+            if job["totalSteps"] not in provenance._log_evidence(path,"run.log")["completedDenoiseCounts"]:
+                raise ValueError("No completed local inference receipt")
+        if has_evidence:
+            execution=json.loads(evidence.read_text())
+            wanted={"jobId":key,"backend":"local","width":job["width"],"height":job["height"],
+                    "seed":job["seed"],"configuredSteps":job["steps"],"strength":job["strength"]}
+            if "prompt" in job:wanted["prompt"]=job["prompt"]
+            if (not isinstance(execution,dict) or execution.get("jobId")!=key
+                or not any(isinstance(row,dict) and all(row.get(k)==v for k,v in wanted.items())
+                           for row in execution.get("executions",[]))):
+                raise ValueError("Saved inference configuration differs")
+        if (path/"result.png").is_symlink():raise ValueError("Saved result is not local to this job")
+        try:
+            with Image.open(path/"result.png") as im:
+                if im.format!="PNG" or im.size!=local_photo_grid(job["width"],job["height"]):
+                    raise ValueError("Saved inference size differs")
+                im.verify()
+            with Image.open(path/"input.jpg") as im:im.verify()
+        except (OSError,SyntaxError) as exc:
+            raise ValueError("Saved photo is missing or damaged") from exc
         publish(jobs,job,legacy_grid_recovery=True)
         return jobs.read(key)
 

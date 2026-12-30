@@ -86,6 +86,20 @@ def _requests(wm):
     return requests
 
 
+def _observed_before_assessment(goal, row, at):
+    """A measured difference can inform a later assessment, never prove it."""
+    if (row.get('goalId')!=goal['id'] or row.get('goalRevision')!=goal['revision']
+            or not row.get('operation') or row.get('executed') is not True
+            or row.get('status')!='operation-complete'
+            or row.get('at') is None or row['at']>at):
+        return False
+    if row.get('action')=='phone':
+        device=row.get('deviceEvidence') or {}
+        return (device.get('status')=='post-input change observed' and bool(device.get('changed'))
+                and device.get('observedAt') is not None and device['observedAt']<=at)
+    return row.get('effect')=='changed' and bool(row.get('changes'))
+
+
 def request_view(mind,observation):
     wm=mind.get('workingMemory',{})
     classifications=wm.get('inputs',{})
@@ -114,8 +128,21 @@ def request_view(mind,observation):
     # An interruption, resolution or abandoned approach never selects another
     # request on her behalf. Keep the original source available for reflection.
     current=latest
-    if latest and latest.get('perspective',{}).get('state') in ('resolved','set_aside'):
+    assessment=(latest or {}).get('perspective') or {}
+    if assessment.get('state') in ('resolved','set_aside'):
         current=None
+        # A personal assessment can arrive alongside a delegation, or after
+        # an advisory yield. Keep the linked request in sight when the
+        # assessment preceded every observed effect in this revision.
+        # Explicit set-aside, other requests and later corrections are
+        # independent. This projection never starts or resumes any work.
+        goal=mind.get('novaGoal') or {}
+        if (assessment['state']=='resolved' and goal.get('state') in ('active','yielded')
+                and goal.get('id') and goal.get('revision') is not None
+                and latest['ids'][-1] in (goal.get('sourceMessageIds') or [])):
+            if not any(_observed_before_assessment(goal,row,assessment.get('at',0)) for row in goal.get('recent',[])):
+                current=latest
+                current['resolutionEvidence']='No observed effect by the time of this assessment in recent records of the linked revision. Resolution is unverified.'
     return dict(current=current,other=ordered[1:],lastSetAside=latest if latest and not current else None,
                 uninterpretedIds=[i for i in source_events(observation) if str(i) not in classifications],
                 unreportedRequestIds=[i for i,e in source_events(observation).items()
@@ -181,7 +208,12 @@ def _recent_outcomes(record):
     latest={(row.get('kind'),row.get('action')):i for i,row in enumerate(rows)}
     indices=set(latest.values())
     operations={rows[i]['operation'] for i in indices if rows[i].get('operation')}
-    return deepcopy([row for i,row in enumerate(rows) if i in indices or row.get('operation') in operations])
+    selected=deepcopy([row for i,row in enumerate(rows) if i in indices or row.get('operation') in operations])
+    for row in selected:
+        if row.get('observationSource')=='model selection report':
+            # Keep the original words in the journal, outside measured outcomes.
+            row.pop('observation',None)
+    return selected
 
 
 def inference_view(mind,depth):

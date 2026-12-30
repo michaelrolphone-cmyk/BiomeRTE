@@ -108,6 +108,7 @@ def prepare_models(folder):
 
 def main(folder):
     from PIL import Image
+    from mflux_control_transform import prepare_still_inputs
     import mlx.core as mx
     from mflux.models.common.config.model_config import ModelConfig
     folder=Path(folder);manifest=folder/"photo-manifest.json";job=json.loads(manifest.read_text())
@@ -116,6 +117,12 @@ def main(folder):
     controls={k:exact_file(folder,v) for k,v in job.get("controls",{}).items()}
     for p in [source,*controls.values()]:
         with Image.open(p) as im:im.verify()
+    # Leave the original inputs and requested viewport untouched. Use the
+    # same grid for every image, control and denoising pass as on the Mac.
+    requested=[job["width"],job["height"]]
+    job,prepared=prepare_still_inputs(job,folder,source,controls)
+    source=prepared.pop("image")
+    controls=prepared
     mx.set_default_device(mx.gpu)
     mx.eval(mx.ones((32,32))@mx.ones((32,32)))
     mx.set_cache_limit(int(2e9));mx.clear_cache();mx.reset_peak_memory()
@@ -149,7 +156,7 @@ def main(folder):
         im.verify()
     temp.replace(result)
     receipt=dict(manifestSHA256=digest(manifest),resultSHA256=digest(result),bytes=result.stat().st_size,
-                 resolution=[job["width"],job["height"]],baseRevision=BASE_REVISION,
+                 requestedResolution=requested,resolution=[job["width"],job["height"]],baseRevision=BASE_REVISION,
                  controlRevision=CONTROL_REVISION if controls else None,layers=job["layers"],backend="rented-cuda")
     out=folder/"photo-result-receipt.json";tmp=out.with_suffix(".tmp")
     tmp.write_text(json.dumps(receipt,separators=(",",":")));tmp.replace(out)

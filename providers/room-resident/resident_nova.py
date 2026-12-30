@@ -97,6 +97,33 @@ def _uncertain(row):
                          ("executed" in row and row["executed"] is None)))
 
 
+def _delivery_counts(goal, rows):
+    """Count actual deliveries separately from the review cursor.
+
+    A later revision can receive an old operation's terminal report. Count
+    only matching origins, even if the two instructions have the same text.
+    Never extrapolate from the bounded excerpt to the entire journal.
+    """
+    def belongs(row):
+        return (goal.get("id") and row.get("goalId")==goal["id"]
+                and goal.get("revision") is not None and row.get("goalRevision")==goal["revision"])
+    result=dict(inputAccepted=0, physicalReceipt=0, notExecuted=0, executionUnknown=0,
+                awaitingReceipt=sum(1 for r in _pending(goal) if belongs(r)))
+    for row in rows:
+        if not belongs(row):
+            continue
+        if row.get("executed") is False:
+            result["notExecuted"]+=1
+        elif row.get("status")=="operation-failed":
+            result["failureReports"]=result.get("failureReports",0)+1
+        elif row.get("operation") and row.get("executed") is True:
+            result["inputAccepted" if row.get("action")=="phone" else "physicalReceipt"]+=1
+        else:
+            result["executionUnknown"]+=1
+    result["scope"]="Current revision in recent records only. No count proves goal completion."
+    return result
+
+
 def _prior_result(row):
     """A past selection report must retain its source when the goal changes."""
     result = {k:deepcopy(row[k]) for k in
@@ -173,6 +200,7 @@ def view(mind, now, availability=None, device=None):
     due = pending and (pending >= g["reviewEvery"] or now-g["lastReportAt"] >= g["reviewSeconds"]
                        or g["state"] != "active")
     rows = _results(mind, device)
+    result["recentDelivery"] = _delivery_counts(g, rows)
     evidence = resident_progress.view(mind, device)
     if "method" in evidence:
         result["method"] = evidence["method"]
@@ -212,6 +240,8 @@ def view(mind, now, availability=None, device=None):
                                      "To investigate, specify an observation without repeating the attempted action.")
         elif last.get("confidence") == "input accepted":
             result["lastAttempt"] = "Input accepted. Assess observed effects separately from the desired result."
+        if result.get("lastAttempt") and _scope(g, last) != "same delegation":
+            result["lastAttempt"] = "Historical operation (" + _scope(g, last) + "). " + result["lastAttempt"]
     if due:
         batch = [r for r in rows if r["ordinal"] > aggregate]
         if any(r is result.get("lastOperation") for r in batch):
@@ -393,7 +423,8 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
             else:new["unresolvedMilestoneId"]=requested
     objective_changed=new.get("objective")!=g.get("objective")
     milestone_changed=any(new.get(k)!=g.get(k) for k in ("milestoneId","planVersion"))
-    if objective_changed or milestone_changed:new.pop("expectedEffect",None)
+    destination_changed=new.get("targetPackage")!=g.get("targetPackage")
+    if objective_changed or milestone_changed or destination_changed:new.pop("expectedEffect",None)
     if objective_changed and g and not replacing and not changed:
         new["priorWork"]={k:g[k] for k in ("id","revision","goal","state","objective") if k in g}
         new["priorWork"]["meaning"]="Earlier intended objective, not an observed result."
@@ -409,7 +440,9 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     else:
         new.pop("reason", None)
     # Advice affects the next perception, without invalidating a selection.
-    redirects = replacing or changed or objective_changed or milestone_changed or state != g.get("state")
+    # A different destination supersedes a selection still being inferred
+    # against the old package, just as a different objective does.
+    redirects = replacing or changed or objective_changed or milestone_changed or destination_changed or state != g.get("state")
     new.update(revision=g.get("revision", 0)+int(redirects),
                editVersion=g.get("editVersion", 0)+1, thoughtId=ticket, updated=now)
     if not redirects:
@@ -677,6 +710,8 @@ def _scope(goal, row):
         return "unattributed history"
     if goal["id"] != row["goalId"]:
         return "different delegation"
+    if row.get("goalRevision") is not None and goal.get("revision") != row["goalRevision"]:
+        return "earlier revision"
     return "same delegation"
 
 
@@ -687,6 +722,7 @@ def _episode(goal, results, evidence):
     private notes and correspondence stay on the host.
     """
     summary = dict(priorSteps=goal["outcomes"], statusCounts=deepcopy(goal.get("statusCounts", {})),
+                   recentDelivery=_delivery_counts(goal, results),
                    goalOutcome="Unverified. Steps count reports, including declined choices and model claims. "
                                "Measure progress from actual effects. Missing confirmation alone is no reason to repeat input.")
     episode = dict(goal=goal["goal"], revision=goal["revision"], steps=_feedback(results), summary=summary)

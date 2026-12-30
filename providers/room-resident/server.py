@@ -163,6 +163,7 @@ class LiveView:
         self.observer_presentation=None
         self.observer_capture_source=None
         self.capture_source_history=set()
+        self.pending_archive=None
         # A delivery gap retains only context, never expired pixels.
         self.observer_context=None
         self.observer_ready=threading.Event()
@@ -259,6 +260,13 @@ class LiveView:
         self.last_observed=self.observer_context[0]
         self.observer_presentation=presentation
         self.observer_capture_source=capture_source
+        if capture_source and capture_source.get('archiving'):
+            # A repaint cannot keep a failed transfer alive permanently.
+            if not self.pending_archive or self.pending_archive[0]!=capture_source['id']:
+                self.pending_archive=(capture_source['id'],capture_source['clock'],time.monotonic(),
+                                      self.service.presentation_session)
+        elif capture_source:
+            self.pending_archive=None
         if capture_source:
             self.capture_source_history.add(capture_source['id'])
             with self.service.world.db:
@@ -1681,6 +1689,18 @@ class Handler(BaseHTTPRequestHandler):
                             if 'display' in source_marker:
                                 capture_source['display']=view_capture.displayed_camera(
                                     source_marker['display'],camera.observer['lens'])
+                        elif (record is None and source_marker.get('archiving') is True and retained
+                              and session and self.client_address[0]=='127.0.0.1'
+                              and isinstance(source_marker.get('id'),str)
+                              and re.fullmatch(r'[a-f0-9]{32}',source_marker['id'])
+                              and retained['bodyClock']==source_marker.get('clock')
+                              and capture_refinement._number(source_marker.get('capturedAt'))
+                              and retained['poseAt']<=source_marker['capturedAt']<=time.time()):
+                            # Pending display metadata confers neither a pick nor
+                            # an eye receipt. Only the full archive binds a photo.
+                            capture_source={k:source_marker[k] for k in ('id','clock','capturedAt','archiving')}
+                            capture_source['display']=view_capture.displayed_camera(
+                                source_marker.get('display'),camera.observer['lens'])
                     camera.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],
                                             view,frame,self.headers.get('X-Observer-Pose'),
                                             self.headers.get('X-Observer-Outfit'),retained,capture_source)
@@ -1758,6 +1778,16 @@ class Handler(BaseHTTPRequestHandler):
         if role=='owner' and p=='/api/view-capture' and verb=='POST':
             spec=self.data()
             with w.lock,w.db:
+                # A click may race the renderer's 180 s upload. The browser
+                # retains its immutable request until this exact source exists.
+                if (isinstance(spec,dict) and spec.get('sourceId')
+                        and not capture_refinement.retained(w.db,spec['sourceId'])):
+                    for camera in service.cameras():
+                        pending=camera.pending_archive
+                        if (pending and pending[:2]==(spec['sourceId'],spec.get('sourceClock'))
+                                and pending[3]==getattr(service,'presentation_session',None)
+                                and time.monotonic()-pending[2]<180):
+                            return self.reply(202,{'status':'archiving','id':spec.get('id')})
                 receipt=view_capture.request(w.db,spec,retained_required=True)
             # Commit before acknowledging. A dropped response must leave
             # the original ID available to the reconnecting owner's GET.
@@ -1778,6 +1808,13 @@ class Handler(BaseHTTPRequestHandler):
             receipt=capture_refinement.save_retained(w,service.data,self.body(capture_refinement.LIMIT),
                 current=lambda:session==getattr(service,'presentation_session',None))
             with w.lock:
+                # A viewer can receive a pending pose before its archive is
+                # installed. Protect that delivery through the next source.
+                with w.db:
+                    for camera in service.cameras():
+                        if camera.pending_archive and camera.pending_archive[:2]==(receipt['id'],receipt['clock']):
+                            capture_refinement.capture_delivered(w.db,camera.capture_viewer_key,receipt['id'])
+                            camera.pending_archive=None
                 latest=resident_eye.latest(w,service.portrait)
                 if latest:service.latest_eye_source=latest['id']
                 keep={receipt['id'],getattr(service,'presentation_source_pin',None),getattr(service,'latest_eye_source',None)}

@@ -3,7 +3,7 @@ import {materialSample} from './textile_attachment_geometry.js';
 // Material adapters for the enrolled garment patterns. Keep the exact
 // particle count, sewing indices and dense render bindings. Metres are
 // used everywhere except when reading or writing the private rig buffers.
-import {Vector3,Box3,Matrix4,Triangle} from 'three';
+import {Vector3,Box3,Matrix4,Quaternion,Triangle} from 'three';
 import {placementSeams,constraints,invalidate,stepClothSteps,sweepStart} from './textile_physics.js';
 import {runPhysicalSync} from './textile_async.js';
 import {edgesOf,edge} from './textile_mesh.js';
@@ -325,6 +325,7 @@ export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSo
    const d=x*x+y*y,t=p*x+q*y;
    return d>0&&t>=0&&t<=d&&Math.abs(x*q-y*p)<=32*Number.EPSILON*Math.max(1,d);
  }
+ const seamChord=(a,b)=>panel.welded?.some(path=>path.has(a)&&path.has(b));
  const fixedBoundary=protectedSites.size===required.size,spacing2=spacingM*spacingM;
  const heap=[];
  const push=(a,b)=>{
@@ -382,6 +383,9 @@ export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSo
    // Bound newly created material edges only. Never shorten or split an
    // existing authored edge to satisfy a request for finer resolution.
    if(Number.isFinite(spacing2)&&[...nb].some(v=>v!==a&&!na.has(v)&&reference[a].distanceToSquared(reference[v])>spacing2))continue;
+   // Preserve genuine boundary segments, including paired contractions.
+   // Only a newly created internal diagonal can duplicate a second panel.
+   if(panel.welded&&[...nb].some(v=>v!==a&&!na.has(v)&&seamChord(a,v)&&edgeFaces(b,v).length===2))continue;
    const opposite=new Set(shared.flatMap(i=>faces[i].filter(v=>v!==a&&v!==b)));
    if(common.length!==opposite.size||common.some(v=>!opposite.has(v)))continue;
    const replace=[];
@@ -421,7 +425,7 @@ export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSo
    // the mass of a protected vertex or exceed the requested spacing.
    if(coverage?.has(i)||Number.isFinite(spacing2)&&f.some(v=>required.has(v)))fixedFaces.add(next);
  }
- if(thickness>0)conditionSites(compactFaces,sites.map(i=>reference[i]),thickness,sites.map(i=>panel.pattern.uv[i]),panel.pattern.periodU,assembled&&sites.map(i=>assembled[i]),fixedFaces,spacing2);
+ if(thickness>0)conditionSites(compactFaces,sites.map(i=>reference[i]),thickness,sites.map(i=>panel.pattern.uv[i]),panel.pattern.periodU,assembled&&sites.map(i=>assembled[i]),fixedFaces,spacing2,panel.welded?(a,b)=>seamChord(sites[a],sites[b]):null);
  return {faces:compactFaces,uv:sites.map(i=>panel.pattern.uv[i]),periodU:panel.pattern.periodU,
    sites,sourceMap:Array.from({length:n},(_,i)=>map.get(root(i))??null),
    protectedSites:[...protectedSites].map(i=>map.get(i)),target,achieved:sites.length};
@@ -491,18 +495,81 @@ function chartHits(used,coords,triangles,periodU){
  return found;
 }
 
+// An interactive drape can have a narrow, folded triangle whose edges
+// almost cancel. Expressing its residual in those changing edges magnifies
+// small solver motions by the inverse altitude. Rotate the actual offset
+// instead. A convex blend of rotations cannot lengthen that offset.
+function rotatingDetail(reference,base,faces,bindings){
+ const x=V(),y=V(),z=V(),frame=new Matrix4();
+ const supports=base.map(()=>({area:0,rotation:new Quaternion()}));
+ function axes(p,[a,b,c]){
+   x.subVectors(p[b],p[a]);y.subVectors(p[c],p[a]);z.crossVectors(x,y);
+   return z.lengthSq();
+ }
+ // Select the largest face incident on a node or one of its immediate
+ // neighbors. A node at a narrow folded boundary can itself have only
+ // slivers. Sharing each node's frame keeps the rotations continuous
+ // between adjacent material triangles.
+ for(const f of faces){
+   const area=axes(base,f);
+   for(const i of f)if(area>supports[i].area){
+     supports[i].face=f;supports[i].area=area;
+   }
+ }
+ function orient(target){
+   x.normalize();z.normalize();y.crossVectors(z,x).normalize();
+   return target.setFromRotationMatrix(frame.makeBasis(x,y,z)).normalize();
+ }
+ const local=supports.map(s=>({area:s.area,face:s.face}));
+ for(const f of faces)for(const i of f)for(const j of f)if(local[j].area>supports[i].area){
+   supports[i].face=local[j].face;supports[i].area=local[j].area;
+ }
+ for(const s of supports)if(s.face){
+   axes(base,s.face);
+   s.inverse=orient(new Quaternion()).invert();
+ }
+ const rows=[];
+ for(const [i,{f,weights}] of bindings){
+   const residual=reference[i].clone();
+   for(let j=0;j<3;j++)residual.addScaledVector(base[f[j]],-weights[j]);
+   rows.push({i,f,weights,residual});
+ }
+ const point=V(),v=V();
+ return (positions,write)=>{
+   for(const s of supports){
+     if(s.face&&axes(positions,s.face)>0)orient(s.rotation).multiply(s.inverse).normalize();
+     else s.rotation.identity();
+   }
+   for(const {i,f,weights,residual} of rows){
+     point.set(0,0,0);
+     for(let j=0;j<3;j++)if(weights[j]){
+       const k=f[j];
+       v.copy(residual).applyQuaternion(supports[k].rotation).add(positions[k]);
+       point.addScaledVector(v,weights[j]);
+     }
+     write(i,point);
+   }
+ };
+}
+
 // Every original retained dense vertex is bound to a real coarse
 // material triangle in the same periodic chart. This is not the collapse
 // representative map: that would snap fine material to coarse points.
 // Residual detail follows the triangle's tangent and normal frame.
-export function bindSewnChart(panel,reference,coarse,{baseOverride,sewnBoundary,nearestMaterial=false}={}){
+export function bindSewnChart(panel,reference,coarse,{baseOverride,sewnBoundary,nearestMaterial=false,paired=false}={}){
  const {uv,periodU}=coarse,triangles=coarse.faces.map((f,index)=>({f,index,...chartTriangle(uv,f,periodU)}));
  const bindings=new Map(),base=baseOverride??coarse.sites.map(i=>reference[i]);
+ const retained=paired&&new Map(coarse.sites.map((v,i)=>[v,i])),incident=new Map();
+ if(paired)for(const t of triangles)for(const i of t.f)if(!incident.has(i)&&t.det)incident.set(i,t);
  const tangent=V(),bitangent=V(),normal=V(),offset=V(),point=V();
  const used=[...panel.used],hits=chartHits(used,panel.pattern.uv,triangles,periodU);
  for(const i of used){
    const coord=panel.pattern.uv[i];
    let {hit,weights}=hits.get(i)??{};
+   if(paired&&retained.has(i)&&incident.has(retained.get(i))){
+     const k=retained.get(i);
+     hit=incident.get(k);weights=hit.f.map(v=>v===k?1:0);
+   }
    if(!hit&&nearestMaterial){
      // Native interpolation may put a decoration just beyond the
      // discretized sewn boundary. Its address remains in the original
@@ -531,8 +598,15 @@ export function bindSewnChart(panel,reference,coarse,{baseOverride,sewnBoundary,
    const at=offset.dot(tangent),bt=offset.dot(bitangent);
    bindings.set(i,{f,weights,detail:[(at*bb-bt*ab)/d,(bt*aa-at*ab)/d,offset.dot(normal)]});
  }
- return {bindings,base,draw(positions,write){
+ let rotate;
+ return {bindings,base,draw(positions,write,interactive=false){
+   if(interactive){
+     rotate??=rotatingDetail(reference,base,coarse.faces,bindings);
+     return rotate(positions,write);
+   }
    for(const [i,{f,weights,detail}] of bindings){
+     const direct=weights.indexOf(1);
+     if(paired&&direct>=0&&detail.every(x=>x===0)){write(i,positions[f[direct]]);continue;}
      const [a,b,c]=f.map(k=>positions[k]);
      tangent.subVectors(b,a);bitangent.subVectors(c,a);normal.crossVectors(tangent,bitangent).normalize();
      point.copy(a).multiplyScalar(weights[0]).addScaledVector(b,weights[1]).addScaledVector(c,weights[2])
@@ -895,7 +969,7 @@ function topPattern(g,base,placed,shape){
 // diagonals where the shared tangent projection keeps both orientations
 // and strictly improves the worst aspect ratio. Vertex IDs, boundary
 // edges and seam bindings are immutable.
-function conditionSites(faces,base,thickness,uv=null,period=0,assembled=null,fixedFaces,spacing2=Infinity){
+function conditionSites(faces,base,thickness,uv=null,period=0,assembled=null,fixedFaces,spacing2=Infinity,blockedDiagonal=null){
  const normal=([a,b,c])=>V().subVectors(base[b],base[a]).cross(V().subVectors(base[c],base[a]));
  const longest=([a,b,c])=>Math.max(base[a].distanceToSquared(base[b]),base[a].distanceToSquared(base[c]),base[b].distanceToSquared(base[c]));
  const quality=f=>normal(f).length()/longest(f);
@@ -904,7 +978,7 @@ function conditionSites(faces,base,thickness,uv=null,period=0,assembled=null,fix
    const edges=edgesOf(faces);
    let changed=false;
    for(const {faces:pair,a,b,opposite:[c,d]} of edges.values()){
-     if(pair.length!==2||edges.has(edge(c,d)))continue;
+     if(pair.length!==2||edges.has(edge(c,d))||blockedDiagonal?.(c,d))continue;
      if(pair.some(f=>fixedFaces?.has(f))||base[c].distanceToSquared(base[d])>spacing2)continue;
      if(pair.every(t=>normal(t).length()>=thickness*Math.sqrt(longest(t))))continue;
      const [f,g]=pair,u=[c,d,b],v=[d,c,a];

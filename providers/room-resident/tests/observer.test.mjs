@@ -17,7 +17,7 @@ function player(){
     getBoundingClientRect(){return {width:this.clientWidth,height:this.clientHeight};}});
   let listener,request,timer,seq=0;
   const revoked=[],gaps=[];
-  const ctx={observerOrbitDrag,crypto:webcrypto,captureQueue:new Map(),source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
+  const ctx={key:'paired-owner',observerOrbitDrag,crypto:webcrypto,captureQueue:new Map(),source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
     document:{hidden:false,querySelectorAll:()=>[camera],addEventListener:(_,fn)=>{listener=fn}},
     $:id=>({'#observer':img,'#world-status':status,'#view':view,'#world':world,'#view-capture':capture})[id],
     fit:{frameGap:()=>gaps.push(true),stream(){}},canShow:()=>ctx.s.screen&&!ctx.s.handset.sensitive,

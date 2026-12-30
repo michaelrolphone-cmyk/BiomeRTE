@@ -110,6 +110,8 @@ class Delegation(unittest.TestCase):
         self.assertEqual(report["status"], "goal-reported-complete")
         self.assertFalse(report["executed"])
         self.assertIn("unverified", report["goalOutcome"])
+        self.assertEqual(self.view()["recentDelivery"]["inputAccepted"], 0)
+        self.assertEqual(self.view()["recentDelivery"]["notExecuted"], 1)
         self.delegate("Open the reference")
         self.assertEqual(self.choose("browse"), "yielded")
         rejected = self.view()["review"]["results"][-1]
@@ -117,6 +119,46 @@ class Delegation(unittest.TestCase):
         self.assertEqual(rejected["target"], "browse")
         self.assertFalse(rejected["executed"])
         self.assertIsNone(self.pair(self.ui))
+
+    def test_destination_edit_during_inference_invalidates_the_old_open(self):
+        first,second = self.ui["package"], "org.sample.second"
+        self.ui["apps"].append(second)
+        self.pair(self.ui)
+        nova.apply(self.w, dict(goal="Read the app",targetPackage=first), {"novaGoal":self.view()}, "old", self.now)
+        def edit_during_selection(payload):
+            answers={key:dict(choice=next(k for k,v in q["criteria"].items()
+                    if v.startswith("Open installed app "+first))) for key,q in payload["questions"].items()}
+            nova.apply(self.w, dict(targetPackage=second), {"novaGoal":self.view()}, "edit", self.now)
+            return dict(answers=answers)
+        self.assertEqual(nova.step(self.s,SimpleNamespace(predict=edit_during_selection)), "superseded")
+        self.assertIsNone(self.w.s.get("activity"))
+        self.assertEqual(self.view()["recentDelivery"]["awaitingReceipt"], 0)
+        self.assertEqual(self.choose("Open installed app "+second), "started")
+        self.assertEqual(self.view()["pendingOperation"]["parameters"], {"package":second})
+        self.assertEqual(self.view()["recentDelivery"]["awaitingReceipt"], 1)
+
+    def test_linked_resolution_without_effect_keeps_request_visible_until_set_aside(self):
+        memory=resident_working_memory
+        mid=self.w.inbox("Find the article", "local-test", self.now)
+        ident=memory.apply(self.mind,dict(inputInterpretations=[dict(messageId=mid,kind="request",meaning="Find the article")],
+            intention=dict(description="Find the article",sourceMessageIds=[mid])),self.w.observe(self.now),1,"a",self.now)
+        self.delegate("Find the article",ident)
+        def annotate(state):
+            memory.apply(self.mind,dict(requestNotes=[dict(messageId=mid,state=state)]),
+                         self.w.observe(self.now),1,state,self.now)
+            return memory.request_view(self.mind,{})
+        self.assertEqual(self.choose("tap #"), "started")
+        self.assertIn("resolutionEvidence",annotate("resolved")["current"])
+        cmd=self.pair(self.ui)
+        self.w.ack(dict(id=cmd["id"],ok=True),self.now)
+        self.pair(dict(self.ui,afterReceipt=cmd["id"]))
+        self.assertEqual(self.choose("Visible evidence"),"yielded")
+        report=annotate("resolved")["current"]
+        self.assertEqual(report["ids"],[mid])
+        self.assertIn("unverified",report["resolutionEvidence"])
+        self.assertEqual(self.view()["state"],"yielded")
+        self.assertIsNone(annotate("set_aside")["current"])
+        self.assertIsNone(self.w.s.get("activity"))
 
     def test_source_bound_revision_without_exporting_private_intention(self):
         wm = resident_working_memory.get(self.mind)

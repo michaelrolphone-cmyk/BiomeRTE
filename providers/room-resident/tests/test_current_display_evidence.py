@@ -21,6 +21,42 @@ def paired(seq,rows=FEED,**kw):
     result.update(kw);return result
 
 class CurrentDisplayEvidence(unittest.TestCase):
+    def test_nonstart_and_unknown_take_precedence_over_transport_ok(self):
+        for data,status in ((dict(inputStarted=False),'not executed'),(dict(uncertain=True),'input outcome unknown')):
+            e=Evidence()
+            action=dict(id='op',target='tap')
+            e.start(action,paired(1),1)
+            e.receipt(action,dict(data,ok=True),2)
+            self.assertIsNone(e.observe(dict(afterReceipt='op'),paired(3,PANEL),3))
+            self.assertEqual(e.current['status'],status)
+
+    def test_room_to_application_retains_only_comparable_native_facts(self):
+        from phone_control import ROOM
+        action=dict(id='open-app',target='open')
+        e=Evidence()
+        e.start(action,paired(1,[],package=ROOM),1)
+        e.receipt(action,dict(ok=True),2)
+        tag=dict(afterReceipt=action['id'])
+        self.assertIsNone(e.observe(tag,paired(3,bridgeInstance='different'),3))
+        after=paired(4)
+        event=e.observe(tag,after,4)
+        self.assertEqual(event['changed'],['package'])
+        self.assertFalse(event['before']['controlsAvailable'])
+        self.assertEqual(event['screenChanges'],dict(beforePackage=ROOM,afterPackage=after['package']))
+
+    def test_direct_display_and_speech_have_distinct_receipts_without_worker(self):
+        from resident_grounding import active_projection
+        receipt=dict(operation='touch',target='tap',status='not executed')
+        ctx=dict(android=dict(package='example',online=True,captureState='current',nodes=FEED),
+                 androidOperation=dict(lastReceipt=receipt),available=dict(phone=['tap']),
+                 recentDecisions=dict(last=dict(action='text',result='delivered')))
+        projected=active_projection(ctx)
+        screen=state.display_context(projected)
+        self.assertEqual(screen['lastInputReceipt']['status'],'not executed')
+        self.assertIn('tap',screen['directInput']['targets'])
+        self.assertIn('message only',projected['recentDecisions']['last']['effectScope'])
+        self.assertNotIn('effectScope',ctx['recentDecisions']['last'])
+
     def test_same_app_no_new_goal_receipt_grounded_adjacent_to_actual_image(self):
         op=dict(goalId='a',goalRevision=2,operation='touch',action='phone',target='tap',
                 status='operation-complete',executed=True,effect='unknown',goalOutcome='unverified',

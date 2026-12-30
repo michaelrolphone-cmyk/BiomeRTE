@@ -20,7 +20,19 @@ def screen_facts(ui):
 
 def visible_summary(facts):
     return {k:facts[k] for k in ('package','controls','editors','focusedEditors','focusWindow',
-                                 'width','height','capturedAt','frameSequence','bridgeInstance') if k in facts} if facts else None
+                                 'width','height','capturedAt','frameSequence','bridgeInstance','controlsAvailable') if k in facts} if facts else None
+
+def _observation_facts(ui):
+    """A measured foreground does not require an accessibility tree.
+
+    Keep screen_facts strict for native touch rebinding. An absent tree is
+    neither a matched layout nor evidence that any controls were removed.
+    """
+    if (not ui or not ui.get('package') or ui.get('sensitive') or ui.get('blocked')
+            or ui.get('stale') or ui.get('online') is False
+            or ui.get('captureState') not in (None, 'current')):
+        return None
+    return screen_facts(ui) or dict(visible_summary(ui), controlsAvailable=False)
 
 def paired_pixels(ui, frame):
     """Digest actual decoded pixels only for the authenticated current pair.
@@ -86,18 +98,20 @@ class Evidence:
         if old and old['status']=='input accepted; effect pending':
             old['status']='effect not established before subsequent input'
             event=self.event(old,now,'unknown')
+        self.before=_observation_facts(ui)
         self.dispatched=dict(operation=action['id'],target=action['target'],dispatchedAt=now,
-                             before=visible_summary(screen_facts(ui)),interactionValidation=action.get("interactionValidation"))
-        self.before=screen_facts(ui)
+                             before=visible_summary(self.before),interactionValidation=action.get("interactionValidation"))
         self.before_pixels=paired_pixels(ui,frame)
         return event
 
     def receipt(self,action,data,now):
         before=self.dispatched if self.dispatched and self.dispatched['operation']==action['id'] else {}
         if not before:self.before=self.before_pixels=None
-        status=('input accepted; effect pending' if data['ok'] else
+        # Use the same priority as World.finish. Transport-level ok cannot
+        # overrule an explicit non-start or an uncertain input outcome.
+        status=('not executed' if data.get('inputStarted') is False else
                 'input outcome unknown' if data.get('uncertain') else
-                'not executed' if data.get('inputStarted') is False else 'input reported failure')
+                'input accepted; effect pending' if data['ok'] else 'input reported failure')
         self.current=dict(operation=action['id'],target=action['target'],receiptAt=now,status=status,
                           before=before.get('before'),observation='No correlated post-receipt observation yet',
                           **_native_touch(action,data),
@@ -120,7 +134,10 @@ class Evidence:
         # The bridge tags observations collected after acknowledgement. A packet
         # without this lineage, or from a different operation, is not evidence.
         if raw.get('afterReceipt')!=r['operation']:return None
-        if not post_receipt_frame(dict(ui,afterReceipt=raw.get('afterReceipt'),observedAt=now),r.get('before') or self.before_pixels or {},r['operation'],r['receiptAt']):
+        prior_frame=r.get('before') or self.before_pixels or {}
+        if prior_frame.get('bridgeInstance') and prior_frame['bridgeInstance']!=ui.get('bridgeInstance'):
+            return None
+        if not post_receipt_frame(dict(ui,afterReceipt=raw.get('afterReceipt'),observedAt=now),prior_frame,r['operation'],r['receiptAt']):
             r['observation']='Capture predates receipt; waiting for a newer observation'
             return None
         # Compare pixels from the same paired native bridge and actual
@@ -136,7 +153,7 @@ class Evidence:
                 r['visualComparison']=dict(before=prior,after=after,pixelsDiffer=differs,
                     meaning='Decoded pixels of correlated native frames; a difference may be incidental and does not establish the intended effect.')
                 visual_event=differs
-        facts=screen_facts(ui)
+        facts=_observation_facts(ui)
         if not facts:
             r['observation']='Correlated accessibility controls unavailable; intended effect remains unknown'
             if visual_event:return self.event(r,now,'observed visual difference')
@@ -146,18 +163,22 @@ class Evidence:
             r['observation']='Post-receipt view available; comparable pre-input controls unavailable'
             if visual_event:return self.event(r,now,'observed visual difference')
             return None
-        changed=[k for k in ('package','inventory','layout','labels','focusWindow','width','height') if facts.get(k)!=self.before.get(k)]
+        comparable='semantic' in self.before and 'semantic' in facts
+        changed=[k for k in ('package','inventory','layout','labels','focusWindow','width','height')
+                 if k in facts and k in self.before and facts[k]!=self.before[k]]
         if not changed:
-            r['observation']='Correlated observation still matches the pre-input accessibility controls; intended effect not established'
+            r['observation']=('Correlated observation still matches the pre-input accessibility controls; intended effect not established'
+                              if comparable else 'Same foreground package; controls unavailable for comparison. Intended effect unknown.')
             if visual_event:return self.event(r,now,'observed visual difference')
             return None
         # A later difference is real, but it may be independent of the input.
         old=self.before.get('semantic') or {};new=facts.get('semantic') or {}
         old_controls={json.dumps(x,sort_keys=True,ensure_ascii=False):x for x in old.get('controls',[])}
         new_controls={json.dumps(x,sort_keys=True,ensure_ascii=False):x for x in new.get('controls',[])}
-        r['screenChanges']={'beforePackage':old.get('package'),'afterPackage':new.get('package'),
-                            'removed':[v for k,v in old_controls.items() if k not in new_controls],
-                            'added':[v for k,v in new_controls.items() if k not in old_controls]}
+        r['screenChanges']={'beforePackage':self.before['package'],'afterPackage':facts['package']}
+        if comparable:
+            r['screenChanges'].update(removed=[v for k,v in old_controls.items() if k not in new_controls],
+                                      added=[v for k,v in new_controls.items() if k not in old_controls])
         r.update(status='post-input change observed',changed=changed,
                  observation='Observed differences: '+', '.join(changed)+'. Intended outcome not established by this alone.')
         return self.event(r,now,'observed change')
@@ -168,7 +189,7 @@ class Evidence:
         before=self.dispatched if self.dispatched and self.dispatched['operation']==action['id'] else {}
         self.current=dict(operation=action['id'],target=action['target'],
                           status='input outcome unknown',before=before.get('before'),
-                          after=visible_summary(screen_facts(ui)),observedAt=now,observation=reason)
+                          after=visible_summary(_observation_facts(ui)),observedAt=now,observation=reason)
         self.dispatched=None
 
     def detach(self,now):

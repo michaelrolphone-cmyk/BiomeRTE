@@ -6,7 +6,37 @@ with the native Union residual loop instead, consuming aligned hint pixels.
 """
 from __future__ import annotations
 import argparse
+import os
 from pathlib import Path
+
+def still_grid(width,height):
+    # MFLUX Z-Image's latent grid rounds each requested side down to 16.
+    # Keep the gallery's requested dimensions independent of the model grid.
+    if type(width) is not int or type(height) is not int or min(width,height)<16:
+        raise ValueError("Invalid photo dimensions")
+    return width//16*16,height//16*16
+
+
+def prepare_still_inputs(job,path,source,controls):
+    """Prepare explicit grid-aligned model inputs without altering the capture."""
+    from PIL import Image,ImageOps
+    width,height=still_grid(job["width"],job["height"])
+    desired=(job["width"],job["height"])
+    source=Path(source)
+    prepared={"image":source}
+    if controls:prepared.update(controls)
+    if (width,height)!=desired:
+        for kind,original in list(prepared.items()):
+            target=path/("inference-"+kind+".png")
+            with Image.open(original) as im:
+                rgb=im.convert("RGB")
+                fitted=ImageOps.fit(rgb,(width,height),method=Image.Resampling.LANCZOS)
+                tmp=target.with_name("."+target.name+".tmp")
+                fitted.save(tmp,format="PNG")
+                os.replace(tmp,target)
+            prepared[kind]=target
+    return dict(job,width=width,height=height),prepared
+
 
 def encode_prepared_hints(vae,controls,width,height,control_in_dim):
     import mlx.core as mx

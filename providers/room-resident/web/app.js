@@ -1,5 +1,5 @@
 import {executionRuntime} from './host_runtime.js';
-import {encodePhysicalValue,decodePhysicalValue,restorePhysical,cutOrigin} from './host_checkpoint.js';
+import {encodePhysicalValue,decodePhysicalValue,restorePhysical,cutOrigin,completedCaptureBoundary} from './host_checkpoint.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
 import {LocalPhysicalDriver} from './textile_local_trial.js';
 import {sceneVersion} from './textile_async.js';
@@ -97,6 +97,12 @@ async function monitorCapture(spec,recover=false){
         }else{
           submitted=true;
           receipt=await (await api('/api/view-capture',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(spec)})).json();
+          // The pose was displayed before its full shutter archive reached disk.
+          // Keep the exact click and camera in the durable browser queue.
+          if(receipt.status==='archiving'){
+            receipt=null;submitted=false;recover=false;
+            captureFeedback('Saving the displayed scene for this photo…');await wait(500);
+          }
         }
       }catch(e){
         if(/^HTTP (400|409)$/.test(e.message))throw e;
@@ -1702,7 +1708,8 @@ async function observeRoom(){
     const old=frame;
     frame=next;
     generation=id;texture=view;revision=requestedRevision;shownAt=performance.now();
-    after=cursor;
+    // The same JPEG can gain a durable archive without changing its pixels.
+    after=captureSource.archiving?undefined:cursor;
     clearTimeout(staleTimer);
     staleTimer=setTimeout(()=>{
       if(!safe())return waiting();
@@ -1714,7 +1721,9 @@ async function observeRoom(){
     image.src=frame;image.hidden=false;
     shownCaptureSource=captureSource;
     retainedPose=accepted===undefined?s.presentationViews?.[id]:accepted;
-    if(retainedPose)markRetained(retainedPose);
+    if(captureSource.archiving){
+      fit.frameGap();sceneStatus('Accepted pose · Saving capture source');
+    }else if(retainedPose)markRetained(retainedPose);
     else{
       fit.stream(id,pose,decoded.naturalWidth/decoded.naturalHeight,requestedPose);
       sceneStatus('');
@@ -2357,7 +2366,8 @@ async function mount(){
       follow:{...orbitBase(close,follow),target:at.toArray(),position:position.toArray()}};
   }
   async function retainAcceptedCapture(state,recovered=false,boundary=null){
-    if(!source||presentation||!state.portraitDigest||drawn!==s)return null;
+    if(!source||presentation||!state.portraitDigest||drawn!==state||s!==state||
+       acceptedPoseClock!==state.clock||!acceptedPoseAt)return null;
     const quiltSeq=state.silk?(recovered?(state.quiltSurface?.seq??null):room.quiltPhysics.sequence):null;
     const shopSeq=recovered?(state.textiles?.seq??null):(room.textiles.shop?.seq??null);
     if(boundary){
@@ -2367,7 +2377,7 @@ async function mount(){
       if((shop?.seq??state.textiles?.seq??null)!==shopSeq)return null;
     }
     const key=JSON.stringify([state.roomRevision,state.physicalEpoch,state.clock,state.portraitDigest,state.outfit,
-      state.wardrobeFitScales,quiltSeq,shopSeq]);
+      state.wardrobeFitScales,quiltSeq,shopSeq,recovered,!!boundary]);
     if(retainedCapture?.key===key)return retainedCapture.receipt;
     if(recovered){
       const proof=body.wardrobeRecovery();
@@ -2398,8 +2408,21 @@ async function mount(){
         if(captureState.silk)captureState.quiltSurface=boundary?(boundary.checkpoint.quilt??state.quiltSurface):room.quiltPhysics.presentation();
         if(captureState.textiles)captureState.textiles=boundary?(boundary.checkpoint.workshop?.state??state.textiles):room.textiles.presentAccepted();
       }
+      if(!completedCaptureBoundary(privateRoom??room,body,boundary))return null;
+      const capturedAt=boundary?Date.now()/1000:acceptedPoseAt;
+      // Publish the already completed geometry before serializing the much
+      // larger physical archive. The display process can follow a moving
+      // camera even while the solver thread is encoding or waiting on disk.
+      if(localSession&&!hosted&&state.observer&&state.portraitDigest){
+        const archive={id,clock:state.clock,capturedAt,archiving:true};
+        const view={quiltSurface:captureState.quiltSurface,textiles:captureState.textiles,
+          poseAt:acceptedPoseAt||capturedAt,poseClock:state.clock,pending:!!(recovered||boundary),captureSource:archive};
+        try{
+          output.publish(body,state,JSON.stringify([state.roomRevision,state.portraitDigest,renderedOutfit(state),state.hair,state.observer.id]),true,undefined,view);
+        }catch(e){output.stop();console.warn(e)}
+      }
       const snapshot=freezeScene({body,room:privateRoom??room,state:captureState,camera:phone,requestId:id,frame:0,
-        lens:'phone',focus,capturedAt:boundary?Date.now()/1000:acceptedPoseAt||Date.now()/1000,acceptedCaptureBoundary:boundary});
+        lens:'phone',focus,capturedAt,acceptedCaptureBoundary:boundary});
       const doc=await snapshot;doc.cameraBases=cameraBases;
       doc.eyeBoundary={poseAt:acceptedPoseAt||doc.capturedAt,recovered,materialPending:!!(recovered||boundary)};
       privateRoom?.dispose();privateRoom=null;
@@ -2849,7 +2872,8 @@ async function mount(){
       const lens=demand.lens,c=lens==='room'?cam:lens==='follow'?close:lens==='eyes'?eye:phone;
       const width=lens==='phone'?720:w,height=lens==='phone'?1280:h;
       const focus=c===phone?c.focus:Math.max(c.near,c.getWorldPosition(new T.Vector3()).distanceTo(body.eyes.getWorldPosition(new T.Vector3())));
-      marker=JSON.stringify({id:accepted.id,clock:accepted.clock,display:{lens,width,height,
+      marker=JSON.stringify({id:accepted.id,clock:accepted.clock,
+        ...(accepted.archiving?{archiving:true,capturedAt:accepted.capturedAt}:{}),display:{lens,width,height,
         view:{matrix:c.matrixWorld.toArray(),near:c.near,far:c.far,fov:c.fov,focus,aspect:c.aspect}}});
     }
     const durableView=!!s.execution?.durableView;
@@ -3097,10 +3121,11 @@ async function mount(){
   if(localSession&&!hosted)output.start();
   const activeCameras=new Map();
   function camera(name,now,materialPending=false,materialSnapshot=null){
-    const action=s.shutter?s.actionId:null,revision=s.roomRevision;
+    const requested=s,action=s.shutter?s.actionId:null,revision=s.roomRevision;
     const prior=activeCameras.get(name);
     if(prior)return !materialPending&&(prior.materialPending||prior.revision!==revision)
-      ?prior.promise.then(()=>camera(name,now,materialPending,materialSnapshot)):prior.promise;
+      ?prior.promise.then(()=>s===requested&&drawn===requested
+        ?camera(name,now,materialPending,materialSnapshot):undefined):prior.promise;
     const pending={materialPending,revision,promise:null};
     activeCameras.set(name,pending);
     pending.promise=capture(name,materialPending,materialSnapshot).then(()=>{
@@ -3213,7 +3238,9 @@ async function mount(){
         phone:shutter||changed||start-lastPhone>=(active?240:850)?()=>camera('phone',start):null,
         eyes:changed||start-lastEye>1800?()=>camera('eyes',start):null,
       });
-      if(localSession&&!hosted&&captureSourceFor(s))await output.waitForPose();
+      // Publish is already backpressured by the display channel. Yield to
+      // its ACK, but a stalled viewer cannot own the next physical step.
+      if(localSession&&!hosted&&captureSourceFor(s))await wait(0);
       if(execution){
         // Drain native receipts on loopback only. Do not allow a later
         // snapshot to overtake the receipt for its own accepted prefix.

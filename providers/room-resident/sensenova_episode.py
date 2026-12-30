@@ -124,24 +124,38 @@ def project(rows,latest,goal,integrity="complete",target_bytes=DEFAULT_HISTORY_B
         # Do not visit later twice: next row's before / final current observation
         # will become a separate timeline observation, not an attributed effect.
         l=point(later)
-        effect=_difference(admitted or before,after) if admitted else {"interactionChanged":None,"pixelsChanged":None}
         gap=_difference(after,later)
         pre=_difference(before,admitted)
         if gap.get("interactionChanged") or gap.get("pixelsChanged"):unknown_gaps+=1
         owner=_owner_intervention(row)
         if owner:owner_interventions+=1
         status=row.get("status","unknown");status_counts[status]+=1
-        if row.get("executed") is True:
+        out=row.get("outcome") or {}
+        # Older manual receipts used issued as executed, even for failed
+        # handoffs. A changed recovery screen is still an observation, but
+        # must not become a learned transition for an unconfirmed input.
+        native=row.get("executed")
+        if row.get("domain")!="room":
+            if out.get("notExecuted") or out.get("inputStarted") is False:
+                native=False
+            elif out.get("uncertain") or (out.get("ok") is False and out.get("inputStarted") is not True):
+                native=None
+        linked=(native is True and admitted and status=="operation-complete" and not owner
+                and not (after or {}).get("recoveredAfterReceipt")
+                and ("correlatedReceipt" not in (after or {})
+                     or (row.get("operationId") and after["correlatedReceipt"]==row["operationId"])))
+        effect=_difference(admitted,after) if linked else _difference(None,None)
+        if native is True:
             if row.get("domain")=="room":physical+=1
             else:executed+=1
-        out=row.get("outcome") or {}
         rec={"step":step,"receipt":row.get("id"),"action":action(row),"status":status,
-             "executed":row.get("executed"),"observed":b,"admitted":a,"after":c,"nextObservation":l,
+             "executed":native,"observed":b,"admitted":a,"after":c,"nextObservation":l,
              "beforeInputChange":pre,"observedEffect":effect,"betweenReceiptAndNextObservation":gap,
              "nextObservationAttribution":"unattributed",
              "nativeOutcome":{k:out[k] for k in ("ok","inputStarted","uncertain","notExecuted","fabricContact","physical") if k in out},
              "goalOutcome":"model-reported; unverified" if status=="goal-reported-complete" else "unverified"}
-        if row.get("actualResult"):rec["nativeResult"]=row["actualResult"]
+        if row.get("actualResult") and (native is True or out.get("ok") is not True):
+            rec["nativeResult"]=row["actualResult"]
         if row.get("domain")=="room":
             rec["physicalChanges"]=row.get("changes",{})
             rec["phoneAccessAfter"]=(row.get("after") or {}).get("phoneAccess")
@@ -152,7 +166,7 @@ def project(rows,latest,goal,integrity="complete",target_bytes=DEFAULT_HISTORY_B
         if confidence:rec["decisionEvidence"]=confidence
         records.append(rec)
         av=(a or {}).get("view");cv=(c or {}).get("view")
-        if row.get("executed") is True and av and cv:
+        if linked and av and cv:
             edges[(av,cv,(row.get("selected") or {}).get("target"),((row.get("selected") or {}).get("control") or {}).get("label"))]+=1
     current=point(latest);visit(current,len(rows)+1,"latest")
     current_view=(current or {}).get("view")
@@ -246,6 +260,8 @@ def resident_attempt(episode):
             result["observedPackages"] = [before["package"], after["package"]]
             if device.get("changed"):
                 result["changed"] = device["changed"]
+            elif before.get("controlsAvailable") is False or after.get("controlsAvailable") is False:
+                result["controlComparison"] = "unavailable"
             elif device.get("status") == "input accepted; effect pending" and before["package"] == after["package"]:
                 result["change"] = "none yet measured"
     return result

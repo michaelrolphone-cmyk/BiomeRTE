@@ -10,13 +10,23 @@ import {protectedNodes,expandPatch} from './physical_lod.js';
 import {endShell} from './textile_shell.js';
 export function reduceDraft(draft,material,ratio,extraProtected=new Map(),resolution){
  if(!(ratio>0&&ratio<=1))throw RangeError('Invalid experiment ratio');
+ // A chord joining two vertices of the same welded seam is shared
+ // after assembly. Two locally valid, identical interior diagonals
+ // would become a single edge incident on four faces.
+ const welded=new Map();
+ for(const seam of draft.seams)if((seam.boundaryJoin??true)&&(seam.slack??0)===0){
+   for(const [id,indices] of [seam.a,seam.b]){
+     if(!welded.has(id))welded.set(id,[]);
+     welded.get(id).push(new Set(indices));
+   }
+ }
  const protectedByPanel=new Map();
  for(const s of draft.seams)for(const [id,indices] of [s.a,s.b]){
    const set=protectedByPanel.get(id)??new Set();indices.forEach(i=>set.add(i));protectedByPanel.set(id,set);
  }
  const charts=new Map(),start=performance.now();
  const panels=draft.panels.map(p=>{
-   const panel={pattern:{faces:p.faces,uv:p.uv},used:new Set(p.faces.flat())};
+   const panel={pattern:{faces:p.faces,uv:p.uv},used:new Set(p.faces.flat()),welded:welded.get(p.id)};
    const ref=p.uv.map(([x,y])=>new Vector3(x,y,0)),assembled=p.p.map(q=>new Vector3(...q));
    const layer=PRESETS[p.material]??material,protectedSource=[...new Set([...(protectedByPanel.get(p.id)??[]),...(extraProtected.get(p.id)??[])])];
    // A busy panel cannot consume the quiet panel's reduction budget.
@@ -30,13 +40,20 @@ export function reduceDraft(draft,material,ratio,extraProtected=new Map(),resolu
  });
  return {draft:sewnDraft(draft,panels,charts),charts,prepareMs:performance.now()-start};
 }
-function sewnDraft(draft,panels,charts){
- const side=([id,path])=>[id,path.map(i=>{
-   const {sourceMap,sites}=charts.get(id).coarse;
-   if(sites[sourceMap[i]]!==i)throw RangeError('Lost material seam address');
-   return sourceMap[i];
- })];
- return {...draft,panels,seams:draft.seams.map(s=>({...s,a:side(s.a),b:side(s.b)}))};
+function sewnDraft(draft,panels,charts,paired=false){
+ const seams=draft.seams.map(s=>{
+   const [aid,A]=s.a,[bid,B]=s.b,ac=charts.get(aid).coarse,bc=charts.get(bid).coarse;
+   const a=[],b=[];
+   for(let i=0;i<A.length;i++){
+     const x=ac.sourceMap[A[i]],y=bc.sourceMap[B[i]],left=ac.sites[x]===A[i],right=bc.sites[y]===B[i];
+     if(left!==right||(!left&&(!paired||i===0||i===A.length-1||!(s.boundaryJoin??true)||(s.slack??0)!==0)))
+       throw RangeError('Lost material seam address');
+     if(left){a.push(x);b.push(y);}
+   }
+   if(a.length<2)throw RangeError('Lost material seam endpoints');
+   return {...s,a:[aid,a],b:[bid,b]};
+ });
+ return {...draft,panels,seams};
 }
 export function chartNodes(mesh,panels){
  const maps=new Map(),uvs=new Map(panels.map(p=>[p.id,new Map(p.uv.map((q,i)=>[q,i]))]));
@@ -60,23 +77,38 @@ export function denseBinding(origin,reduced,mesh,material,baseline){
  const seamDelta=Math.max(...mesh.joins.flatMap((j,i)=>j.lengths.map((v,k)=>Math.abs(v-dense.joins[i].lengths[k]))));
  if(seamDelta>1e-12)throw RangeError('Sewn metric altered');
  const mass0=mass(dense),mass1=mass(mesh),initial=dense.p.map(q=>q.clone());
- function drawField(points,target){
-   let disagreement=0;const touched=new Set();
-   for(const [id,{binding,coarse}] of reduced.charts){
-     const a=coarseNodes.get(id),b=denseNodes.get(id),source=coarse.sites.map((_,i)=>points[a.get(i)]);
+ // Immutable chart/address mapping is already proven at binding. Keep
+ // the original authored iteration order and exact welded agreement,
+ // avoiding repeated Map/Set construction for every accepted lift.
+ const drawPlans=[];
+ for(const [id,{binding,coarse,p}] of reduced.charts){
+   const a=coarseNodes.get(id),b=denseNodes.get(id),indices=Int32Array.from(coarse.sites,(_,i)=>a.get(i)),targets=new Int32Array(p.uv.length).fill(-1);
+   for(const [i,k] of b)targets[i]=k;
+   drawPlans.push({binding,indices,targets,source:new Array(indices.length)});
+ }
+ // A condensed permanent seam has one actual dense welded vertex.
+ // Choose its first authored chart as a canonical displacement witness.
+ // The other charts reference that vertex rather than making competing
+ // positions for an unrepresented physical seam DOF.
+ const touched=new Uint8Array(dense.p.length),sharedRemoved=new Set(dense.joins.filter(j=>j.permanent).flatMap(j=>j.marks.flat()).filter(i=>!retained.has(i)));
+ function drawField(points,target,interactive=false){
+   let disagreement=0,count=0;touched.fill(0);
+   for(const {binding,indices,targets,source} of drawPlans){
+     for(let i=0;i<indices.length;i++)source[i]=points[indices[i]];
      binding.draw(source,(i,q)=>{
-       const k=b.get(i);
-       if(touched.has(k))disagreement=Math.max(disagreement,q.distanceTo(target[k]));
-       else target[k].copy(q);
-       touched.add(k);
-     });
+       const k=targets[i];
+       if(!(k>=0))throw RangeError('Unmapped dense sewn address');
+       if(touched[k]){if(!sharedRemoved.has(k))disagreement=Math.max(disagreement,q.distanceTo(target[k]));}
+       else{target[k].copy(q);touched[k]=1;count++;}
+     },interactive);
    }
-   if(touched.size!==dense.p.length||disagreement>1e-10)throw RangeError('Dense sewn binding lost exact welded continuity');
+   if(count!==dense.p.length||disagreement>1e-10)throw RangeError('Dense sewn binding lost exact welded continuity');
    return disagreement;
  }
- const update=()=>{
-   const disagreement=Math.max(drawField(mesh.p,dense.p),drawField(mesh.prev,dense.prev));
-   return {maxInitialDisplacementM:Math.max(...dense.p.map((q,i)=>q.distanceTo(initial[i]))),sharedJoinErrorM:disagreement};
+ const update=(measure=true,interactive=false)=>{
+   const disagreement=Math.max(drawField(mesh.p,dense.p,interactive),drawField(mesh.prev,dense.prev,interactive));
+   let displacement=0;if(measure)for(let i=0;i<dense.p.length;i++)displacement=Math.max(displacement,dense.p[i].distanceTo(initial[i]));
+   return {...(measure?{maxInitialDisplacementM:displacement}:{}),sharedJoinErrorM:disagreement};
  };
  // Preserve every original material draw witness, in authored
  // order including shared welded duplicates, for the device history law.
@@ -241,7 +273,7 @@ export function transferRepresentation(origin,dense,ratio,extra=new Map(),moving
 }
 export function trialDense(a){
  if(!a.binding)return a.m;
- a.binding.update();
+ a.binding.update(false,a.lod?.interactive===true&&a.lod.rotatingDetail===true);
  const d=a.binding.dense;
  if(a.lod&&!restrictMotion(a.m,d))throw RangeError('Unrepresentable lifted velocity');
  return d;
@@ -353,7 +385,7 @@ export function installConstitutiveHistory(m,history){
 // Restore the exact coarse support against the destination's immutable
 // material charts. Re-running geometric simplification on a new pose can
 // select different triangles even with the same target and protected set.
-function rebind(draft,dense,{panels,baseline}){
+function rebind(draft,dense,{panels,baseline},paired){
  if(!Array.isArray(panels)||panels.length!==draft.panels.length||!(baseline instanceof Float64Array))
    throw RangeError('Adaptive panel count or baseline changed');
  const charts=new Map(),reduced=[];
@@ -370,12 +402,12 @@ function rebind(draft,dense,{panels,baseline}){
    const coarse={sites:Array.from(sites),sourceMap,uv:Array.from(sites,i=>p.uv[i]),
      faces:Array.from({length:faces.length/3},(_,i)=>[faces[i*3],faces[i*3+1],faces[i*3+2]])};
    const panel={pattern:{faces:p.faces,uv:p.uv},used:new Set(p.faces.flat())};
-   const binding=bindSewnChart(panel,p.p.map(q=>new Vector3(...q)),coarse);
+   const binding=bindSewnChart(panel,p.p.map(q=>new Vector3(...q)),coarse,{paired});
    charts.set(id,{p,coarse,binding});
    reduced.push({...p,p:coarse.sites.map(i=>p.p[i]),uv:coarse.uv,faces:coarse.faces});
    return p;
  })};
- const cut=sewnDraft(origin,reduced,charts);
+ const cut=sewnDraft(origin,reduced,charts,paired);
  const m=assemblePattern(cut,dense.id,dense.material);
  return {m,binding:denseBinding(origin,{draft:cut,charts},m,dense.material,baseline)};
 }
@@ -411,7 +443,10 @@ export function restoreAdaptive(a,row,installMesh,installLinks){
       typeof failed!=='boolean'||!Number.isSafeInteger(quiet)||quiet<0)
      throw RangeError('Invalid physical resolution checkpoint');
  }
- const next=row.binding?rebind(a.draft,a.dense,row.binding):{m:a.dense,binding:null};
+ // A saved interactive chart may omit matching intermediate addresses
+ // on both sides of a permanent seam. Its authored welds remain intact.
+ const paired=row.lod?.interactive===true&&row.lod?.pairedSeams===true;
+ const next=row.binding?rebind(a.draft,a.dense,row.binding,paired):{m:a.dense,binding:null};
  if(next.binding){
    installLinks(a.dense.links,row.fine.links);
    installMesh(a.dense,row.fine.mesh);

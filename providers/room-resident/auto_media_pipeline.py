@@ -228,7 +228,7 @@ def coordinate(world,data,*,manual_pause=False):
     return None
 
 def retry(db,data,uid):
-    from photo_transform import PhotoJobs
+    from photo_transform import PhotoJobs,recover_saved_local_dimensions,saved_local_dimension_failure
     row=db.execute("SELECT recipe,status FROM renders WHERE id=?",(uid,)).fetchone()
     if not row or row[1]!="ready":return False
     plan=json.loads(row[0]);key=plan.get("autoPipelineJob")
@@ -236,6 +236,16 @@ def retry(db,data,uid):
     jobs=PhotoJobs(data)
     try:j=jobs.read(key)
     except (OSError,ValueError):j=None
+    if j and j.get("autoPipeline") and j.get("sourceCaptureId")==uid and saved_local_dimension_failure(j):
+        # Finish the original job before allocating a new one. A damaged
+        # or unrelated result still takes the ordinary owner retry path.
+        try:
+            recover_saved_local_dimensions(jobs,key)
+            return True
+        except BlockingIOError:
+            return True  # Another finalizer already owns this exact job.
+        except (FileNotFoundError,ValueError,KeyError):
+            pass
     failed=bool(j and j["status"] in ("failed","stopped"))
     if failed or (j is None and plan.get("autoPipelineError")):
         # The failed execution is immutable evidence. A user-directed retry
