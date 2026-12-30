@@ -164,3 +164,35 @@ export function auditOutfit(meshes,seams,triangles,{collectSites=false}={}){
   }
   return result;
 }
+
+
+// Exact endpoint receipt for the same live material transaction. A
+// constitutive/velocity update may not require a second geometric audit;
+// any change of actual geometry or topology requires a fresh audit.
+export function retainAuditEndpoint(meshes,audit){
+  if(audit.body||audit.self||audit.between||audit.materialSites?.size)return null;
+  return {audit,rows:meshes.map(m=>{
+    const xyz=new Float64Array(m.p.length*3);
+    for(let i=0;i<m.p.length;i++)m.p[i].toArray(xyz,i*3);
+    const indices=new Float64Array(m.faces.length*3);
+    for(let i=0;i<m.faces.length;i++){const f=m.faces[i];if(f.length!==3)return null;indices.set(f,i*3);}
+    return {mesh:m,faces:m.faces,id:m.id,revision:m.revision,material:m.material,xyz,indices};
+  })};
+}
+export function unchangedAuditEndpoint(receipt,meshes){
+  if(!receipt||receipt.rows.length!==meshes.length)return false;
+  for(let j=0;j<meshes.length;j++){
+    const m=meshes[j],r=receipt.rows[j];
+    if(!r||m!==r.mesh||m.faces!==r.faces||m.id!==r.id||m.revision!==r.revision||m.material!==r.material||
+       m.p.length*3!==r.xyz.length||m.faces.length*3!==r.indices.length)return false;
+    for(let i=0;i<m.faces.length;i++){
+      const f=m.faces[i],k=i*3;
+      if(f.length!==3||!Object.is(f[0],r.indices[k])||!Object.is(f[1],r.indices[k+1])||!Object.is(f[2],r.indices[k+2]))return false;
+    }
+    for(let i=0;i<m.p.length;i++){
+      const p=m.p[i],k=i*3;
+      if(!Object.is(p.x,r.xyz[k])||!Object.is(p.y,r.xyz[k+1])||!Object.is(p.z,r.xyz[k+2]))return false;
+    }
+  }
+  return true;
+}

@@ -7,7 +7,7 @@ import {ivoryPattern} from './ivory-pattern.js';
 import {cloudShorts} from './cloud-shorts-pattern.js';
 import {assemblePattern} from './sewn-pattern.js';
 import {bodyMeasurements,surfaceTriangles} from './pattern-sections.js';
-import {auditOutfit} from './outfit-audit.js';
+import {auditOutfit,retainAuditEndpoint,unchangedAuditEndpoint} from './outfit-audit.js';
 import {posedBodySurface,kinematicSurfaceProjector,posedSkinUnitM} from './textile_kinematic_surface.js';
 import {constraints,stepClothSteps,acceptedMaterialSubsteps,acceptedFineHistory,repairLocalMaterialContacts,boundFittedMaterialWork} from './textile_physics.js';
 import {kinematicSurfaceContacts,softContacts,projectCapsules,exportContactOrder,contactOrderIdentity,importContactOrder} from './textile_contact.js';
@@ -665,6 +665,7 @@ export function patternWear(sim){
             const ms=built.articles.map(a=>a.m),seams=ms.flatMap(m=>m.links);
             const exactSkin=surfaceTriangles(surface),stationarySkin=surface.p.every((v,i)=>v.equals(surface.prev[i]));
             const staticAudit=()=>auditOutfit(ms,seams,exactSkin,{collectSites:true});
+            let finalAuditReceipt=null;
             const repaired=new Map(ms.map(m=>[m,new Set()]));const velocityContacts=new Map();
             function contactProject(ms,h){
               let work=0;
@@ -699,7 +700,7 @@ export function patternWear(sim){
                 report.fittedWorkRepair=[...(report.fittedWorkRepair??[]),...workRepair.filter(r=>r.ids.size).map(r=>({id:r.m.id,sites:r.ids.size}))];
                 const audit=staticAudit();
                 report.fittedContactAudit={body:audit.body,self:audit.self,between:audit.between,sites:Array.from(audit.materialSites,([id,ids])=>[id,ids.size])};
-                if(!audit.materialSites.size)return {workBoundJ,count};
+                if(!audit.materialSites.size){finalAuditReceipt=retainAuditEndpoint(ms,audit);return {workBoundJ,count};}
                 // First repair invalid original fragments against their
                 // proven accepted endpoint. Only if the actual boundary
                 // still intersects do we include its incident material ring.
@@ -741,7 +742,9 @@ export function patternWear(sim){
               const result=yield* stepClothSteps(ms,passiveShapes,seams,[],{dt,passes:policy.passes,interactive:true,passiveFitted:true,
                 shouldYield,profile,physicalContact:contactProject,physicalContactEachSweep:false,interactiveRepair:repairFitted,fittedVelocityContacts:velocityContacts,
                 interactiveEndpoint(){
-                  const audit=staticAudit();
+                  const reused=unchangedAuditEndpoint(finalAuditReceipt,ms);
+                  const audit=reused?finalAuditReceipt.audit:staticAudit();
+                  report.fittedAuditReused=reused;
                   return {accepted:!audit.materialSites.size,mode:'fitted-vertex-body',body:audit.body,self:audit.self,between:audit.between,
                     repaired:Array.from(repaired,([m,ids])=>({id:m.id,nodes:ids.size}))};
                 }});
