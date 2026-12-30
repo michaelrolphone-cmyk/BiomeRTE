@@ -38,7 +38,7 @@ def schema():
             "fieldPurpose": {"type": "string", "description": "Optional local context for text SenseNova may ask you to draft. No navigation or submission."},
             "audience": {"type": "string", "description": "Intended reader or destination for a requested draft, if known. Local only."},
             "change": {"type": "string", "enum": ["revise", "replace"],
-                       "description": "Revise: retain the same undertaking and its source links even if goal wording changes. Replace: explicitly choose a different undertaking, including cancelling an unresolved field handoff. While a field request awaits its receipt, a non-explicit new direction is retained as an unapplied proposal; reconsider with the actual result. An objective/guidance-only edit normally needs neither."},
+                       "description": "Revise: retain the same undertaking and its source links even if goal wording changes. Replace: explicitly choose a different undertaking, including cancelling an unresolved field handoff. While a field request awaits its receipt, a new direction is deferred. A same-authority prospective strategy is applied after its actual receipt; other alternatives remain available for reconsideration. An objective/guidance-only edit normally needs neither."},
             "reason": {"type": "string", "description": "Local rationale for changing course, such as new evidence."},
             "expectedEffect": {"type": "string", "description": "Your prediction for comparison locally."},
             "state": {"type": "string", "enum": ["active", "paused", "ended"],
@@ -181,6 +181,12 @@ def _defer_field_direction(world, goal, update, observed, ticket, now, dependenc
                 observedGoal=resident_reconcile.goal_identity(observed),dependencyOperation=dependency["operation"],
                 phase=dependency["phase"],status="pending field outcome",proposal=proposal,executed=False,
                 meaning="Unapplied direction. The admitted field operation continues unchanged. Reconsider this proposal alongside its actual terminal receipt; nothing is automatically applied.")
+    # A later deferred edit of this exact operation replaces the earlier
+    # alternative under the same existing goal/edit reconciliation. Do not
+    # leave an older prospective strategy waiting to overwrite it.
+    strategy=goal.get("deferredStrategyDirection") or {}
+    if dependency["operation"] in strategy.get("dependencyOperations",()):
+        goal.pop("deferredStrategyDirection",None)
     goal["deferredFieldDirection"]=record
     history.put(world.db,dict(kind="physical goal proposal deferred",eventId=ticket+":field-deferred",
         goalId=goal["id"],goalRevision=goal["revision"],**record))
@@ -258,20 +264,27 @@ def _strategy_snapshot(observation, intention):
 
 def public_strategy_direction(record):
     return {k:deepcopy(record[k]) for k in ("thoughtId","at","currentGoal","observedGoal",
-            "dependencyOperations","status","proposal","executed","meaning") if k in record}
+            "dependencyOperations","fieldOperation","dependencyPhase","status","proposal","executed","meaning") if k in record}
 
 
-def _defer_strategy_direction(world, goal, update, observation, ticket, now, intention, intent):
+def _defer_strategy_direction(world, goal, update, observation, ticket, now, intention, intent, *, field_dependency=None):
     import resident_reconcile
     pending=_strategy_dependencies(goal)
     linked=_strategy_receipt_dependency(world,goal)
     if linked and linked not in pending:pending.append(linked)
+    if field_dependency and field_dependency["operation"] not in pending:
+        pending.append(field_dependency["operation"])
     record=dict(thoughtId=ticket,at=now,currentGoal=resident_reconcile.goal_identity(goal),
         observedGoal=resident_reconcile.goal_identity(observation.get("novaGoal")),
         dependencyOperations=pending,status="pending native receipt",
         proposal=resident_reconcile.proposal_view(update),executed=False,
         meaning="Model-selected prospective direction. Current admitted native operations continue unchanged. Apply the direction only after their receipts, if the same goal, owner input and plan still govern.",
         edit=deepcopy(update),snapshot=_strategy_snapshot(observation,intention),intention=intention,intent=intent)
+    if field_dependency:
+        record.update(fieldOperation=field_dependency["operation"],dependencyPhase=field_dependency["phase"])
+    # The newest valid model-selected prospective direction is now the
+    # pending alternative; older field proposals remain in the journal.
+    goal.pop("deferredFieldDirection",None)
     goal["deferredStrategyDirection"]=record
     history.put(world.db,dict(kind="physical strategy proposal deferred",eventId=ticket+":strategy-deferred",
                 goalId=goal["id"],goalRevision=goal["revision"],**public_strategy_direction(record)))
@@ -466,7 +479,16 @@ def view(mind, now, availability=None, device=None):
             result[k] = deepcopy(g[k])
     deferred=result.get("deferredFieldDirection") or {}
     if g.get("deferredStrategyDirection"):
-        result["deferredStrategyDirection"]=public_strategy_direction(g["deferredStrategyDirection"])
+        strategy=public_strategy_direction(g["deferredStrategyDirection"])
+        op=strategy.get("fieldOperation")
+        row=next((p for p in _pending(g) if op and p.get("operation")==op),None)
+        if row and row.get("status")=="awaiting field readback":
+            strategy["dependencyPhase"]="awaiting native field readback"
+        elif not row and op:
+            terminal=next((p for p in reversed(g.get("recent",())) if p.get("operation")==op),None)
+            if terminal and terminal.get("fieldResult"):
+                strategy["dependencyPhase"]="terminal field receipt"
+        result["deferredStrategyDirection"]=strategy
     if deferred.get("status")=="pending field outcome":
         pending_row=next((p for p in _pending(g) if p.get("operation")==deferred.get("dependencyOperation")),None)
         if pending_row and pending_row.get("status")=="awaiting field readback":
@@ -610,12 +632,20 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None, 
     if g and update.get("state") not in ("paused", "ended"):
         if observed.get("editVersion", 0) != g.get("editVersion", 0):
             return "Newer guidance is in effect. This proposal was superseded."
+        # A qualified prospective direction uses the same exact handoff for
+        # an admitted field operation as for any other owned native operation.
+        # Its authorship -> native insertion keeps the operation ID; neither
+        # phase is cancelled. Other field edits keep the existing advisory
+        # reconsideration behavior, with no automatic application.
+        strategic=not switching and strategic_direction_current(world,observation,update)
         dependency=field_direction_dependency(world,update,intention)
         if dependency:
+            if strategic:
+                return _defer_strategy_direction(world,g,update,observation,ticket,now,intention,intent,
+                                                 field_dependency=dependency)
             return _defer_field_direction(world,g,update,observed,ticket,now,dependency)
         # Prospective direction is not a stale input. Route the next real
         # choice through fresh observation and actual intervening receipts.
-        strategic=not switching and strategic_direction_current(world,observation,update)
         if strategic and (_strategy_dependencies(g) or
                 (not strategy_receipt_ready and _strategy_receipt_dependency(world,g))):
             return _defer_strategy_direction(world,g,update,observation,ticket,now,intention,intent)

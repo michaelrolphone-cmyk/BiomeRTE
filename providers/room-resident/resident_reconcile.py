@@ -93,7 +93,8 @@ def unapplied(edit, observation, live, reason, ticket):
     strategy=live.get("deferredStrategyDirection") or {}
     if strategy.get("thoughtId")==ticket and strategy.get("executed") is False:
         import resident_nova
-        return dict(resident_nova.public_strategy_direction(strategy),conflict="native operation unresolved",receipt=reason)
+        return dict(resident_nova.public_strategy_direction(strategy),
+                    conflict="field operation unresolved" if strategy.get("fieldOperation") else "native operation unresolved",receipt=reason)
     if not change or not proposal:
         return None
     return dict(thoughtId=ticket,observedGoal=goal_identity(observation.get('novaGoal')),

@@ -121,8 +121,8 @@ class StrategyHandoff(unittest.TestCase):
         self.assertEqual(self.current()["recent"][-1]["effect"],"unknown")
         self.assertEqual(len(self.f.provider.calls),0)
 
-    def test_field_dependency_keeps_original_deferred_semantics(self):
-        old=self.snapshot()
+    def test_field_dependency_without_original_authority_keeps_advisory_semantics(self):
+        old=self.snapshot();old.pop("roomTurns")
         with patch.object(nova,"field_direction_dependency",return_value=dict(operation="field1",phase="awaiting authorship")):
             self.assertEqual(self.submit(old,dict(goal="New approach")),nova.FIELD_DIRECTION_DEFERRED)
         self.assertEqual(self.current()["deferredFieldDirection"]["dependencyOperation"],"field1")

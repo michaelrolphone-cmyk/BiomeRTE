@@ -112,6 +112,89 @@ class Coordination(unittest.TestCase):
         self.assertEqual(episode["goal"], self.g["goal"])
         self.assertEqual(episode["steps"][-1]["fieldResult"], dict(mode=self.mode,status="inserted",submitted=False))
 
+    def strategy(self, goal, *, thought="selected-strategy", original=None):
+        obs=original or dict(novaGoal=deepcopy(self.f.view()),
+                            roomTurns=deepcopy(self.w.observe(self.f.now)["roomTurns"]))
+        with self.w.lock,self.w.db:
+            result=nova.apply(self.w,dict(goal=goal,objective="Inspect the relevant view"),obs,thought,self.f.now)
+            self.w.persist()
+            return result
+
+    def test_prospective_strategy_crosses_author_and_native_field_receipt(self):
+        self.choose("note",delayed=True,physical=True)
+        ident=self.g["id"];revision=self.g["revision"]
+        proposal="Inspect the previous screen for a useful next option"
+        self.assertEqual(self.strategy(proposal),nova.STRATEGY_DIRECTION_DEFERRED)
+        v=self.f.view()["deferredStrategyDirection"]
+        self.assertEqual(v["dependencyOperations"],[self.operation])
+        self.assertEqual(v["fieldOperation"],self.operation)
+        self.assertEqual(v["dependencyPhase"],"awaiting authorship")
+        self.assertEqual(self.f.choose("unused"),"authoring")
+        self.wait()
+        cmd=self.send()
+        self.assertEqual(self.f.view()["deferredStrategyDirection"]["dependencyPhase"],"awaiting native field readback")
+        self.assertEqual(self.f.choose("unused"),"awaiting current native strategy dependency")
+        # The legacy fixture advances its observed timestamp only on pair().
+        # Distinguish a real later receipt from the prior displayed frame.
+        self.f.now+=1
+        self.ack(cmd)
+        self.check("inserted")
+        self.assertEqual(self.f.view()["deferredStrategyDirection"]["dependencyPhase"],"terminal field receipt")
+        n=len(self.f.calls)
+        self.assertEqual(self.f.choose("unused"),"awaiting current Android observation")
+        self.assertEqual(len(self.f.calls),n)
+        self.assertIsNone(self.f.pair(dict(self.ui,afterReceipt=self.operation)))
+        self.assertEqual(self.f.choose("unused"),"strategy handoff settled")
+        g=self.f.view()
+        self.assertEqual(g["id"],ident)
+        self.assertEqual(g["revision"],revision+1)
+        self.assertEqual(g["goal"],proposal)
+        self.assertEqual(g["outcomes"],1)
+        self.assertNotIn("deferredStrategyDirection",g)
+        self.assertNotIn("inFlight",g)
+        self.assertEqual(len(self.f.calls),n)
+        self.assertEqual(len(self.requests),1)
+        self.assertIsNone(self.w.s.get("activity"))
+        self.assertEqual(self.f.choose("No physical input"),"yielded")
+        ep=self.f.calls[-1]["state"]["goalEpisode"]
+        self.assertEqual(ep["steps"][-1]["fieldResult"],dict(mode="append",status="inserted",submitted=False))
+        self.assertIn("strategyHandoff",ep)
+
+    def test_newest_valid_prospective_strategy_settles_after_actual_field_refusal(self):
+        self.result=dict(status="insufficient_context",reason="Need context",text="")
+        self.choose("search",delayed=True,physical=True)
+        self.assertEqual(self.strategy("First approach",thought="one"),nova.STRATEGY_DIRECTION_DEFERRED)
+        self.assertEqual(self.strategy("Next approach",thought="two"),nova.STRATEGY_DIRECTION_DEFERRED)
+        self.assertEqual(self.f.view()["deferredStrategyDirection"]["thoughtId"],"two")
+        self.wait()
+        self.check("insufficient_context")
+        n=len(self.f.calls)
+        self.assertEqual(self.f.choose("unused"),"strategy handoff settled")
+        self.assertEqual(self.f.view()["goal"],"Next approach")
+        self.assertEqual(len(self.f.calls),n)
+        self.assertEqual(self.f.view()["outcomes"],1)
+        self.assertEqual(len(self.requests),1)
+
+    def test_newer_owner_input_does_not_replay_deferred_field_strategy(self):
+        self.result=dict(status="insufficient_context",reason="Need context",text="")
+        self.choose("search",delayed=True,physical=True)
+        self.assertEqual(self.strategy("Previous approach"),nova.STRATEGY_DIRECTION_DEFERRED)
+        self.w.inbox("New owner request", "next-owner",self.f.now)
+        self.wait();self.check("insufficient_context")
+        self.assertEqual(self.f.choose("unused"),"strategy handoff settled")
+        self.assertEqual(self.f.view()["goal"],self.g["goal"])
+        self.assertEqual(self.f.view()["revision"],self.g["revision"])
+        self.assertNotIn("deferredStrategyDirection",self.f.view())
+
+    def test_later_advisory_edit_does_not_leave_older_strategy_pending(self):
+        self.choose("search",delayed=True,physical=True)
+        self.assertEqual(self.strategy("First approach"),nova.STRATEGY_DIRECTION_DEFERRED)
+        obs=dict(novaGoal=deepcopy(self.f.view())) # legacy advisory, not authority-qualified
+        self.assertEqual(self.strategy("Later alternative",original=obs),nova.FIELD_DIRECTION_DEFERRED)
+        self.assertNotIn("deferredStrategyDirection",self.f.view())
+        self.assertEqual(self.f.view()["deferredFieldDirection"]["proposal"]["goal"],"Later alternative")
+        self.wait();self.ack(self.send());self.check("inserted")
+
     def test_unavailable_stage_persists_on_exact_operation_without_payload(self):
         self.result=resident_field_author.unavailable_result("token-measurement",ValueError("PRIVATE DRAFT credential marker"))
         self.choose()
