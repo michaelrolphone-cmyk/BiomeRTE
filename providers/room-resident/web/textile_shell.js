@@ -110,7 +110,35 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
    return {face,A,response:chart?.material.response??r,u:[(y-w)/det,w/det,-y/det],v:[(z-x)/det,-z/det,x/det],
      U:V(),W:V(),lambda:zeros(),start:zeros(),e:zeros(),q:m.relaxedStrain?.slice(index*3,index*3+3)??zeros()};
  });
- for(const {a,b,opposite,faces} of edges.values()){
+ for(const e of edges.values()){
+   const {a,b,opposite,faces}=e;
+   // Intrinsic rest lengths from the exact same material coordinate system
+   // as the constitutive shell. Sewn edges use the area-weighted incident
+   // chart metric; never use a deformed spatial endpoint as rest geometry.
+   let weight=0,length=0,elastic=0,compression=0,hardening=0,viscous=0;
+   for(const f of faces){
+     const chart=coords.get(f)??f.map(i=>uv[i]),A=chart[f.indexOf(a)],B=chart[f.indexOf(b)],w=area.get(f);
+     const dx=B[0]-A[0],dy=B[1]-A[1],L=Math.hypot(dx,dy);
+     length+=w*L;weight+=w;
+     if(L>0){
+       // Partition incident membrane-cell energy among its three
+       // directional edge constraints. A/L² converts membrane N/m
+       // to edge N/m and preserves measured strain hardening.
+       const response=m.faceCharts?.get(f)?.material.response??r;
+       const u=dx/L,v=dy/L,dir=[u*u,v*v,2*u*v],C=response.membrane,share=w/(3*L*L);
+       let k=0,soft=0,h=0;
+       for(let i=0;i<3;i++){
+         h+=(response.hardening?.[i]??0)*dir[i]**4;
+         for(let j=0;j<3;j++){
+           const q=dir[i]*C[i][j]*dir[j];k+=q;
+           soft+=i===j?q*(response.compression?.[i]??1):q;
+         }
+       }
+       elastic+=share*k;compression+=share*soft;hardening+=share*h;viscous+=share*k*(response.viscosity??0);
+     }
+   }
+   e.materialLength=length/weight;
+   e.materialElastic=elastic;e.materialCompression=compression;e.materialHardening=hardening;e.materialViscous=viscous;
    neighbors[a].add(b);neighbors[b].add(a);
    if(opposite.length!==2)continue;
    const f=faces[0],chart=coords.get(f);
@@ -162,7 +190,7 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
 // term and inertial mass as the XPBD update. Neighboring triangles sharing
 // a vertex must not receive an unbounded increase merely because the
 // local Newton system decreased the selected element.
-function localImplicitObjective(s,t,nodes,dt,staticCut=false){
+export function localImplicitObjective(s,t,nodes,dt,staticCut=false){
  const {r,m,inv,predicted}=s,e=s.trustE;
  let energy=0;
  for(const q of t.energyFaces){
@@ -462,10 +490,10 @@ export function predictBending(s,dt,links,stiffness){
 // Gauss-Newton metric retains all material modes, their spatial
 // coupling, calibrated anisotropy and physical mass. It is a numerical
 // contact metric, not a new constitutive law or a penalty spring in cloth.
-export function implicitContactMetric(s,dt,{gradient=false}={}){
- const {m,r,inv}=s,rate=r.viscosity/dt,dt2=dt*dt,
+export function implicitContactMetric(s,dt,{gradient=false,quasistatic=false}={}){
+ const {m,r,inv}=s,C=r.membrane,rate=quasistatic?0:r.viscosity/dt,dt2=dt*dt,
    mass=new Float64Array(m.p.length*3),diag=new Float64Array(mass.length),G0=gradient?new Float64Array(mass.length):null,terms=[],e=zeros(),rho={stress:zeros(),diagonal:zeros()};
- for(let i=0;i<inv.length;i++)for(let a=0;a<3;a++){mass[3*i+a]=diag[3*i+a]=inv[i]?1/inv[i]:Infinity;if(G0&&inv[i])G0[3*i+a]=(m.p[i].getComponent(a)-s.predicted[i].getComponent(a))/inv[i];}
+ for(let i=0;i<inv.length;i++)for(let a=0;a<3;a++){mass[3*i+a]=diag[3*i+a]=inv[i]?1/inv[i]:Infinity;if(G0&&inv[i])G0[3*i+a]=quasistatic?(a===1?9.81*dt2/inv[i]:0):(m.p[i].getComponent(a)-s.predicted[i].getComponent(a))/inv[i];}
  // Each emitted term owns its numeric rows. Reuse the source vectors
  // immediately after copying them, even across a suspended native solve.
  const basis=[triple(),triple(),triple()],hinge=s.hingeGrad.map(g=>[g]);

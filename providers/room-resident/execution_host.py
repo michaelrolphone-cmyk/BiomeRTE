@@ -107,6 +107,13 @@ class Room(server.Resident):
         self.view_key = config.get('view_key') or secrets.token_urlsafe(32)
         self.sense_key = config.get('sense_key') or secrets.token_urlsafe(32)
         self.mode = config.get('mode', 'local')
+        self.retained_fixture_allowed = config.get('retained_fixture') is True and self.mode == 'local'
+        self.retained_fixture = False
+        self.presentation_session = secrets.token_hex(16)
+        self.pending_archives = {}
+        self.latest_eye_source = None
+        self.presentation_source_pin = None
+        self.work_progress = server.PhysicalWorkProgress()
         self.local_physical = None
         self.solver = dict(mode='cpu', calls=0, proposals=0, accepted=0, contacts=0, declined=0,
                            cpuFallbacks=0, deviceIntervals=0, acceptSeconds=0, requestBytes=0, wallMs=0)
@@ -165,7 +172,7 @@ class Room(server.Resident):
             raise ValueError('physical domains already bound')
         self.local_physical = PhysicalDomains(opener, memory_bytes=memory_bytes or getattr(opener,'memory_bytes',None),
                                               enabled=self.active, devices=lambda:(device,),
-                                              exclusive_device=(device=="cuda" if exclusive_device is None else exclusive_device))
+                                              diagnostic_dir=None)
         self.solver.update(mode=device+'-available', device=device)
 
     def active(self):
@@ -213,6 +220,9 @@ class Room(server.Resident):
             self.last_order = self.last_applied = bundle['lastOrder']
             self.active_input = bundle.get('activeInput')
             self.restore_packet = bundle['physical']
+            self.retained_fixture = bundle.get('retainedFixture') is True
+            if self.retained_fixture and not self.retained_fixture_allowed:
+                raise ValueError('retained archive is a private fixture, not a migration origin')
             self.previous = bundle.get('sample')
             self.material = (s.get('quiltSurface') or {}).get('materialClock') or {}
             self.latest = blob
@@ -225,8 +235,8 @@ class Room(server.Resident):
     def launch(self, command=None):
         exe = os.getenv('CHROME') or (str(server.CHROME) if server.CHROME.exists()
                                       else shutil.which('chromium') or shutil.which('google-chrome'))
-        address = ('http://127.0.0.1:%d/#render=%s&execution=%s'
-                   % (self.port, self.keys['renderer'], self.mode))
+        address = ('http://127.0.0.1:%d/#render=%s&execution=%s&executionSession=%s'
+                   % (self.port, self.keys['renderer'], self.mode,self.presentation_session))
         if self.local_physical is not None:address+='&physics=qualified'
         args = [exe, '--headless=new', '--enable-gpu', '--no-first-run',
                 '--no-default-browser-check', '--disable-background-timer-throttling',
@@ -320,7 +330,7 @@ class Room(server.Resident):
             if self.parked or self.error:
                 return dict(execution=dict(parked=True))
             if self.restore_packet is not None:
-                return dict(self.previous, execution=dict(restore=True, frame=self.step_id, simulationTime=True))
+                return dict(self.previous, execution=dict(restore=True, frame=self.step_id, simulationTime=True,retainedFixture=self.retained_fixture))
             if begin:
                 if self.busy:
                     raise ValueError('second simulation writer')
@@ -355,6 +365,20 @@ class Room(server.Resident):
                 t = w.s['time']
                 self.current = dict(w.snapshot(t), portraitDigest=self.portrait, physicalLOD=server.physical_lod_policy(),
                                     models=[], snapshotAt=t, screen=False, brain={}, rig=self.rig)
+                # Current World deliberately holds passive body time at
+                # its last durable wardrobe marker. The hosted owner
+                # proposes one actual native body interval to that same
+                # accepted parent, never derives it from WAN or wall time.
+                q = self.current.get('_wardrobeCheckpoint') or {}
+                if (begin and q.get('sha256') and self.current.get('outfitPatternVersion')
+                    and not self.current.get('paused') and not self.current.get('actionId')
+                    and not self.current.get('moving') and not (self.current.get('sleep') or {}).get('asleep')
+                    and not any(self.current.get(k) for k in ('fitMotion','fitDelta','fabricHold','fabricOperation','textileOperation',
+                          'directArticulation','directExpression','toolContact','grip','shutter','recording'))
+                    and self.current.get('videoFrame') is None
+                    and q.get('physicalEpoch') == self.current.get('physicalEpoch')
+                    and type(q.get('frameClock')) in (int,float)):
+                    self.current.update(clock=q['frameClock']+1/30,passiveBodyInterval=1/30)
             demand = self.render_demand()
             if demand:
                 demand = dict(demand, inputSequence=self.camera_for(demand['id']).input_sequence)
@@ -392,6 +416,13 @@ class Room(server.Resident):
                     or packet['clock'] != self.current['clock']):
                 raise ValueError('mixed physical boundary')
             self.bind_device(packet.get('device'))
+            if self.current.get('outfitPatternVersion') and self.current.get('silk'):
+                marker=w.s.get('_wardrobeCheckpoint') or {}
+                if (marker.get('frameClock')!=packet['clock'] or marker.get('physicalEpoch')!=self.current.get('physicalEpoch')):
+                    raise ValueError('host scene lacks exact accepted wardrobe boundary')
+                # A measured candidate earns physical time only after the
+                # same current joint checkpoint endpoint accepted it.
+                w.s['clock']=packet['clock']
             self.metrics = packet['metrics']
             self.last_render = time.time()
             self.material = packet.get('materialClock') or {}
@@ -529,6 +560,18 @@ class Room(server.Resident):
 
     def close(self):
         self.stop.set()
+        try:
+            self._close_browser()
+        finally:
+            try:
+                if self.local_physical:self.local_physical.close()
+            finally:
+                try:
+                    if getattr(self,'textile_sessions',None):self.textile_sessions.close()
+                finally:
+                    if self.world:self.world.db.close()
+
+    def _close_browser(self):
         if self.child:
             # Own a separate process group for this disposable renderer. A
             # stopped browser parent alone does not mean its profile writers
@@ -537,6 +580,11 @@ class Room(server.Resident):
             def signal_group(sig):
                 try:os.killpg(group,sig);return True
                 except ProcessLookupError:return False
+                except PermissionError:
+                    if sig==0 and self.child.poll() is not None:
+                        # Parent exited; this group is no longer ours to signal.
+                        return False
+                    raise
             if signal_group(signal.SIGTERM):
                 until=time.monotonic()+5
                 while time.monotonic()<until:
@@ -546,11 +594,6 @@ class Room(server.Resident):
                 else:
                     signal_group(signal.SIGKILL)
             self.child.wait()
-        if self.local_physical:self.local_physical.close()
-        if getattr(self,'textile_sessions',None):
-            self.textile_sessions.close()
-        if self.world:
-            self.world.db.close()
 
 
 class Handler(server.Handler):
@@ -712,6 +755,7 @@ class Handler(server.Handler):
                     raise ValueError('bad restored clock')
                 r.bind_device(row.get('device'))
                 r.current = r.restore_packet = None
+                r.retained_fixture = False
                 r.ready = True
             return self.reply()
         if path == '/host/failure' and verb == 'POST':
@@ -810,6 +854,17 @@ class Handler(server.Handler):
                     bodyClock=material['bodyClock'],pending=material['pending'],
                     actionId=(w.s.get('activity') or {}).get('id'),material=material))
             return self.reply()
+        if path in ('/api/wardrobe-checkpoint','/api/room-material-checkpoint') and verb=='PUT':
+            if not r.busy or self.client_address[0]!='127.0.0.1':return self.reply(409)
+            return super().route()
+        if path=='/api/wardrobe-checkpoint' and verb=='GET':
+            return super().route()
+        if path=='/api/capture-source' and verb=='PUT':
+            # The exact accepted source archive may complete after the
+            # next physical boundary. Session/pins remain validated by the
+            # existing live capture-refinement receiver on this same host.
+            if self.client_address[0]!='127.0.0.1':return self.reply(403)
+            return super().route()
         if path == '/api/textile-local-physical' and verb == 'POST' and r.local_physical:
             if self.client_address[0]!='127.0.0.1':return self.reply(403)
             q=self.data(r.local_physical.payload_limit(),renderer_gzip=True)

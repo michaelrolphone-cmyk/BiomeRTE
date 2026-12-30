@@ -463,7 +463,6 @@ def model_view(read):
       faceLandmarksCount=len(read.get('faceLandmarks',{})),faceLandmarksUsage='Actual registered facial geometry is used in direct face-channel grounding.',
       constraints=read.get('constraints',{}),bodyPoseConstraints=read.get('bodyPoseConstraints',{}),bodyPoseError=read.get('bodyPoseError'),
       tissue=read.get('tissue'),nativeContact=read.get('nativeContact'),
-      textileSurfaces=read.get('textileContact',{}).get('surfaces',{}),
       support=dict(method=support.get('method'),clearanceUnit='0.1mm',closest=closest,
           contacts=[[r['part'],r['object'],round(r['clearance']*10000)] for r in support.get('contacts',[])],
           unknown=support.get('unknown',[])),environment=compact_env,tactile=_tactile_view(read.get('tactile')))

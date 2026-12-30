@@ -5,12 +5,13 @@ import {Box3,Vector3} from 'three';
 import {resolveMaterial} from './textile_presets.js';
 import {importContactOrder,kinematicTriangleQuery,kinematicSurfaceContacts,exportContactOrder,contactOrderIdentity} from './textile_contact.js';
 const unit=.0024,V=(...x)=>new Vector3(...x);
+export const posedSkinUnitM=unit;
 
 export function posedBodySurface(sim,meshes,material,prior=null,previousSurface=null){
  const bounds=new Box3();
  for(const m of meshes)for(let i=0;i<m.p.length;i++){bounds.expandByPoint(m.p[i]);bounds.expandByPoint(m.prev[i]);}
  bounds.expandByScalar(material.thickness);
- const points=[],old=[],faces=[],B=sim.fabric.B,global=new Map(),source=new Map(),skinTopology=[];
+ const points=[],old=[],faces=[],B=sim.fabric.B,global=new Map(),skinTopology=[];let source;
  let off=0;
  for(const [it,n] of sim.fabric.base){
    const ix=it.o.geometry.index?.array;
@@ -21,14 +22,22 @@ export function posedBodySurface(sim,meshes,material,prior=null,previousSurface=
    // The exact skin triangles and global vertex addresses are unchanged;
    // only the current and previous posed positions differ. Refit the
    // existing acceleration hierarchy instead of sorting 190k faces anew.
+   // The accepted prior is immutable until numerical acceptance. Reuse
+   // only the other source buffer (also on rejected proposals), retaining
+   // exact authored address order and both Float64 endpoints.
+   const buffers=previousSurface.sourceBuffers??=[];
+   source=buffers.find(row=>row!==prior);
+   if(!source){source=new Map();buffers.push(source);}
    for(const [key,k] of previousSurface.global){
-     const q=V(B[key*12]*unit,B[key*12+1]*unit,B[key*12+2]*unit);
+     let q=source.get(key);
+     if(!q){q=V();source.set(key,q);}
+     q.set(B[key*12]*unit,B[key*12+1]*unit,B[key*12+2]*unit);
      previousSurface.prev[k].copy(prior?.get(key)??q);
-     previousSurface.p[k].copy(q);source.set(key,q);
+     previousSurface.p[k].copy(q);
    }
    previousSurface.source=source;previousSurface.sweepRevision={};return previousSurface;
  }
- let offset=0;
+ source=new Map();let offset=0;
  for(const [it,n] of sim.fabric.base){
    // Match the actual authored external skin surfaces used by the
    // native body, not duplicated internal render-only representations.

@@ -94,11 +94,7 @@ class AndroidInput(unittest.TestCase):
             self.assertEqual(state['blocked'],'authentication')
             self.assertFalse(state['nodes'])
         device.assert_not_called()
-        # The original fixture had an explicit false hint bit: that is an
-        # ordinary typed string, not evidence of an authentication prompt.
         device.return_value=UI.replace(b"Search",b"Email or phone")
-        self.assertFalse(handset.observation(device,ACTIVITY,PNG)["sensitive"])
-        device.return_value=device.return_value.replace(b'showing-hint="false"',b'showing-hint="true"')
         self.assertEqual(handset.observation(device,ACTIVITY,PNG)['blocked'],'private')
         device.return_value=b"ERROR: could not get idle state"
         self.assertEqual(handset.observation(device,ACTIVITY,PNG)['blocked'],'unavailable')
@@ -144,27 +140,26 @@ class AndroidInput(unittest.TestCase):
             self.assertEqual(handset.hierarchy(xml.replace(b'content-desc="Name"', secret),
                                                720, 1280), ([], True))
 
-    def test_replace_capability_tracks_actual_enrolled_native_transport(self):
+    def test_replace_capability_requires_play_and_caches_version(self):
         class Phone:
+            count = 0
             mode = 'play'
             physical = False
-            capture_stream = Mock()
-            def adb(self, *args, **kw):
-                if args == ('shell','getprop','ro.build.version.sdk'):
-                    raise AssertionError("No unsupported SDK guess")
-                return adb(*args, **kw)
-        p=Phone()
-        self.assertTrue(handset.observation(p.adb,ACTIVITY,PNG)["canReplace"])
-        p.mode,p.physical='physical',True
-        self.assertTrue(handset.observation(p.adb,ACTIVITY,PNG)["canReplace"])
-        p.physical=False
-        self.assertFalse(handset.observation(p.adb,ACTIVITY,PNG)["canReplace"])
-        p.physical=True
-        p.capture_stream=None
-        self.assertFalse(handset.observation(p.adb,ACTIVITY,PNG)["canReplace"])
-        self.assertNotIn("canReplace",handset.observation(p.adb,"com.google.android.gms/.Login",None))
-        self.assertFalse(state()["canReplace"])
 
+            def adb(self, *args, **kw):
+                if args == ('shell', 'getprop', 'ro.build.version.sdk'):
+                    self.count += 1
+                    return b'35\n'
+                return adb(*args, **kw)
+
+        p = Phone()
+        for _ in range(2):
+            self.assertTrue(handset.observation(p.adb, ACTIVITY, PNG)["canReplace"])
+        self.assertEqual(p.count, 1)
+        p.physical = True
+        self.assertFalse(handset.observation(p.adb, ACTIVITY, PNG)["canReplace"])
+        self.assertNotIn("canReplace", handset.observation(p.adb, "com.google.android.gms/.Login", None))
+        self.assertFalse(state()["canReplace"])
 
     def test_tiktok_button_count_keeps_accessible_action_and_checked_state(self):
         xml = b'''<hierarchy>
@@ -256,7 +251,6 @@ class AndroidInput(unittest.TestCase):
     def test_literal_play_editor_preserves_unicode_without_shell(self):
         class Phone:
             mode = "play"
-            physical = False
             capture_stream = Mock()
             def adb(self, *args, **kwargs):
                 raise AssertionError("literal input must not reach shell")
@@ -478,7 +472,7 @@ class Controller(unittest.TestCase):
         def receive(token, verb, path, body, mime, **kw):
             replies.append((path, body, kw))
             return 200, "application/json", b'{"command":null}'
-        with patch.object(bridge, "call", side_effect=receive), patch.object(self.device, "open_room") as activate:
+        with patch.object(bridge, "call", side_effect=receive), patch.object(self.device, "activate") as activate:
             self.device.poll()
             self.assertEqual([x[0] for x in replies], ["/api/screen.png", "/api/handset"])
             snapshot = json.loads(replies[1][1])
@@ -486,7 +480,7 @@ class Controller(unittest.TestCase):
             self.assertEqual(snapshot["view"], replies[0][2]["view"])
             activate.assert_not_called()
             self.device.dispatch({"action":"return"}, snapshot, ACTIVITY)
-            activate.assert_not_called()
+            activate.assert_called_once()
 
     def test_receipts_do_not_repeat_and_changed_package_rejected(self):
         self.device.post = Mock()
@@ -530,7 +524,7 @@ class Controller(unittest.TestCase):
         self.assertFalse(phone.physical)
         self.assertEqual(phone.serial,'emulator-5558')
         phone.adb=Mock(side_effect=adb)
-        phone.open_room()
+        phone.activate()
         actions=[c.args for c in phone.adb.call_args_list]
         self.assertFalse(any('dismiss-keyguard' in args or 'grant' in args for args in actions))
         self.assertIn(b'--es camera room',phone.adb.call_args.kwargs['stdin'])
@@ -594,7 +588,7 @@ class Controller(unittest.TestCase):
         phone.adb = Mock(return_value=b"package:/data/app/test/base.apk")
         with self.assertRaises(RuntimeError):
             phone.provision()
-        phone.open_room()
+        phone.activate()
         self.assertEqual([c.args[:3] for c in phone.adb.call_args_list], [("shell","sh")])
         phone.post = Mock()
         with patch.object(bridge, "catalog") as catalog, patch.object(handset, "focus", return_value=ACTIVITY):

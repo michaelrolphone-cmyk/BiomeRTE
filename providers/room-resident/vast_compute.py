@@ -588,16 +588,6 @@ class Lease:
             self.stop.wait(Client.STATUS_INTERVAL)
         raise CloudUnavailable("Rented instance returned to local compute")
 
-def retained_compute_stopped(instance):
-    """Vast reports a completed, retained stop as exited/stopped/stopped.
-    Never interpret an exited failure or an intended restart as a paused disk."""
-    actual=instance.get("actual_status")
-    intended=instance.get("intended_status")
-    current=instance.get("cur_state")
-    if actual=="exited":return intended=="stopped" and current=="stopped"
-    return actual=="stopped" and intended in (None,"stopped") and current in (None,"stopped")
-
-
 def protect_peers(settings,client,peers,deadline):
     instances={r["id"]:r for r in client.instances(fresh=True)}
     # Validate the entire priced cohort before modifying any fail-safe timer.
@@ -616,7 +606,7 @@ def protect_peers(settings,client,peers,deadline):
         if limit>=float(current["deadline"]):continue
         instance=instances.get(current["id"])
         if not instance:raise RentalBusy("Cannot confirm peer rental")
-        if current.get("computeState")=="stopped" and instance and retained_compute_stopped(instance):
+        if current.get("computeState")=="stopped" and instance and instance.get("actual_status")=="stopped":
             # A retained disk has no live SSH endpoint. Its local guardian
             # remains responsible for the storage bill; arm the revised
             # remote fail-safe when that same contract resumes.
@@ -906,14 +896,7 @@ def guarded_remote(jobs,job):
                     profile=training_rental_profile(jobs.read(key))
                     row=lease.create(job,profile) if profile else lease.create(job)
                 except RentalBusy as error:
-                    # A priced peer may be temporarily absent from the provider
-                    # snapshot. No create PUT has been sent for this attempt.
-                    detail=str(error)
-                    stage=("Waiting to confirm an existing rental’s budget; no new rental started"
-                           if detail in ("Cannot confirm peer rental","Cannot confirm peer budget timer")
-                           else "Waiting for rental admission; no new rental started")
-                    jobs.change(key,status="waiting",executionBackend="rented",stage=stage,
-                                lastRentalAdmissionWait=dict(reason=detail,at=time.time(),newRentalStarted=False))
+                    jobs.change(key,status="waiting",executionBackend="rented",stage=str(error))
                     lease.stop.wait(5)
         if lease.guardian is None:lease.start_guard()
         inst=lease.wait_ready(independent=True) if jobs.read(key).get("preferredBackend")=="rented" else lease.wait_ready();ssh=ssh_args(inst,settings)

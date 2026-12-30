@@ -1,6 +1,7 @@
 // Loopback only. A solve may publish several accepted material prefixes. No
 // control-plane request (including checkpoint replication) is awaited here.
 import {capturePhysical,restorePhysical,cutOrigin} from './host_checkpoint.js';
+import {withHostedRigRestore} from './garments.js';
 
 export function executionRuntime(api,renderer,metrics){
   const gl=renderer.getContext(),debug=gl.getExtension('WEBGL_debug_renderer_info');
@@ -18,9 +19,20 @@ export function executionRuntime(api,renderer,metrics){
       // measurement or presentation is published, even if binding fails.
       const packet=await (await api('/host/restore',{signal:AbortSignal.timeout(90000)})).json();
       const origin=cutOrigin(packet,s);
-      await body.updateAsync(origin?{...s,execution:{...s.execution,cutOrigin:origin}}:s,s.clock);
-      await room.updateAsync(s,s.execution.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,()=>{});
-      const receipt=await restorePhysical({room,body,state:s},packet);
+      let receipt;
+      if(origin){
+        const setup={...s,physicalLOD:{mode:'full',skinLOD:false},execution:{...s.execution,cutOrigin:origin}};
+        receipt=await withHostedRigRestore(body,setup,async()=>{
+          room.prepareCapture(s);
+          return restorePhysical({room,body,state:s,captureOnly:!!s.execution.retainedFixture,privateInitial:true},packet);
+        });
+      }else{
+        await body.updateAsync(s,s.clock);
+        await room.updateAsync(s,s.execution.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,()=>{});
+        receipt=await restorePhysical({room,body,state:s,privateInitial:true},packet);
+      }
+      // The temporary mounted-rig restore scope is already released.
+      // The next physical boundary uses the ordinary live solver.
       await send('restored',{receipt,device});
       restored=true;
     },

@@ -32,6 +32,53 @@ def physical_seed(view,source,tmp):
         w.db.close()
 
 
+def retained_fixture_seed(data, source, tmp):
+    """Private continuation fixture from an actual retained accepted scene.
+
+    A capture archive has precise physical history, but is not a live
+    control-plane checkpoint. Match its quilt/workshop to the actual
+    durable journal, resolve the original pinned BRP1 reference, and
+    mark this origin explicitly so a remote or live owner cannot adopt it.
+    """
+    import json, sqlite3
+    import capture_refinement
+    data=Path(data)
+    with sqlite3.connect('file:'+str(data/'room.sqlite')+'?mode=ro',uri=True) as db:
+        saved=json.loads(db.execute('SELECT data FROM state WHERE id=1').fetchone()[0])
+        q=saved.get('quiltSurface') or {}; workshop=saved.get('textiles')
+        if saved.get('activity') or not q.get('dynamics') or saved.get('paused'):
+            raise ValueError('Retained fixture requires an actual idle awake Float64 room boundary')
+        rows=[json.loads(z[0]) for z in db.execute('SELECT receipt FROM owner_capture_sources ORDER BY rowid DESC')]
+    source_row=next((r for r in rows if r.get('wardrobeReference') and not r.get('materialPending') and not r.get('recovered')
+        and r.get('quiltSeq')==q.get('seq') and r.get('shopSeq')==(workshop or {}).get('seq')
+        and r.get('roomRevision')==saved.get('roomRevision') and r.get('physicalEpoch')==saved.get('physicalEpoch')),None)
+    if not source_row:raise ValueError('No matching retained accepted archive and durable actual room history')
+    doc=capture_refinement._source_body(data,source_row)
+    scene=doc['state'];physical=doc['physical']
+    if (scene.get('actionId') or scene.get('moving') or physical.get('format')!='room-physical/1'
+        or scene.get('clock')!=source_row['clock'] or scene.get('portraitDigest')!=source_row['portraitDigest']
+        or (scene.get('quiltSurface') or {}).get('materialClock')!=q.get('materialClock')):
+        raise ValueError('Retained archive is not the matched complete idle material boundary')
+    # Entire actual Float64 room checkpoint is the source. No presentation
+    # raster is substituted for the solver state.
+    w=World(Path(tmp)/'origin.sqlite',now=doc['capturedAt'],portrait=True,silk=True,
+        lip_rig=bool(scene.get('lipRig')),motion_rig=source_row['portraitDigest'],native_contact=True)
+    try:
+        w.s.update({k:scene[k] for k in PHYSICAL if k in scene})
+        w.s.update(time=doc['capturedAt'],clock=scene['clock'],activity=None,paused=False,
+            energy=saved.get('energy',w.s['energy']),quiltSurface=q)
+        if workshop is not None:w.s['textiles']=workshop
+        sample=w.snapshot(w.s['time'])
+        sample.update(scene)
+        sample.update(quiltSurface=q,portraitDigest=source_row['portraitDigest'],screen=False,brain={},models=[],rig='Silk')
+        if workshop is not None:sample['textiles']=workshop
+        origin=host.pack(dict(format=host.FORMAT,state=w.s,sample=sample,physical=physical,
+            controls=host.controls(w),portrait=source_row['portraitDigest'],source=source,
+            sequence=0,lastOrder=0,outcomes={},retainedFixture=True))
+        return origin,source_row
+    finally:w.db.close()
+
+
 @contextlib.contextmanager
 def stage():
     # Package only shipped sources and the exact prebuilt page. No node

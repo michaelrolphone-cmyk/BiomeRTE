@@ -6,10 +6,11 @@ import {V,mass} from './textile_mesh.js';
 import {H} from './room_fabric.js';
 import {binding,constraints,stepClothSteps,sweepStart,acceptedMaterialSubsteps,acceptedFineHistory} from './textile_physics.js';
 import {endShell,shellEnergy} from './textile_shell.js';
-import {projectCapsules,softContacts} from './textile_contact.js';
+import {projectCapsules,softContacts,kinematicSurfaceContacts} from './textile_contact.js';
 import {bindSewnChart} from './wardrobe_textiles.js';
 import {installConstitutiveHistory,projectConstitutiveHistory} from './adaptive_garment.js';
 import {protectedNodes,lodPolicy} from './physical_lod.js';
+import {interactiveContactReceipt} from './physical_lod.js';
 
 const readings=new WeakMap(),grids=new WeakMap();
 export const roomTextileResolution=m=>readings.get(m);
@@ -235,6 +236,12 @@ function remap(h,byId){
 export function* roomTextileSteps(meshes,shapes,seams,handles,options={},attention={},starts=new Map()){
  const policy=lodPolicy(attention),dt=options.dt??H;
  const meta={mode:policy.mode,spacingM:policy.spacingM,prepareMs:0,validationMs:0,discardedMs:0,retries:[]};
+ if(policy.mode==='interactive'&&meshes.every(m=>lodPolicy(attention,m).mode==='interactive'&&m.form==='bedding'&&m.revision===0)&&!seams.length&&!options.validateEndpoint&&!options.reconstruct&&!options.physicalContact&&options.adaptive!==false){
+   const report=yield* stepClothSteps(meshes,shapes,seams,handles,{...options,passes:policy.passes,interactive:true,adaptive:false,
+     interactiveEndpoint:()=>interactiveContactReceipt(meshes,null,shapes,dt,{constraints,kinematicSurfaceContacts,softContacts,projectCapsules},policy.skinSpacingM)});
+   for(const m of meshes)recordRoomFull(m,'interactive');
+   return report;
+ }
  const active=policy.mode==='adaptive'&&!options.validateEndpoint&&!options.reconstruct&&
    !options.physicalContact&&options.adaptive!==false&&(options.gravity??9.81)===9.81;
  const skip=new Set(),extra=new Map(),links=[...seams.flatMap(s=>[s.a,s.b]),...handles];

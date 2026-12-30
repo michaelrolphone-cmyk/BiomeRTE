@@ -41,7 +41,7 @@ def _sensors(sample):
         if key in sample:
             value=sample[key]
             if key=='beddingContact':
-                if not value.get('accepted') or not value.get('grip'):continue
+                if not isinstance(value,dict) or not value.get('accepted') or not value.get('grip'):continue
                 value={k:v for k,v in value.items() if k not in ('sequence','accepted')}
             if key=='tactile' and isinstance(value,dict) and value.get('status')=='measured':
                 # Contact order and transient triangle IDs change as geometry
@@ -50,8 +50,6 @@ def _sensors(sample):
                                 for side,row in value.get('hands',{}).items()}}
             if key=='textileContact':
                 value={k:v for k,v in value.items() if k!='sequence'}
-                # A rejected trial exposes its last accepted geometry to the
-                # observer. It is not evidence of a new achieved motion.
                 if isinstance(value.get('surfaces'),dict):
                     value['surfaces']={k:v for k,v in value['surfaces'].items()
                                        if isinstance(v,dict) and v.get('accepted') is not False}

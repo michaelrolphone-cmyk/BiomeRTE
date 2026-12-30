@@ -255,7 +255,7 @@ class Director:
             return None,'portable',None
 
     @contextlib.contextmanager
-    def run(self,candidate=None,*,ttl=45,browser_command=None,batch=False,timeout=120,physical_catalog=None,gpu_idle=None,local_device="automatic",local_physical_catalog=None):
+    def run(self,candidate=None,*,ttl=45,browser_command=None,batch=False,timeout=120,physical_catalog=None,gpu_idle=None,local_device="automatic",local_physical_catalog=None,retained_fixture=False):
         """Use an isolated grant. No automatic promotion based on availability."""
         a = self.authority
         name = candidate.key if candidate else 'local'
@@ -264,6 +264,9 @@ class Director:
                       mode='remote' if candidate else 'batch' if batch else 'local')
         physical_opener=physical_memory=None
         physical_device='portable'
+        if retained_fixture:
+            if candidate or batch:raise ValueError('retained capture origin is isolated local qualification only')
+            config['retained_fixture']=True
         if batch and (physical_catalog or local_physical_catalog):
             raise ValueError("Dependent colocated physics is not WAN batch")
         if candidate and physical_catalog:

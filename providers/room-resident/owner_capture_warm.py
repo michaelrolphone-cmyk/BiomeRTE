@@ -104,13 +104,12 @@ class WarmOwnerRenderer:
         # Read canonical source, not a camera-specific overlay. The hash
         # and bytes are independently verified again in captureReplay.
         begin=time.monotonic()
-        raw=capture_refinement.read_snapshot(self.data,source['digest'])
-        if len(raw)!=source['bytes']:raise ValueError('Warm source size differs')
-        doc=json.loads(raw)
+        raw,materialized_digest,doc=capture_refinement.materialized_source(self.data,source)
+        if not source.get('wardrobeReference') and len(raw)!=source['bytes']:raise ValueError('Warm source size differs')
         key,camera,state=capture_refinement._validate(doc)
         if key!=source['id'] or state['clock']!=source['clock'] or doc['capturedAt']!=source['capturedAt']:
             raise ValueError('Warm source identity differs')
-        ref=dict(frame=0,sourceFrame=0,**{k:source[k] for k in ('digest','bytes','clock','capturedAt','portraitDigest','roomRevision')},camera=camera)
+        ref=dict(frame=0,sourceFrame=0,digest=materialized_digest,canonicalDigest=source["digest"],bytes=len(raw),**{k:source[k] for k in ('clock','capturedAt','portraitDigest','roomRevision')},camera=camera)
         plan=dict(kind='photo',variant='view-capture',frames=1,fps=24,lens=camera['lens'],width=720,height=1280,
                   state=state,portraitDigest=source['portraitDigest'],models=[],rawReplay=True,rawStart=0,rawEnd=1,
                   traceIndices=[0],capturePhysical=dict(version=1,status='queued',requestId=key,created=source['capturedAt'],frames=[ref],indices=[0]))
@@ -124,8 +123,8 @@ class WarmOwnerRenderer:
             s=self.server
             try:
                 with s.warm_condition:
-                    s.warm_raw=raw;s.warm_digest=source['digest']
-                    s.physical_digests={source['digest']:len(raw)}
+                    s.warm_raw=raw;s.warm_digest=materialized_digest
+                    s.physical_digests={materialized_digest:len(raw)}
                 self._dispatch(dict(token=key,mount=plan['capturePhysical']),
                                lambda:self.stop.is_set() or time.time()>=deadline)
                 self._mounted(source,doc,begin,'rig')
@@ -141,7 +140,7 @@ class WarmOwnerRenderer:
             models=studio.capture_models(self.data/'models',plan['portraitDigest'])
             s=self.server=self.stack.enter_context(studio.feed(folder,plan,models,handler=WarmFeed,data=self.data))
             s.warm_condition=threading.Condition();s.warm_task=None;s.warm_delivered=False;s.warm_closed=False
-            s.warm_raw=raw;s.warm_digest=source['digest']
+            s.warm_raw=raw;s.warm_digest=materialized_digest
             profile=self.stack.enter_context(tempfile.TemporaryDirectory(dir=folder,ignore_cleanup_errors=True))
             log=self.stack.enter_context((folder/'warm.log').open('ab'))
             chrome=studio.command('chromium',[os.getenv('CHROME'),studio.CHROME,shutil.which('google-chrome')])

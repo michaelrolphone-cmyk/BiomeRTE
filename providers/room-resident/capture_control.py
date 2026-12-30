@@ -1,5 +1,4 @@
 """Aligned camera control maps generated from actual geometry and depth pass."""
-import hashlib
 import json
 import math
 import struct
@@ -178,18 +177,22 @@ def bundle(folder,plan,destination,*,ray_folder=None):
     with zipfile.ZipFile(temp,'w',compression=zipfile.ZIP_STORED,allowZip64=True) as archive:
         if 'physicalReceipt' in plan:
             manifest['physicalReceipt']=plan['physicalReceipt']
-        if 'rayKeyframes' in plan:
-            rows=[]
-            for ordinal,index in enumerate(plan['rayKeyframes']):
-                source=Path(ray_folder)/f'{ordinal:06d}.png'
-                with Image.open(source) as image:
-                    if image.format!='PNG' or image.size!=(width,height):raise ValueError('Ray keyframe size mismatch')
-                    image.verify()
-                content=source.read_bytes()
-                archive.writestr(f'appearance/{index:06d}.png',content)
-                rows.append(dict(index=index,sha256=hashlib.sha256(content).hexdigest()))
-            manifest.update(rayKeyframes=rows,wanWindowPolicy=plan['wanWindowPolicy'],
-                            sourceCaptureId=plan['sourceCaptureId'],sourceSha256=plan['sourceSha256'])
+            if plan.get('kind')=='video':
+                from PIL import Image
+                import hashlib
+                if ray_folder is None:raise ValueError('Missing matching physical keyframe folder')
+                rows=[]
+                for row in plan['physicalReceipt']['frames']:
+                    frame=row['frame'];source=Path(ray_folder)/f'{frame:06d}.png'
+                    with Image.open(source) as image:
+                        if image.format!='PNG' or image.size!=(width,height):raise ValueError('Physical ray keyframe size mismatch')
+                        image.verify()
+                    content=source.read_bytes()
+                    if hashlib.sha256(content).hexdigest()!=row['sha256']:raise ValueError('Physical keyframe digest mismatch')
+                    archive.writestr(f'appearance/{frame:06d}.png',content)
+                    rows.append(dict(index=frame,sha256=row['sha256']))
+                manifest.update(physicalKeyframes=rows,sourceCaptureId=plan['physicalReceipt']['requestId'],
+                                sourceSha256=plan['sourceSha256'])
         archive.writestr('manifest.json',json.dumps(manifest,indent=2),compress_type=zipfile.ZIP_DEFLATED)
         for i in range(frames):
             d,p,j=frame_files(folder,i)

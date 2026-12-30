@@ -81,7 +81,7 @@ export function captureReplay({job,body,room,load}){
       const binding=JSON.stringify([state.portraitDigest,state.physicalEpoch,state.outfit,
         state.outfitPatternVersion,state.wardrobeFitScales,state.hair,native?.currentHair,
         native?.currentLayers,cloth?.signature,cloth?.inventory,pattern?.signature,pattern?.cut,
-        pattern?.entries?.map(e=>[e.itemId,e.material,e.draft])]);
+        (pattern?.entries??pattern?.anchor?.entries)?.map(e=>[e.itemId,e.material,e.draft])]);
       // Do not rebuild an entirely different cast ahead of its own slot.
       if(withinBinding!==null&&withinBinding!==binding)return null;
       // Reuse only the immutable enrollment. Every new exposure replaces
