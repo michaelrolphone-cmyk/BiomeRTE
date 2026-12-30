@@ -216,7 +216,7 @@ def supports_replace(adb):
     # Handset.poll adds the device tag *after* the observation. Probe the
     # enrolled Play bridge once per connection, never an arbitrary USB device.
     phone = getattr(adb, "__self__", None)
-    if getattr(phone, "mode", None) != "play" or phone.physical:
+    if getattr(phone, "mode", None) not in ("play","physical"):
         return False
     if not hasattr(phone, "_can_replace"):
         try:
@@ -506,8 +506,8 @@ def perform(adb, cmd, state):
         # Play's existing automation session can atomically set the literal
         # focused editor instead of injecting dozens of lossy IME key events.
         stream=getattr(getattr(adb,"__self__",None),"capture_stream",None)
-        if (state.get("device")=="play" and not state.get("physical")
-                and state["package"]!=APP and getattr(getattr(adb,"__self__",None),"mode",None)=="play"):
+        if (state.get("device") in ("play","physical")
+                and state["package"]!=APP and getattr(getattr(adb,"__self__",None),"mode",None)==state.get("device")):
             if stream is None:
                 raise Declined("Exact editor entry awaits a fresh Android capture")
             component=same_foreground(adb,state,command=cmd if bound else None)

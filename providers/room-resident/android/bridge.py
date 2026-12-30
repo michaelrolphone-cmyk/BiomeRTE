@@ -367,13 +367,13 @@ class Handset:
         Protected/unavailable captures carry metadata only. Receipt lineage
         is attached once here; no input is retried on observation failure.
         """
-        if self.mode!="play" or self.physical:
-            raise ValueError("Paired capture requires the local Play emulator")
+        if self.mode not in ("play","physical") or self.physical != (self.mode=="physical"):
+            raise ValueError("Paired capture requires an enrolled handset")
         if state.get("sensitive") or state.get("blocked"):
             frame=b""
         if frame and (not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9") or len(frame)>DISPLAY_LIMIT):
             raise ValueError("Invalid paired Android JPEG")
-        state=dict(state,device="play",physical=False,rawTouch=self.raw_worker is not None,
+        state=dict(state,device=self.mode,physical=self.physical,rawTouch=self.raw_worker is not None,
                    afterReceipt=getattr(self,"last_observed_receipt",None),**self.operation_lineage())
         if self.lifecycle:state["sessionId"]=self.lifecycle.ident
         self.frame_sequence+=1
@@ -465,14 +465,14 @@ class Handset:
                 input_started=True
                 self.installing = (uid, self.worker.submit(catalog.install, package, self.adb))
                 return
-            if (self.mode=="play" and not self.physical and cmd.get("target") in ("type","replace")
+            if (self.mode in ("play","physical") and cmd.get("target") in ("type","replace")
                     and state.get("package")!=APP and getattr(self,"capture_stream",None)):
                 self.editing=(uid,self.worker.submit(handset.perform,self.adb,cmd,state))
                 return
             target=cmd.get("target")
             evidence={}
             if interaction_validation:evidence["interactionValidation"]=interaction_validation
-            if self.mode=="play" and target in ("tap","hold","swipe") and "input" in cmd:
+            if self.mode in ("play","physical") and target in ("tap","hold","swipe") and "input" in cmd:
                 # Use the same inclusive pixel translation as the shell argv.
                 points=[list(map(int,handset.position(cmd["input"],suffix,state)))
                         for suffix in (("", "2") if target=="swipe" else ("",))]
@@ -481,7 +481,7 @@ class Handset:
             # while Android draws a chooser or an ANR dialog. Keep polling.
             intent=target in ("open","browse","store","compose")
             gesture=target in ("tap","swipe","hold") or target in handset.KEYS
-            if (self.mode=="play" and getattr(self,"capture_stream",None)
+            if (self.mode in ("play","physical") and getattr(self,"capture_stream",None)
                     and (intent or streaming and gesture)):
                 self.issuing=(uid,self.worker.submit(self.issue_input,cmd,state),evidence)
                 return
@@ -607,9 +607,9 @@ class Handset:
             component=capture[0]
             state=handset.observation(self.adb,component,None,capture=capture)
             frame=b"" if state['sensitive'] else capture[4]
-            state.update(apps=self.inventory,physical=False,device='play',internet=os.getenv("ROOM_INTERNET")=="1",
-                         canCompose=not state["sensitive"] and any(p in self.inventory for p in handset.TIKTOK),
-                         catalog=catalog.apps() if catalog else [])
+            state.update(apps=self.inventory,physical=self.physical,device=self.mode,internet=os.getenv("ROOM_INTERNET")=="1",
+                         canCompose=not self.physical and not state["sensitive"] and any(p in self.inventory for p in handset.TIKTOK),
+                         catalog=catalog.apps() if catalog and not self.physical else [])
             self.app_identity_inventory.update(state,self.inventory,self.inventory_generation)
             if state["package"]==handset.PLAY:self.refresh_at=min(self.refresh_at,time.monotonic()+3)
             reply=self.publish_play(state,frame)
@@ -645,7 +645,7 @@ class Handset:
                      catalog=catalog.apps() if catalog and not self.physical else [])
         self.app_identity_inventory.update(state,self.inventory,self.inventory_generation)
         frame=None
-        paired=self.mode=="play" and not self.physical
+        paired=self.mode in ("play","physical")
         if not state["sensitive"] and not state.get("blocked"):
             frame=snapshot_jpeg(png) if paired else display_frame(png)
             if frame is not None:

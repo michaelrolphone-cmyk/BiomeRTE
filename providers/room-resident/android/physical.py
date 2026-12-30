@@ -14,6 +14,9 @@ import threading
 import time
 
 import bridge
+import live_capture
+import headless_display
+from types import SimpleNamespace
 
 
 def secret(data, role):
@@ -102,20 +105,25 @@ def run(args):
         relay.token, relay.camera = phone.token, None
         threading.Thread(target=relay.serve_forever, daemon=True).start()
         try:
-            with phone.tunnel(relay.server_port), bridge.HandsetSession(phone.token,'physical') as lifecycle:
+            with phone.tunnel(relay.server_port), bridge.HandsetSession(phone.token,'physical') as lifecycle, headless_display.panel(phone,args.headless_server) as panel_off, live_capture.session(phone,SimpleNamespace(sdk=args.sdk,root=args.root)) as ensure_stream:
                 idle(args.data)
                 phone.lifecycle=lifecycle
                 lifecycle.ensure()
                 phone.activate()
+                if args.mute:headless_display.mute(phone)
+                if panel_off:panel_off()
                 print("USB Room connected. Press Ctrl-C to disconnect.", flush=True)
                 check = time.monotonic()
-                while not stop.wait(.5):
+                while not stop.wait(.001 if phone.capture_stream else .5):
                     if time.monotonic() >= check:
                         if not phone.owns_tunnel():
                             raise RuntimeError("USB tunnel changed, disconnecting")
+                        if args.mute:headless_display.mute(phone)
+                        if panel_off:panel_off()
                         check = time.monotonic() + 5
                     lifecycle.ensure()
-                    if not phone.locked():
+                    ensure_stream()
+                    if phone.capture_stream or not phone.locked():
                         phone.poll()
         finally:
             relay.shutdown()
@@ -127,7 +135,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True, help="Exact USB serial from adb devices -l")
     parser.add_argument("--port", type=int, default=18765, help="Resident API port on localhost")
+    parser.add_argument("--sdk", type=Path, default=Path.home()/".local/share/biome-room/play-phone/sdk")
+    parser.add_argument("--root", type=Path, default=Path.home()/".local/share/biome-room/play-phone")
     parser.add_argument("--data", type=Path, default=Path.home()/".local/share/biome-room/data")
+    parser.add_argument("--headless-server", type=Path, help="Pinned scrcpy 5.2 server jar for panel off")
+    parser.add_argument("--mute", action="store_true", help="Maintain ordinary audio streams at zero")
     parser.add_argument("--internet", action="store_true", help="Advertise this phone's existing connectivity")
     try:
         run(parser.parse_args())

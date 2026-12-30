@@ -27,3 +27,19 @@ Run these commands from the resident's `android` directory. Install Android Plat
 5. Pause the resident and press Ctrl-C to close the foreground bridge. The relay removes only its own reverse rule on device port 8765 while it still owns that rule. Disconnect USB and revoke debugging when finished. Room stores its app pairing on the device. Clear its app storage before transferring the phone to someone else.
 
 To resume the Mac Docker handset, run `python3 install.py` after the USB bridge exits. The existing Android data volume is reused. Never run both phone supervisors concurrently.
+
+
+## Dedicated Mac USB handset
+Use the existing authorized physical device serial with platform tools on PATH.
+The bridge now uses the same native paired frame/focus and input receipt transport
+as Play for the explicit USB device. The physical phone is not a provisioning
+catalog, and protected windows remain protected. Android API and hardware
+capabilities remain authoritative.
+
+Optional user-controlled `--mute` maintains ordinary audio streams at zero
+and Android total-silence DND. Emergency alerts and platform-enforced stream
+minima are not overridden. `--headless-server PATH` uses the official pinned
+scrcpy 5.2 server artifact (SHA256 24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56)
+with its control-only display-power protocol, no audio/video/clipboard.
+SurfaceFlinger power mode, actual paired capture and input should be verified
+on the handset. Disconnecting restores normal panel power.

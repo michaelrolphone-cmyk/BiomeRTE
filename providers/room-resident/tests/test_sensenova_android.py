@@ -62,6 +62,13 @@ class AndroidManual(unittest.TestCase):
         self.assertEqual(done["status"],"operation-complete");self.assertEqual(done["after"]["correlatedReceipt"],op)
         self.assertTrue(done["observedChange"]);self.assertTrue(done["outcome"]["ok"]);self.assertEqual(self.world.s["phoneTask"],self.historical)
         self.assertTrue(self.world.s["paused"]);self.assertIsNone(self.world.s.get("residentPendingAndroid"))
+    def test_dedicated_physical_device_native_bridge_and_receipt(self):
+        self.ui.update(device="physical",physical=True,catalog=[])
+        self.pair(self.ui,11)
+        self.assertTrue(nova._meta(self.svc,11)[2]["matched"])
+        self.test_native_bridge_and_correlated_refresh_without_qwen_task_mutation()
+        self.assertEqual(self.world.device.ui["device"],"physical")
+        self.assertTrue(self.world.device.ui["physical"])
     def test_recovery_proven_before_input_replays_same_native_id(self):
         row=self.select();op=self.pair(self.ui,12)["id"]
         self.world.ack(dict(id=op,ok=False,inputStarted=False,retryableBeforeInput=True,transportInterrupted=True),13)
