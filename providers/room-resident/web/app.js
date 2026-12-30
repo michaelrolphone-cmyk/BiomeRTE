@@ -1839,6 +1839,10 @@ async function observeRoom(){
       else if(frame)fit.frameGap();
     }
   }
+  // While the pointer is moving, an upload for the previous angle can
+  // arrive first. Keep its actual camera metadata and displayed shutter
+  // source. As soon as controls settle, request the precise final angle.
+  let previousCamera;
   // Keep one request in flight. Switching cameras discards late frames.
   while(true){
     if(viewHidden()){await wait(300);continue}
@@ -1851,10 +1855,13 @@ async function observeRoom(){
     }
     const ticket=epoch,start=performance.now(),requestedRevision=s.roomRevision;
     const aspect=displayAspect(),framed=key==='signed-in-site';
+    const camera=JSON.stringify(requestedPose());
+    const steering=movable()&&previousCamera!==undefined&&camera!==previousCamera;
+    previousCamera=camera;
     let next;
     try{
       const r=await api('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({...controls(),after,aspect,waitForFrame:true,exactPose:true,...(framed?{frameEnvelope:true}:{})})});
+        body:JSON.stringify({...controls(),after,aspect,waitForFrame:true,exactPose:!steering,...(framed?{frameEnvelope:true}:{})})});
       if(ticket!==epoch)continue;
       // Signed reverse HTTP proxies may omit custom response headers.
       // The binary record binds actual accepted metadata and pixels together.
@@ -2117,6 +2124,14 @@ async function pollPhoneScreen(){
 async function screen(){
   let retry=0,retryWS=0;
   while(true){
+    // The signed relay's socket speaks camera controls, not Android.
+    // Its short snapshot response carries both pixels and display metadata.
+    if(phoneVisible()&&key==='signed-in-site'){
+      const began=performance.now();
+      await pollPhoneScreen();
+      await wait(Math.max(10,125-(performance.now()-began)));
+      continue;
+    }
     if(phoneVisible()&&performance.now()>=retry){
       if(typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=retryWS){
         if(await phoneStream(true))continue;
@@ -2205,17 +2220,28 @@ if(!source&&$('#workshop')){
   $('#workshop').ontoggle=()=>refreshTextiles();$('#tx-inspect').onchange=()=>refreshTextiles(true);
 }
 async function nextState(){
+  const previousHandset=s?.handset;
   s=await (await api(hosted?'/host/next':'/api/state')).json();
   if(source){
     if(!canShow()||(s.handset&&screenView!==s.handset.view))clearScreen();
   }else if(!(s.snapshotAt<pushedAt)){
+    if(previousHandset?.rawTouch&&(!s.paused||!s.handset?.rawTouch||s.handset.sensitive||
+       previousHandset.bridgeInstance!==s.handset.bridgeInstance||
+       changedDisplay(displaySize(s.handset),screenDisplay)))cancelOwnerContact?.();
     if(protectedPhone(s.handset)&&((s.handset?.capturedAt||0)>=lastCapture||!s.handset?.capturedAt)){
       pushedAt=s.snapshotAt||pushedAt;clearScreen();
     }else if(performance.now()>=screenDeadline)staleScreen();
     else if(!canShow()||screenView!==s.handset?.view){
       // A state poll may withdraw input authority without invalidating real
       // current owner display pixels from the independent source.
-      if(screenView){screenView=undefined;cancelOwnerContact?.();}
+      // A raw down owns its contact through the resulting UI transition.
+      // Withdraw authority for a new press. Retain cancellation on lock,
+      // control release, device change, resize and hidden displays.
+      if(screenView){
+        screenView=undefined;
+        if(!s.paused||!s.handset?.rawTouch||s.handset.sensitive||
+           changedDisplay(displaySize(s.handset),screenDisplay))cancelOwnerContact?.();
+      }
       updateTexture?.(null);
     }
   }
