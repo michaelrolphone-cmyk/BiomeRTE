@@ -72,6 +72,58 @@ def select(rows, budget, cue, *, recent=False):
     return [row for i,row in enumerate(rows) if i in keep]
 
 
+def android_node_page(rows, budget, cue):
+    """Keep current screen vocabulary and measured selection before detail.
+
+    Accessibility trees often contain many repeated resource labels and
+    descendants. Preserve a compact exact vocabulary (not clickable targets);
+    full source rows remain available through detailLookup.android.
+    """
+    labels = {}
+    for i,row in enumerate(rows):
+        if not isinstance(row,dict) or not isinstance(row.get('label'),str) or not row['label']:
+            continue
+        label = row['label']
+        v = labels.setdefault(label,dict(label=label))
+        for flag in ('selected','focused','editable','checked'):
+            if row.get(flag) is True:
+                v[flag]=True
+    # Source-order labels, explicit state first if the vocabulary itself is
+    # too large. Compact parallel lists avoid repeating keys for each node.
+    entries=list(labels.values())
+    state=lambda r: bool(r.get('selected') or r.get('focused') or 'checked' in r)
+    rank=lambda r: (state(r),len(cue & terms(r.get('label',''))),bool(r.get('editable')))
+    def overview_for(indices):
+        picked=[r for i,r in enumerate(entries) if i in indices]
+        result=dict(labels=[r['label'] for r in picked],distinctLabelCount=len(entries),
+                    meaning='Observed labels; flags apply to at least one matching node, not tappable targets.')
+        for flag in ('selected','focused','editable','checked'):
+            values=[r['label'] for r in picked if r.get(flag)]
+            if values:result[flag+'Labels']=values
+        return result
+    chosen=set()
+    for i in sorted(range(len(entries)),key=lambda i:(rank(entries[i]),-i),reverse=True):
+        if size(overview_for(chosen|{i}))<=budget:
+            chosen.add(i)
+    overview=overview_for(chosen)
+    if not chosen:
+        return select(rows,budget,cue),None
+    # Fill the remainder with actual nodes, prioritizing observable selection,
+    # focus, checked state and interaction. Do not turn a label into an action.
+    remaining=max(0,budget-size(overview))
+    keep=set()
+    def priority(i):
+        row=rows[i]
+        if not isinstance(row,dict):return (False,False,0,-i)
+        return (state(row),row.get('clickable') is True or row.get('editable') is True,
+                len(cue & terms(row.get('label',''))),-i)
+    for i in sorted(range(len(rows)),key=priority,reverse=True):
+        cost=size(rows[i])+1
+        if cost<=remaining:
+            keep.add(i);remaining-=cost
+    return [row for i,row in enumerate(rows) if i in keep],overview
+
+
 def correspondence(c, budget, cue):
     turns = c.get('roomTurns') or {}
     current = (c.get('ownerRequests') or {}).get('current') or {}
@@ -230,7 +282,12 @@ def project(source, allowance, *, core=False):
                 continue
             if key=='android' and field in ('apps','catalog','nodes','appIdentities'):
                 page['coverage']='Partial display. Omission does not establish absence. Use detailLookup.android for all entries.'
-            page[field] = select(value,portion,cue,recent=key not in ('android','spatialAttention'))
+            if key=='android' and field=='nodes':
+                page[field],overview = android_node_page(value,portion,cue)
+                if overview is not None:
+                    page['nodeLabelOverview']=overview
+            else:
+                page[field] = select(value,portion,cue,recent=key not in ('android','spatialAttention'))
             page[field+'Total'] = len(value)
         if key == 'android' and 'appsTotal' in page:
             # Keep each retained PackageManager label paired with its measured

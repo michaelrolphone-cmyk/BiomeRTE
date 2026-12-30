@@ -8,7 +8,7 @@ def join(row, receipt):
         return
     evidence = row.setdefault("deviceEvidence", {})
     evidence.update({k: deepcopy(receipt[k]) for k in
-                     ("receiptAt", "observedAt", "at", "before", "after", "changed", "status", "observation")
+                     ("receiptAt", "observedAt", "at", "before", "after", "changed", "status", "observation", "visualComparison")
                      if k in receipt})
     if receipt.get("status") == "post-input change observed" or receipt.get("confidence") == "observed change":
         row["effect"] = "post-input change observed"

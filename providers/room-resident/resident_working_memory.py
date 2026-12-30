@@ -365,6 +365,8 @@ def outcome_evidence(event):
         for side in ('before','after'):
             if side in event:
                 data[side]=visible_summary(event[side])
+        if event.get('visualComparison'):
+            data['visualComparison']=deepcopy(event['visualComparison'])
     # historical_event has already computed endpoint changes on the action
     # feedback path. Original world events still have their full endpoints.
     effect=event.get('physicalEffect') or physical_effect(event)

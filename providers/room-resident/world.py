@@ -2198,7 +2198,7 @@ class World:
             self.finish(now,(a.get('interactionValidation') or {}).get('reason','Android recovered on a different or protected target; input not executed'),pending_android=True)
             return None
         a.update(issued=True,bridgeInstance=dev.lineage.get('bridgeInstance'),recoveryPending=False)
-        event=dev.action_evidence.start(a,ui,now)
+        event=dev.action_evidence.start(a,ui,now,frame)
         if manual_nova:
             sensenova_android.dispatched(self,a,now)
         else:
@@ -2217,7 +2217,7 @@ class World:
             import sensenova_android
             manual_record=sensenova_android.pending_row(self)
             manual_nova=bool((self.s.get('residentPendingAndroid') or {}).get('manualAndroidCommand') or (manual_record and manual_record.get('status') in ('pending-input','recovery-pending','awaiting-observation','dispatching')))
-            event=dev.update(data,now)
+            event=dev.update(data,now,frame)
             sleeping=resident_sleep.asleep(self,now)
             if sleeping and not (self.s['paused'] and dev.manual):
                 return dict(command=None)
@@ -2315,7 +2315,7 @@ class World:
                     if not manual:
                         if a.get('autonomousResident'):
                             a.update(bridgeInstance=dev.lineage.get('bridgeInstance'),recoveryBinding=android.recovery_binding(dev.ui,a))
-                            event=dev.action_evidence.start(a,dev.ui,now)
+                            event=dev.action_evidence.start(a,dev.ui,now,frame)
                             if event:purpose.resident_event(self.s,event)
                         resident_feed.dispatched(self.s,t,a)
                         self.persist()

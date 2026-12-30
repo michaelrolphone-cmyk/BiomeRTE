@@ -1304,13 +1304,13 @@ class Handset:
         self.await_next = True
         self.result = result
 
-    def update(self, data, now):
+    def update(self, data, now, frame=None):
         self.ui = observation(data)
         self.lineage={key:data.get(key) for key in ("bridgeInstance","lastOperation","activeOperation","afterReceipt")}
         self.seen = now
         if self.session is not None:self.session_observed = True
         self.await_next = False
-        event=self.action_evidence.observe(data,self.ui,now)
+        event=self.action_evidence.observe(data,self.ui,now,frame)
         if self.manual and self.manual['target'] not in ('type','replace') and self.manual['expires'] <= now:
             self.complete('Android timed out. Check the screen before retrying.')
         return event

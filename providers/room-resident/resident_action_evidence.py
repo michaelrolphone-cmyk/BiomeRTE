@@ -22,6 +22,33 @@ def visible_summary(facts):
     return {k:facts[k] for k in ('package','controls','editors','focusedEditors','focusWindow',
                                  'width','height','capturedAt','frameSequence','bridgeInstance') if k in facts} if facts else None
 
+def paired_pixels(ui, frame):
+    """Digest actual decoded pixels only for the authenticated current pair.
+
+    The caller supplies the same already-validated JPEG as the accessibility
+    sample. No old image, owner preview, protected capture, or pixels retained.
+    """
+    if (not isinstance(frame,bytes) or not frame or not ui or ui.get('sensitive')
+            or ui.get('blocked') or ui.get('stale') or ui.get('captureState')!='current'
+            or not ui.get('package') or not ui.get('bridgeInstance')
+            or type(ui.get('frameSequence')) is not int):
+        return None
+    try:
+        from PIL import Image
+        from io import BytesIO
+    except ImportError:
+        return None
+    try:
+        with Image.open(BytesIO(frame)) as im:
+            if im.format!='JPEG' or im.size!=(ui.get('width'),ui.get('height')):
+                return None
+            pixels=im.convert('RGB').tobytes()
+        return dict(pixelSHA256=hashlib.sha256(pixels).hexdigest(),
+                    **{k:ui[k] for k in ('package','width','height','capturedAt','frameSequence','bridgeInstance') if k in ui})
+    except (OSError,ValueError,TypeError,Image.DecompressionBombError):
+        return None
+
+
 def _native_touch(action,data):
     """Only report coordinates supplied by the bridge, never reconstruct a hit."""
     size=data.get('displaySize')
@@ -50,9 +77,10 @@ class Evidence:
     def __init__(self):
         self.current=None
         self.before=None
+        self.before_pixels=None
         self.dispatched=None
 
-    def start(self,action,ui,now):
+    def start(self,action,ui,now,frame=None):
         old=self.current
         event=None
         if old and old['status']=='input accepted; effect pending':
@@ -61,11 +89,12 @@ class Evidence:
         self.dispatched=dict(operation=action['id'],target=action['target'],dispatchedAt=now,
                              before=visible_summary(screen_facts(ui)),interactionValidation=action.get("interactionValidation"))
         self.before=screen_facts(ui)
+        self.before_pixels=paired_pixels(ui,frame)
         return event
 
     def receipt(self,action,data,now):
         before=self.dispatched if self.dispatched and self.dispatched['operation']==action['id'] else {}
-        if not before:self.before=None
+        if not before:self.before=self.before_pixels=None
         status=('input accepted; effect pending' if data['ok'] else
                 'input outcome unknown' if data.get('uncertain') else
                 'not executed' if data.get('inputStarted') is False else 'input reported failure')
@@ -81,29 +110,46 @@ class Evidence:
                     confidence=confidence,at=now,before=record.get('before'),after=record.get('after'),
                     screenChanges=record.get('screenChanges',{}),receiptAt=record.get('receiptAt'),
                     status=record.get('status'),observedAt=record.get('observedAt'),changed=record.get('changed',[]),
-                    **{k:record[k] for k in ('displaySize','touchPixels') if k in record},
+                    **{k:record[k] for k in ('displaySize','touchPixels','visualComparison') if k in record},
+                    **({'eventId':record['operation']+':'+confidence} if record.get('visualComparison') else {}),
                     interactionValidation=record.get('interactionValidation'))
 
-    def observe(self,raw,ui,now):
+    def observe(self,raw,ui,now,frame=None):
         r=self.current
         if not r or r['status']!='input accepted; effect pending' or self.dispatched:return None
         # The bridge tags observations collected after acknowledgement. A packet
         # without this lineage, or from a different operation, is not evidence.
         if raw.get('afterReceipt')!=r['operation']:return None
-        if not post_receipt_frame(dict(ui,afterReceipt=raw.get('afterReceipt'),observedAt=now),r.get('before') or {},r['operation'],r['receiptAt']):
+        if not post_receipt_frame(dict(ui,afterReceipt=raw.get('afterReceipt'),observedAt=now),r.get('before') or self.before_pixels or {},r['operation'],r['receiptAt']):
             r['observation']='Capture predates receipt; waiting for a newer observation'
             return None
+        # Compare pixels from the same paired native bridge and actual
+        # acknowledged input lineage. A changing clock/video can differ too:
+        # this is separate from accessibility changes or intended effect.
+        visual_event=False
+        prior=self.before_pixels
+        previous=r.get('visualComparison') or {}
+        if prior and previous.get('pixelsDiffer') is not True:
+            after=paired_pixels(ui,frame)
+            if after and after['bridgeInstance']==prior['bridgeInstance'] and after['frameSequence']>prior['frameSequence']:
+                differs=after['pixelSHA256']!=prior['pixelSHA256'] or (after['width'],after['height'])!=(prior['width'],prior['height'])
+                r['visualComparison']=dict(before=prior,after=after,pixelsDiffer=differs,
+                    meaning='Decoded pixels of correlated native frames; a difference may be incidental and does not establish the intended effect.')
+                visual_event=differs
         facts=screen_facts(ui)
         if not facts:
-            r['observation']='Correlated capture unavailable or private; effect remains unknown'
+            r['observation']='Correlated accessibility controls unavailable; intended effect remains unknown'
+            if visual_event:return self.event(r,now,'observed visual difference')
             return None
         r.update(observedAt=ui.get('capturedAt',now),after=visible_summary(facts))
         if self.before is None:
-            r['observation']='Post-receipt view available; comparable pre-input observation unavailable'
+            r['observation']='Post-receipt view available; comparable pre-input controls unavailable'
+            if visual_event:return self.event(r,now,'observed visual difference')
             return None
         changed=[k for k in ('package','inventory','layout','labels','focusWindow','width','height') if facts.get(k)!=self.before.get(k)]
         if not changed:
-            r['observation']='Correlated observation still matches the pre-input controls; no visible effect established'
+            r['observation']='Correlated observation still matches the pre-input accessibility controls; intended effect not established'
+            if visual_event:return self.event(r,now,'observed visual difference')
             return None
         # A later difference is real, but it may be independent of the input.
         old=self.before.get('semantic') or {};new=facts.get('semantic') or {}
