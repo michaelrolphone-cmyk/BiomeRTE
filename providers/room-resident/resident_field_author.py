@@ -40,37 +40,55 @@ and knowledge links alone do not establish what is on screen or what happened.
 If a detail necessary to compose the actual field value is missing, choose
 insufficient_context and briefly say what you need. If observations contradict the intended content or destination,
 choose changed and give the reason. Both require empty text. Otherwise choose
-authored and supply just the value in text with empty reason. Return one JSON
-object with the supplied operationId, status, text and reason."""
+authored and supply just the value in text with empty reason. Optionally include
+contextDependencies, zero-based indices of current fieldRequest.context.controls
+whose actual content or recipient/subject identity is necessary for the text.
+Omit them when the editor and supplied purpose suffice; unrelated suggestions,
+layout controls and prior history are not dependencies. Return one JSON object
+with the supplied operationId, status, text and reason."""
 
 
-def schema(operation_id):
+def schema(operation_id, controls=None):
     fields = {
         "operationId": {"type": "string", "enum": [operation_id]},
         "status": {"type": "string", "enum": ["authored", "insufficient_context", "changed"]},
         "text": {"type": "string"}, "reason": {"type": "string"},
     }
-    return {"type": "object", "properties": fields, "required": list(fields),
+    required=list(fields)
+    if controls:
+        # Optional, measured current observation indices. Never require
+        # the model to supply metadata to authorize an otherwise valid value.
+        fields["contextDependencies"]={"type":"array","items":{"type":"integer","enum":list(range(len(controls)))},
+                                      "maxItems":len(controls)}
+    return {"type": "object", "properties": fields, "required": required,
             "additionalProperties": False}
 
 
-def decode(reply, operation_id):
-    spec = schema(operation_id)["properties"]
-    if (not isinstance(reply, dict) or reply.keys() != spec.keys()
-            or any(type(v) is not str for v in reply.values())
+def decode(reply, operation_id, controls=None):
+    contract=schema(operation_id,controls)
+    spec=contract["properties"]
+    required=set(contract["required"])
+    if (not isinstance(reply, dict) or not required<=reply.keys()<=spec.keys()
+            or any(type(reply[k]) is not str for k in required)
             or reply["operationId"] != operation_id or reply["status"] not in spec["status"]["enum"]):
         raise ValueError("Mismatched field response")
     # Neither trim a suffix nor normalize editor text. Android applies its
     # native constraints in the separate, observed-field transaction.
-    for value in reply.values():
-        value.encode("utf-8")
+    for key in required:
+        reply[key].encode("utf-8")
     if reply["status"] == "authored":
         if not reply["text"]:
             raise ValueError("Expected authored text")
         # The schema also admits an explanatory reason for authored text.
         # It is not part of the native field value and must not invalidate
         # a valid authored payload. Preserve the raw completion in model_log.
-        return dict(status="authored", text=reply["text"], reason="")
+        result=dict(status="authored", text=reply["text"], reason="")
+        refs=reply.get("contextDependencies")
+        if isinstance(refs,list) and all(type(i) is int and 0<=i<len(controls or []) for i in refs):
+            result["contextDependencies"]=list(dict.fromkeys(refs))
+        # A malformed optional explanation/reference must not prevent the
+        # native editor from receiving otherwise verified authored text.
+        return result
     if reply["text"] or not reply["reason"].strip():
         raise ValueError("Expected only a reason")
     return {k: reply[k] for k in ("status", "text", "reason")}
@@ -123,7 +141,7 @@ def payload(service, request, config, instance, execution):
         delegation["instructionReference"] = "fieldRequest.goal.goal"
         context.pop("novaGoal", None)
     text = json.dumps(context, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    response = dict(name="field_author", schema=schema(request["operationId"]))
+    response = dict(name="field_author", schema=schema(request["operationId"], request["context"]["controls"]))
     body = quinn_config.lane_wire(dict(
         model=instance, stream=False, temperature=.69,
         messages=[dict(role="system", content=guide), dict(role="user", content=text)],
@@ -188,7 +206,7 @@ def _generate(service, request, config, execution, ticket, interrupted):
                 marker = model_log.accounting.set(metrics)
                 try:
                     reply = brain.complete_deliberation(body, headers, "field_author")
-                    return decode(reply, request["operationId"])
+                    return decode(reply, request["operationId"], request["context"]["controls"])
                 finally:
                     model_log.accounting.reset(marker)
                     model_log.context.reset(token)

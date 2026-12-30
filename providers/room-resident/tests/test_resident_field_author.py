@@ -109,6 +109,19 @@ class FieldAuthor(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 author.decode(invalid, "editor-search")
 
+    def test_optional_dependencies_never_required_or_inserted(self):
+        controls=["Recipient display","Unrelated suggestion","Subject"]
+        spec=author.schema("editor-search",controls)
+        self.assertNotIn("contextDependencies",spec["required"])
+        self.assertEqual(spec["properties"]["contextDependencies"]["items"]["enum"],[0,1,2])
+        value="Hello 🌼"
+        self.assertEqual(author.decode(response(value), "editor-search", controls),
+                         dict(status="authored",text=value,reason=""))
+        self.assertEqual(author.decode(response(value,contextDependencies=[0,0,2]),"editor-search",controls),
+                         dict(status="authored",text=value,reason="",contextDependencies=[0,2]))
+        self.assertEqual(author.decode(response(value,contextDependencies=[99]),"editor-search",controls),
+                         dict(status="authored",text=value,reason=""))
+
     def test_native_controller_and_owner_config_grounded_payload(self):
         with isolated() as svc:
             ctl = svc.quinn_controller
@@ -183,7 +196,7 @@ class FieldAuthor(unittest.TestCase):
                 self.assertEqual(b["thinking_budget_tokens"],budget)
                 self.assertEqual(b.get("max_tokens"),output)
                 self.assertEqual(json.loads(b["messages"][-1]["content"])["fieldRequest"],req)
-                self.assertEqual(b["response_format"]["json_schema"]["schema"],author.schema(req["operationId"]))
+                self.assertEqual(b["response_format"]["json_schema"]["schema"],author.schema(req["operationId"],req["context"]["controls"]))
 
     def test_lane_wait_cancel_and_disabled_configuration(self):
         with isolated() as svc, ThreadPoolExecutor(max_workers=1) as worker:

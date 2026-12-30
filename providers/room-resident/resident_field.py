@@ -4,7 +4,8 @@ Admission, completion and restart reconciliation run under the world lock.
 Only the author waits for inference. Private payloads stay off motor telemetry.
 """
 from copy import deepcopy
-from collections import Counter
+import re
+import unicodedata
 import hashlib
 import threading
 import time
@@ -153,6 +154,59 @@ def _run(service, pending, req, meta):
             _end(w, pending, "unavailable", time.time(), fault=type(exc).__name__)
 
 
+# Direction marks are transport/display formatting, not the semantic content
+# of a label. Keep every actual observed and authored string unchanged.
+_DIRECTION_MARKS = dict.fromkeys(map(ord, "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"))
+
+
+def _semantic_label(value):
+    return unicodedata.normalize("NFC", value.translate(_DIRECTION_MARKS)).strip()
+
+
+def _bound_context(req, result, current_controls):
+    """Compare actual context dependencies, not the entire accessibility page.
+
+    The native editor and goal identity are validated separately. Optional
+    local authorship references bind only the exact observations needed to
+    compose text or identify the recipient/subject. The original labels are
+    retained for the model and review, including unrelated suggestions.
+    """
+    controls = req["context"]["controls"]
+    labels = [_semantic_label(value) for value in controls]
+    current = {_semantic_label(value) for value in current_controls}
+    value = _semantic_label(result["text"])
+    explicit = result.get("contextDependencies")
+    indices = {i for i in (explicit or []) if type(i) is int and 0 <= i < len(labels)}
+    goal = req.get("goal") or {}
+    purpose = [req.get("purpose", ""), goal.get("goal", ""), goal.get("guidance", "")]
+    # A quoted current label can identify the subject, unlike a coincidental
+    # search/history/layout label. The authored literal itself is supplied
+    # content, not a dependency on its simultaneous display elsewhere.
+    pattern = r""" "([^"]+)" | “([^”]+)” | (?<!\w)'(.+?)'(?!\w) | ‘(.+?)’(?!\w) """
+    quoted = {_semantic_label(next(x for x in match.groups() if x is not None))
+              for text in purpose if isinstance(text, str)
+              for match in re.finditer(pattern, text, re.VERBOSE | re.DOTALL)}
+    indices.update(i for i,label in enumerate(labels) if label and label in quoted and label != value)
+    # A declared audience supplies actual scope when it appears in a current
+    # label. The default advisory text is not an audience identity.
+    audience = req.get("audience")
+    if isinstance(audience,str) and audience not in (
+        "", "unspecified", "As specified by the goal and guidance. If unclear and material, request more context."):
+        name = _semantic_label(audience)
+        if name:
+            match = re.compile(r"(?<!\w)"+re.escape(name)+r"(?!\w)", re.IGNORECASE)
+            indices.update(i for i,label in enumerate(labels) if match.search(label))
+    # Older replies may not declare dependencies. If a sole observed label
+    # provides all of the contextual evidence and the value was not explicitly
+    # supplied, retain it rather than treating its replacement as the same
+    # context. Never elevate an entire page of labels to dependencies.
+    distinct = {label for label in labels if label}
+    if explicit is None and not indices and len(distinct) == 1 and value not in quoted:
+        indices.update(i for i,label in enumerate(labels) if label and label != value)
+    return dict(referenceIndices=sorted(indices),
+                missingIndices=sorted(i for i in indices if labels[i] not in current))
+
+
 def _finish_author(service, pending, req, meta, result, now):
     import sensenova_android as hybrid
     w = service.world
@@ -182,13 +236,16 @@ def _finish_author(service, pending, req, meta, result, now):
     ui, _, fresh = hybrid._meta(service, now)
     info.update(currentView=fresh.get("view"), currentFrame=fresh.get("frameSequence"))
     field = phone_control.observed_editor(ui)
-    # A new notification or other additive observation is not a new editor.
-    # Retain protection against the original visible authoring context being
-    # replaced (e.g. actual recipient/subject changed).
-    original_context=Counter(req["context"]["controls"])
-    current_context=Counter(_observation(dict(ui=ui,meta=fresh))["controls"])
-    if (not fresh["matched"] or not phone_control.same_editor(req["field"],field)
-            or original_context-current_context):
+    matched=fresh["matched"]
+    same=phone_control.same_editor(req["field"],field)
+    # Actual source and native focused field are mandatory. Compare only
+    # meaningful bound context instead of incidental page-wide label churn.
+    info["bindingValidation"]=dict(matched=matched,sameEditor=same)
+    if not matched or not same:
+        return _end(w, pending, "field_changed", now)
+    context=_bound_context(req,result,_observation(dict(ui=ui,meta=fresh))["controls"])
+    info["bindingValidation"].update(context)
+    if context["missingIndices"]:
         return _end(w, pending, "field_changed", now)
     value = field["existingText"]+text if req["mode"] == "append" else text
     if field["existingText"] == value:

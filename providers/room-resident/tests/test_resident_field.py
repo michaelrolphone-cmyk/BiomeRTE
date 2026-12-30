@@ -154,6 +154,34 @@ class Coordination(unittest.TestCase):
         self.ack(cmd)
         self.check("inserted")
 
+    def test_unrelated_replacement_does_not_veto_supplied_literal(self):
+        self.result["text"]="北極光 🌌"
+        self.choose("search",delayed=True,goal="Use the supplied literal '北極光 🌌' in the focused editor.")
+        changed=deepcopy(self.ui)
+        changed["nodes"][0]["label"]="Unrelated new suggestion"
+        self.f.pair(changed);self.ui=changed
+        self.wait();cmd=self.send()
+        self.assertEqual(cmd["input"]["text"],self.result["text"])
+        self.ack(cmd)
+        # The literal is already in the explicit goal; it is not newly
+        # leaked by the local field result or operation telemetry.
+        outcome=self.f.view()["latest"]
+        self.assertEqual(outcome["fieldResult"]["status"],"inserted")
+        self.assertNotIn(self.result["text"],json.dumps(outcome,ensure_ascii=False))
+
+    def test_optional_context_refs_keep_real_recipient_not_layout(self):
+        req=dict(context=dict(controls=["Ari: Friday?","old suggestion","layout_id","layout_id"]),
+                 goal=dict(goal="Compose a reply"),purpose="Draft a reply",audience="Ari")
+        result=dict(status="authored",text="Friday works",reason="",contextDependencies=[0])
+        fresh=["‎⁨Ari: Friday?⁩","new suggestion","different_id"]
+        self.assertEqual(resident_field._bound_context(req,result,fresh)["missingIndices"],[])
+        self.assertEqual(resident_field._bound_context(req,result,["Someone else: Friday?"])["missingIndices"],[0])
+        # Omission still preserves a genuinely declared audience and the
+        # existing exact editor binding; no layout labels become dependencies.
+        result.pop("contextDependencies")
+        self.assertEqual(resident_field._bound_context(req,result,fresh)["missingIndices"],[])
+        self.assertEqual(resident_field._bound_context(req,result,["Someone else: Friday?"])["missingIndices"],[0])
+
     def test_same_editor_but_changed_conversation(self):
         self.choose("reply", delayed=True)
         changed = deepcopy(self.ui)
