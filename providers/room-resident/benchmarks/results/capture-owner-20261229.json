@@ -1,0 +1,140 @@
+[
+  {
+    "panel": true,
+    "shot": 0,
+    "resolution": [
+      624,
+      1024
+    ],
+    "samples": 8,
+    "ms": 16143.98,
+    "preparationMs": 3486.64,
+    "setup": {
+      "admittedAt": 1798599128.124721,
+      "preparedAt": 1798599131.2701292,
+      "mount": "cold",
+      "attempt": "resolved",
+      "resolved": true,
+      "canonicalDigest": "b8594569fa020fe2636ba238f0b657928845d1397842b9a42ee2b43c46267567",
+      "bindMs": 5.70022799979597,
+      "exposeMs": 1731.4690150001297,
+      "restoreMs": 1407.7228890000697,
+      "geometrySha256": "fcd9334c670893d925c3676df0fe167d22f81d03e223da0598c873b8866be5d4",
+      "sourceDigest": "0b1653080fe0db33fd3388358abe9f1bb51a3090c0b35ad68fd21e26a505b9a7"
+    },
+    "clock": 13.8,
+    "status": "resolved",
+    "refinementMs": 223.5,
+    "reused": false,
+    "geometrySha256": "fcd9334c670893d925c3676df0fe167d22f81d03e223da0598c873b8866be5d4",
+    "sha256": "58884856a6abcb71769c402f2cd6d88529d5f9b40f885b0a8a2795af69d580e0",
+    "rayMs": 7667.946196000003,
+    "stages": {
+      "meshBuilds": 1,
+      "materialBuilds": 1,
+      "meshReuses": 0,
+      "meshUpdates": 0,
+      "transformUpdates": 1,
+      "groomUpdates": 0,
+      "pixelReuse": false,
+      "importMs": 9.07566199998655,
+      "traceMs": 7500.617525000052,
+      "controlsMs": 157.90913000000728
+    },
+    "faces": 256,
+    "acceptedFaces": 96,
+    "verified": true
+  },
+  {
+    "panel": true,
+    "shot": 1,
+    "resolution": [
+      624,
+      1024
+    ],
+    "samples": 8,
+    "ms": 12605.55,
+    "preparationMs": 420.9,
+    "setup": {
+      "admittedAt": 1798599144.2867167,
+      "preparedAt": 1798599144.542828,
+      "mount": "warm",
+      "attempt": "reused",
+      "resolved": true,
+      "canonicalDigest": "b8594569fa020fe2636ba238f0b657928845d1397842b9a42ee2b43c46267567",
+      "bindMs": 2.266415999883975,
+      "exposeMs": 252.9461070000707,
+      "restoreMs": 0.0,
+      "geometrySha256": "0fe721841534d0b78284735e6242770efe573d1ba57700c26c4aa38b1b418484",
+      "sourceDigest": "7d6b51b4e595c00fe49c2242322ab5844e63ec8944bfd75de2335a3f7529e77f"
+    },
+    "clock": 13.8,
+    "status": "resolved",
+    "refinementMs": 0,
+    "reused": true,
+    "geometrySha256": "0fe721841534d0b78284735e6242770efe573d1ba57700c26c4aa38b1b418484",
+    "sha256": "eae6bada09a5f73af7e3ad282cc639bd808cfadc1c30d1d1abf392cbd2c44d08",
+    "rayMs": 6773.7736999999925,
+    "stages": {
+      "meshBuilds": 1,
+      "materialBuilds": 1,
+      "meshReuses": 0,
+      "meshUpdates": 0,
+      "transformUpdates": 1,
+      "groomUpdates": 0,
+      "pixelReuse": false,
+      "importMs": 5.446840999866254,
+      "traceMs": 6516.884269000002,
+      "controlsMs": 251.12866700010272
+    },
+    "faces": 256,
+    "acceptedFaces": 96,
+    "verified": true
+  },
+  {
+    "panel": true,
+    "shot": 2,
+    "resolution": [
+      624,
+      1024
+    ],
+    "samples": 8,
+    "ms": 20886.9,
+    "preparationMs": 1390.19,
+    "setup": {
+      "admittedAt": 1798599156.9567206,
+      "preparedAt": 1798599158.0767708,
+      "mount": "rig",
+      "attempt": "resolved",
+      "resolved": true,
+      "canonicalDigest": "fa8662e37d5a3a64539e28a5b3118845fcf3ce1f2cce5cbb321c0ce4700bf2d5",
+      "bindMs": 8.448707000070499,
+      "exposeMs": 1025.5084160000933,
+      "restoreMs": 85.74868100004096,
+      "geometrySha256": "06ce3908d982d24c0df69b916891f4914ea8468ab7f133f210447cc405d0bc85",
+      "sourceDigest": "238455deef2d59a42edd6205317d97b1a2905cf21e9e92ebff44880b99aa147a"
+    },
+    "clock": 13.8,
+    "status": "resolved",
+    "refinementMs": 303,
+    "reused": false,
+    "geometrySha256": "06ce3908d982d24c0df69b916891f4914ea8468ab7f133f210447cc405d0bc85",
+    "sha256": "cac639a3106574117fdbd8ec33f0f103b1c038dd54f64ae8a9fd51dbc50a403d",
+    "rayMs": 10870.772394999904,
+    "stages": {
+      "meshBuilds": 1,
+      "materialBuilds": 1,
+      "meshReuses": 0,
+      "meshUpdates": 0,
+      "transformUpdates": 1,
+      "groomUpdates": 0,
+      "pixelReuse": false,
+      "importMs": 15.703505999908884,
+      "traceMs": 10614.605567999888,
+      "controlsMs": 239.7933719998946
+    },
+    "faces": 256,
+    "acceptedFaces": 96,
+    "verified": true
+  }
+]
