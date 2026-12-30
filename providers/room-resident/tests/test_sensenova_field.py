@@ -115,13 +115,13 @@ class FieldChoice(unittest.TestCase):
         self.assertEqual(focus["target"],"tap")
         point, binding = focus["input"],focus["control"]
         with self.assertRaises(ValueError):
-            hybrid.safe_operation(ui,"tap",point)  # Manual or raw tap.
+            hybrid.authorize_measured_operation(ui,"tap",point)  # Manual or raw tap.
         with self.assertRaises(ValueError):
-            hybrid.safe_operation(ui,"enter",{},editor_focus=binding)
+            hybrid.authorize_measured_operation(ui,"enter",{},editor_focus=binding)
         ui["nodes"].append(dict(label="Send",x=505,y=505,bounds=[490,490,515,515],
                                 clickable=True,editable=False))
         with self.assertRaises(ValueError):
-            hybrid.safe_operation(ui,"tap",point,editor_focus=binding)
+            hybrid.authorize_measured_operation(ui,"tap",point,editor_focus=binding)
 
     def test_choice_uses_refreshed_focus_and_never_rebinds_after_inference(self):
         snap, goal, _ = field_selection.fixture("search")

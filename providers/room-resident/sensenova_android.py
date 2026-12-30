@@ -13,8 +13,7 @@ import sensenova_episode as episode
 
 TERMINAL={"operation-complete","input-accepted","operation-failed","no-change-observed","effect-unverified","not-started","no-action-selected","goal-reported-complete","protected-observation","outcome-unknown","error"}
 ACTIVE={"queued","evaluating","dispatching","pending-input","awaiting-observation","recovery-pending","running"}
-# Scope of this owner-directed test is free device interaction, not third-party
-# communication, financial/identity authorization or protected screens.
+# Actual owner authority for external effects is scoped to the current trial.
 EXTERNAL_EFFECT=re.compile(r"\b(?:send|post|publish|share|message|comment|reply|call|dial|invite|follow|like|buy|purchase|pay|subscribe|checkout)\b|[$£€¥₹]\s*\d",re.I)
 READ_NAVIGATION=re.compile(r"^(?:view|open|read|show|see|preview|expand)\s+[^\r\n;,:+&/]+$",re.I)
 NAV_ACTION_JOIN=re.compile(r"(?:\b(?:and|then|or|to)\s+|[-–—]\s*)(?:send|post|publish|share|message|comment|reply|call|dial|invite|follow|like|buy|purchase|pay|subscribe|checkout)\b",re.I)
@@ -78,7 +77,7 @@ def _meta(service,now):
     # Correlate image and accessibility at capture, not at HTTP receipt.
     # Legacy paired senders have only the shared server timestamp.
     captured=ui.get("capturedAt",ui.get("observedAt"))
-    matched=bool(world.device.live_observation() and ui.get("device")=="play" and not ui.get("physical")
+    matched=bool(world.device.live_observation() and (ui.get("device"),ui.get("physical")) in (("play",False),("physical",True))
                  and not ui.get("stale") and not ui.get("sensitive") and not ui.get("blocked") and frame
                  and view==ui.get("view") and stamp==captured and captured is not None)
     size=None
@@ -137,6 +136,7 @@ def capture(service,now=None,*,resident=False):
         if activity.get("action")=="phone":raise ValueError("An existing native Android input is active")
         ui,frame,meta=_meta(service,now)
         result={"meta":meta,"residentGoal":resident}
+        if resident:result["ownerAuthorization"]=owner_authorization(service.data)
         post_ready=True
         if resident:
             # A matched image from before the bridge receipt cannot inform
@@ -463,7 +463,59 @@ def _visual_mapping(meta, data, stage):
     return result
 
 
-def safe_operation(ui,target,data,*,editor_focus=None,navigation_binding=None):
+def owner_authorization(data):
+    """A local explicit owner grant, invalidated by the next trial reset."""
+    try:
+        grant=json.loads((data/"resident-android-authorization.json").read_text())
+        reset=json.loads((data/"reset.json").read_text())
+    except (OSError, ValueError, TypeError):
+        return {}
+    if (not isinstance(grant,dict) or not grant.get("trial") or
+            grant["trial"]!=reset.get("ticket") or reset.get("status")!="complete"):
+        return {}
+    return grant
+
+
+def observed_authorized_effect(ui,target,data,node,binding,grant):
+    grant=grant or {}
+    if (not node or ui.get("sensitive") or ui.get("blocked") or
+            not ui.get("physical") or ui.get("device")!=grant.get("device") or
+            ui.get("package")!=grant.get("package") or
+            (ui.get("focusWindow") or {}).get("package")!=ui.get("package")):
+        return False
+    effects=grant.get("effects",[])
+    label=node.get("label","").strip()
+    if target=="tap" and (not binding or not pc.matches_reviewed_control(ui,target,data,binding)
+                          or not pc.inside_control(node,data,strict=True) or not node.get("clickable")):
+        return False
+    if target not in ("tap","enter"):
+        return False
+    if re.search(r"\b(?:direct message|private message|inbox|chat|share|purchase|buy|payment|subscribe|checkout|call|invite)\b",label,re.I):
+        return False
+    if target=="tap" and not node.get("editable"):
+        if "follow" in effects and re.fullmatch(r"follow(?: [^\r\n;,]+)?",label,re.I):
+            return True
+        if "like" in effects and re.fullmatch(r"like(?: (?:video|post|comment|this video|this post|this comment))?(?:[.,]\s*[^;\r\n]*)?",label,re.I):
+            return True
+    if "public-comment" not in effects:
+        return False
+    if target=="tap" and re.fullmatch(r"(?:read or add|read|view|open|show|add|write) comments?(?:[.,]\s*[\d,.KkMm]+\s+comments?)?",label,re.I):
+        return True
+    rows=ui.get("nodes",[])
+    editors=[n for n in rows if n.get("editable") and n.get("focused")]
+    if len(editors)!=1:
+        return False
+    editor=editors[0]
+    evidence=" ".join(str(editor.get(k,"")) for k in ("label","hint","resourceId","id"))
+    public_editor=bool(re.search(r"\b(?:add|write|leave|reply to) (?:a )?(?:public )?comment\b|comment[_-]?(?:input|edit|editor)",evidence,re.I))
+    panel=any(not n.get("editable") and re.fullmatch(r"(?:[\d,.KkMm]+\s+)?comments?(?:\s+[\d,.KkMm]+)?",n.get("label","").strip(),re.I) for n in rows)
+    if not public_editor or not panel:
+        return False
+    return ((target=="enter" and node is editor) or (target=="tap" and not node.get("editable")
+             and bool(re.fullmatch(r"(?:send|post|submit)(?: (?:a |the |your )?comment)?|comment",label,re.I))))
+
+
+def authorize_measured_operation(ui,target,data,*,editor_focus=None,navigation_binding=None,authorization=None):
     if not pc.resident_effect_safe(ui,target,data):raise ValueError("Selected input involves a protected device/account or financial effect")
     # Check actual control geometry, not goal keywords. Unknown/raw visual
     # game controls remain available under the explicitly free-device scope.
@@ -482,13 +534,13 @@ def safe_operation(ui,target,data,*,editor_focus=None,navigation_binding=None):
                     and not node.get("editable") and pc.inside_control(node,data,strict=True)
                     and pc.matches_reviewed_control(ui,target,data,navigation_binding)
                     and READ_NAVIGATION.fullmatch(label) and not NAV_ACTION_JOIN.search(label))
-        if hit and EXTERNAL_EFFECT.search(hit.get("label","")) and not is_read_navigation(hit):
-            raise ValueError("External communication or paid action not authorized")
+        if hit and EXTERNAL_EFFECT.search(hit.get("label","")) and not is_read_navigation(hit) and not observed_authorized_effect(ui,target,data,hit,navigation_binding,authorization):
+            raise ValueError("Observed external effect has no matching owner grant")
         if target in ("tap","hold"):
             for n in ui.get("nodes",[]):
                 if (n.get("clickable") and pc.inside_control(n,data) and EXTERNAL_EFFECT.search(n.get("label",""))
-                        and not is_read_navigation(n)):
-                    raise ValueError("Touch overlaps unauthorized external effect")
+                        and not is_read_navigation(n) and not observed_authorized_effect(ui,target,data,n,navigation_binding,authorization)):
+                    raise ValueError("Touch overlaps an effect outside the owner grant")
     return True
 
 
@@ -614,7 +666,7 @@ def select(provider,snapshot,goal):
     else:
         data=pc.clean_input(verb,data,ui);binding=None
     try:
-        safe_operation(ui,verb,data,editor_focus=binding if resident else None,navigation_binding=binding)
+        authorize_measured_operation(ui,verb,data,editor_focus=binding if resident else None,navigation_binding=binding,authorization=snapshot.get("ownerAuthorization") if resident else None)
     except ValueError as exc:
         if not resident:raise
         return dict(target="unavailable", attempt=dict(action="phone",target=verb,input=data),
@@ -664,9 +716,10 @@ def validate_input(service,operation,snapshot,now):
     elif not (same_mapping and same_view) and not named and operation["target"] not in ("home","recent","back","open","store","browse","install"):
         raise ValueError("Android interaction view changed before input")
     if operation.get("control") and not named:raise ValueError("Named Android control changed before input")
-    safe_operation(ui,operation["target"],operation["input"],
+    authorize_measured_operation(ui,operation["target"],operation["input"],
                    editor_focus=operation.get("control") if snapshot.get("residentGoal") else None,
-                   navigation_binding=operation.get("control"))
+                   navigation_binding=operation.get("control"),
+                   authorization=owner_authorization(service.data) if snapshot.get("residentGoal") else None)
     return ui,meta
 
 

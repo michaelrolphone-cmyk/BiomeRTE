@@ -186,7 +186,7 @@ class AndroidManual(unittest.TestCase):
         self.assertIn("blue tiles",nova.text_candidates("Find blue tiles in the catalog"))
         self.assertIn("blue tiles",[x["operation"]["text"] for x in nova.arguments("store",self.ui,"Find blue tiles in the catalog") if "text" in x["operation"]])
         with self.assertRaises(ValueError):
-            nova.safe_operation(dict(self.ui,nodes=[dict(label="Buy $2.99",clickable=True,x=200,y=300,bounds=[100,200,300,400])]),"tap",dict(x=200,y=300))
+            nova.authorize_measured_operation(dict(self.ui,nodes=[dict(label="Buy $2.99",clickable=True,x=200,y=300,bounds=[100,200,300,400])]),"tap",dict(x=200,y=300))
     def test_owner_routes(self):
         import lan
         base="/api/sensenova/android/command"

@@ -198,7 +198,7 @@ class Continuity(unittest.TestCase):
         focus = dict(FOCUS, package=package, resumedPackage=package, windowType=1, kind="resumed-activity")
         for label in ("While using the app","Only this time","Don't allow"):
             ui = pc.observation(sample(self.at, focus, nodes=[dict(OPTIONS[1],label=label)]))
-            self.assertTrue(nova.safe_operation(ui,"tap",dict(x=300, y=520)))
+            self.assertTrue(nova.authorize_measured_operation(ui,"tap",dict(x=300, y=520)))
             self.assertFalse(pc.resident_effect_safe(dict(ui,physical=True),"tap",dict(x=300, y=520)))
             self.assertFalse(pc.resident_effect_safe(dict(ui,sensitive=True),"tap",dict(x=300, y=520)))
 

@@ -11,18 +11,18 @@ class NavigationAttribution(unittest.TestCase):
             node=dict(label=label,clickable=True,x=200,y=300,bounds=[100,200,300,400])
             s=dict(package="org.example.neutral",nodes=[node],device="play",physical=False,sensitive=False)
             data=dict(x=200,y=300)
-            self.assertTrue(nova.safe_operation(s,"tap",data,navigation_binding=dict(node)))
+            self.assertTrue(nova.authorize_measured_operation(s,"tap",data,navigation_binding=dict(node)))
             if nova.EXTERNAL_EFFECT.search(label):
-                with self.assertRaises(ValueError):nova.safe_operation(s,"tap",data)
+                with self.assertRaises(ValueError):nova.authorize_measured_operation(s,"tap",data)
         for label in ("Post","Send message","Like","View post and send","Open comments & publish","View post to share","View post, send","View post - send"):
             node=dict(label=label,clickable=True,x=200,y=300,bounds=[100,200,300,400])
             s=dict(package="org.example.neutral",nodes=[node],device="play",physical=False,sensitive=False)
-            with self.assertRaises(ValueError):nova.safe_operation(s,"tap",dict(x=200,y=300),navigation_binding=dict(node))
+            with self.assertRaises(ValueError):nova.authorize_measured_operation(s,"tap",dict(x=200,y=300),navigation_binding=dict(node))
     def test_bound_navigation_does_not_bypass_overlapping_outgoing_action(self):
         n=dict(label="View post",clickable=True,x=200,y=300,bounds=[100,200,300,400])
         other=dict(label="Send",clickable=True,x=220,y=310,bounds=[150,250,250,350])
         s=dict(package="org.example.neutral",nodes=[n,other],device="play",physical=False,sensitive=False)
-        with self.assertRaises(ValueError):nova.safe_operation(s,"tap",dict(x=200,y=300),navigation_binding=dict(n))
+        with self.assertRaises(ValueError):nova.authorize_measured_operation(s,"tap",dict(x=200,y=300),navigation_binding=dict(n))
     def test_native_sequence_and_receipt_survive_estimate_revision(self):
         before=dict(frameSequence=8,bridgeInstance="same",capturedAt=100)
         frame=dict(frameSequence=9,bridgeInstance="same",afterReceipt="op",capturedAt=100.05)
