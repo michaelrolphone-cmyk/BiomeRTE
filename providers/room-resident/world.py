@@ -1973,7 +1973,9 @@ class World:
                     elif a['target'] not in ('type','replace') and now > a['start']+a['duration']+timeout:
                         if a.get('autonomousResident') and a.get('issued'):a['outcomeUncertain']=True
                         self.finish(now,'Android confirmation timed out. Check the screen.')
-                elif now>a['start']+a['duration']+40: self.finish(now,'Android or camera timeout')
+                elif a.get('issued') and self.complete_renderer_capture(a,now):
+                    return
+                elif now>a['start']+a['duration']+40: self.finish(now,'No camera result; the handset foreground was left unchanged')
                 elif not a['issued'] and (a['action'] not in roll.CAPTURES or (self.fresh(now) and self.frame_action==a['id'])):
                     if a['action'] in roll.CAPTURES and self.frame_recipe and self.frame_recipe[0]==a['id']:
                         a['recipe']=self.frame_recipe[1]
@@ -1981,6 +1983,7 @@ class World:
                             self.db.execute('INSERT INTO shutter VALUES(?,?)',(a['id'],self.frame_jpeg))
                     a.update(issued=True,through=self.latest())
                     self.persist()
+                    if self.complete_renderer_capture(a,now):return
             if now-self.last_save>=5:
                 self.persist()
                 self.last_save=now
@@ -2286,14 +2289,6 @@ class World:
                 self.persist()
             if self.s['paused']:
                 a=dev.manual
-            elif a and a['action'] in NATIVE and not a.get('directRoom'):
-                if dev.ui['package'] != android.ROOM:
-                    if getattr(self,'autonomous_resident',False) and not a.get('residentReturnRecorded'):
-                        a['residentReturnRecorded']=True
-                        purpose.resident_event(self.s,dict(kind='native foreground return requested',operation=a['id'],action=a['action'],target=a.get('target'),at=now,before={'package':dev.ui['package']},confidence='requested; outcome not established',observation='Native Room operation requests foreground switch to the Room app.'))
-                        self.persist()
-                    return dict(command=dict(action='return'))
-                return dict(command=None)
             if a and a['action']=='phone' and not a['issued']:
                 manual=a is dev.manual
                 if not manual and a.get('requiresPhoneHeld'):
@@ -2335,7 +2330,15 @@ class World:
             if cmd and cmd["attach"]: cmd["photoId"]=self.s["photoId"]
             return dict(messages=self.thread(),command=cmd)
 
-    def ack(self,data,now,image=None,source=None):
+    def complete_renderer_capture(self,a,now):
+        # Only a shutter frame frozen for this exact operation may complete it.
+        # The same receipt path keeps media, render and observation semantics.
+        if (a['action'] not in roll.CAPTURES or not a.get('recipe')
+                or self.frame_action!=a['id'] or not self.frame_jpeg):return False
+        self.ack(dict(id=a['id'],ok=True),now,self.frame_jpeg,'renderer',_already_ticked=True)
+        return True
+
+    def ack(self,data,now,image=None,source=None,*,_already_ticked=False):
         if not isinstance(data,dict) or not isinstance(data.get('id'),str) or type(data.get('ok'))!=bool:
             raise ValueError('invalid acknowledgement')
         if image is not None and (not image.startswith(b'\xff\xd8') or not image.endswith(b'\xff\xd9') or source not in ('camera2','renderer')):
@@ -2343,7 +2346,7 @@ class World:
         digest=hashlib.sha256(json.dumps([data,source],sort_keys=True).encode()+(image or b'')).hexdigest()
         uid=data['id']
         with self.lock,self.db:
-            self.tick(now)
+            if not _already_ticked:self.tick(now)
             old=self.db.execute('SELECT digest FROM receipts WHERE id=?',(uid,)).fetchone()
             if old:
                 if old[0]!=digest: raise ValueError('receipt conflict')

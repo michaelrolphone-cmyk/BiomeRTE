@@ -308,7 +308,7 @@ class Handset:
             raise RuntimeError("A host-connected phone requires its own loopback relay")
         self.adb("reverse", "tcp:8765", "tcp:18765")
 
-    def activate(self):
+    def open_room(self):
         if not self.physical:
             self.adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
             if self.mode != "play":
@@ -330,7 +330,6 @@ class Handset:
         install = self.adb("install", "-r", "/room.apk", timeout=180)
         if b"Success" not in install:
             raise RuntimeError("APK install failed. Check persistent signing key and APK.")
-        self.activate()
 
     def capture(self):
         png = self.adb("exec-out", "screencap", "-p", timeout=12)
@@ -421,9 +420,8 @@ class Handset:
         raise handset.Declined("Requested app is not in the foreground. Check the screen.")
 
     def dispatch(self, cmd, state, component, *, streaming=False):
+        # Older resident revisions may emit an unsolicited foreground return.
         if cmd.get("action") == "return":
-            if state["package"] != APP:
-                self.activate()
             return
         uid = cmd["id"]
         self.last_operation = uid
@@ -486,7 +484,7 @@ class Handset:
                 self.issuing=(uid,self.worker.submit(self.issue_input,cmd,state),evidence)
                 return
             input_started=True
-            expected = handset.perform(self.adb, cmd, state)
+            expected = self.perform_input(cmd, state)
             if expected:
                 self.confirm_launch(expected)
             if state["package"] == handset.PLAY or expected == handset.PLAY:
@@ -524,8 +522,15 @@ class Handset:
             end=handset.position(g["input"],"2",dims) if swipe else start
             self.adb("shell","input","swipe",*start,*end,"350" if swipe else "850")
 
+    def perform_input(self, cmd, state):
+        if (cmd.get('target') == 'open' and (cmd.get('input') or {}).get('package') == APP
+                and APP in state['apps']):
+            self.open_room()
+            return APP
+        return handset.perform(self.adb, cmd, state)
+
     def issue_input(self,cmd,state):
-        expected=handset.perform(self.adb,cmd,state)
+        expected=self.perform_input(cmd,state)
         if expected:self.confirm_launch(expected)
         return expected or state.get("package")
 

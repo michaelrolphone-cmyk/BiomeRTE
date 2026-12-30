@@ -106,7 +106,6 @@ def run(args):
                 idle(args.data)
                 phone.lifecycle=lifecycle
                 lifecycle.ensure()
-                phone.activate()
                 print("USB Room connected. Press Ctrl-C to disconnect.", flush=True)
                 check = time.monotonic()
                 while not stop.wait(.5):

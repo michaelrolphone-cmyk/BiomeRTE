@@ -519,7 +519,6 @@ def serve(phone, a, proc, stop):
                 phone.lifecycle=lifecycle
                 phone.raw_worker=touch_worker
                 lifecycle.ensure()
-                phone.activate()
                 print("Play handset paired. Check Android in the room.", flush=True)
                 serve_frames(phone,a,proc,stop,lifecycle,ensure_stream)
         finally:
