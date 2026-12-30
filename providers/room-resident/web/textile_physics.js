@@ -438,9 +438,7 @@ function* interactiveIntegrate(meshes,shapes,seams,handles,options){
  for(const m of meshes)repaired+=repairInteractiveFragments(m,constraints(m),rests.get(m),start.get(m),budget+storedJ).size;
  // Actual fitted contact repair is done after the energy correction,
  // before retained velocity and constitutive history are committed.
- const repairBegan=profile&&performance.now();
-  const surfaceRepair=options.interactiveRepair?.(meshes,dt,start,incoming);
-  if(profile)profile.interactiveRepairMs=(profile.interactiveRepairMs??0)+performance.now()-repairBegan;
+ const surfaceRepair=options.interactiveRepair?.(meshes,dt,start,incoming);
  if(surfaceRepair){repaired+=surfaceRepair.count??0;const work=surfaceRepair.workBoundJ??0;
    if(!Number.isFinite(work))throw RangeError('Invalid fitted repair work');
    response.workBoundJ+=work;budget+=Math.max(0,work);
@@ -479,8 +477,7 @@ function* interactiveIntegrate(meshes,shapes,seams,handles,options){
  const report={checked:true,fullWorkChecked:false,quality:'interactive-position',substeps:1,retries:0,iterationRetries:0,maxAcceptedSweeps:passes,
    unresolvedJ:0,workBoundJ:response.workBoundJ,capsuleWorkJ:response.capsuleWorkJ,handleWorkJ,
    approximation:{kineticPredictedJ:predictedJ,projectionKineticJ:projectionBeforeDamping,...(fittedVelocity?{dampedKineticJ:kineticJ}:{}),retainedKineticJ:kineticJ*scale*scale,velocityScale:scale,maxTravelM,repairedFragments:repaired}};
- const endpointBegan=profile&&performance.now();
-  const measured=options.interactiveEndpoint?.(report);if(profile)profile.endpointMs+=performance.now()-endpointBegan;if(!measured?.accepted)throw RangeError('Interactive endpoint outside measured contact resolution');report.approximation.endpoint=measured;
+ const measured=options.interactiveEndpoint?.(report);if(!measured?.accepted)throw RangeError('Interactive endpoint outside measured contact resolution');report.approximation.endpoint=measured;
  return report;
 }
 function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered,shouldYield,physicalContact,physicalContactEachSweep=false,globalPhysicalQuery,interactiveRests,passiveFitted=false}={}){
@@ -614,7 +611,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
 
  const trial=layered?{seamAdjacency:boundarySeamAdjacency(links)}:undefined;
  for(let pass=0;pass<passes;pass++){
-   for(const m of meshes){const s=constraints(m);s.trialNormals?.clear();if(interactiveRests){const began=profile&&performance.now();solveInteractiveShell(s,dt,interactiveRests.get(m));if(profile)profile.interactiveShellMs=(profile.interactiveShellMs??0)+performance.now()-began;}else solveShell(s,dt,profile);}
+   for(const m of meshes){const s=constraints(m);s.trialNormals?.clear();if(interactiveRests)solveInteractiveShell(s,dt,interactiveRests.get(m));else solveShell(s,dt,profile);}
    const beforeLinks=profile&&performance.now();
    for(const link of links)connect(link,dt);
    const beforeContacts=profile&&performance.now();
