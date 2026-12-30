@@ -106,6 +106,61 @@ class Delegation(unittest.TestCase):
         self.assertEqual(self.choose("tap #"), "idle")
         self.assertEqual(len(self.calls), 2)
 
+    def test_native_back_waits_for_own_receipt_and_correlated_observation(self):
+        # Actual rev15: Back admitted 7612.367, Room-only decision 7614.034,
+        # native receipt 7616.017, paired changed screen 7616.426. Reproduce
+        # independent pending phone with idle body and available Room eye.
+        import sensenova_android as hybrid
+        import sensenova_manual as motor
+        self.delegate("Return to the previous screen")
+        physical=dict(self.w.physical_work(),pending=True)
+        with patch.object(self.w,"physical_work",return_value=physical):
+            self.assertEqual(self.choose("Android Back"),"started")
+        pending=self.w.s.get("residentPendingAndroid")
+        self.assertIsNone(self.w.s.get("activity"))
+        self.assertTrue(pending["independentAndroid"])
+        operation=pending["id"]
+        g=self.mind["novaGoal"]
+        self.assertEqual(nova._owned_native_android(self.w,g),
+                         dict(operation=operation,phase="awaiting native Android receipt"))
+        self.assertIsNone(nova._owned_native_android(self.w,dict(g,id="different-goal")))
+        self.assertIsNone(nova._owned_native_android(self.w,dict(g,editVersion=g["editVersion"]+1)))
+        observed=self.view()
+        with patch.object(motor,"readiness",return_value={"eyeMatchesRoom":True}), \
+             patch.object(hybrid,"capture",side_effect=AssertionError("No unrelated Room selection")) as capture:
+            self.assertEqual(self.choose("unused"),"awaiting native Android receipt")
+            capture.assert_not_called()
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.view(),observed)
+        command=self.pair(self.ui)
+        self.assertEqual(command["id"],operation)
+        self.assertEqual(command["target"],"back")
+        self.now+=1
+        self.w.ack(dict(id=operation,ok=True),self.now)
+        self.assertIsNone(nova._owned_native_android(self.w,g))
+        self.assertEqual(self.view()["latest"]["status"],"input-accepted")
+        self.assertEqual(self.view()["latest"]["editVersion"],g["editVersion"])
+        actual_receipt=hybrid._input_feedback(self.w)
+        self.assertEqual(actual_receipt["operation"],operation)
+        self.assertEqual(actual_receipt["status"],"input accepted; effect pending")
+        # Current Android observation is unpaired; a real Room capability may
+        # exist. Use the authentic action evidence and no invented pixels.
+        def mixed(*args, **kwargs):
+            return dict(room={"telemetry":{}},meta=hybrid.readiness(self.s,self.now),
+                        lastInput=hybrid._input_feedback(self.w),residentGoal=True,
+                        androidAvailability={"postInputReady":False,"protected":False})
+        with patch.object(motor,"readiness",return_value={"eyeMatchesRoom":True}), \
+             patch.object(motor,"recall"),patch.object(hybrid,"capture",side_effect=mixed), \
+             patch.object(hybrid,"select",side_effect=AssertionError("No selection before actual observation")):
+            self.assertEqual(self.choose("unused"),"awaiting current Android observation")
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.view()["state"],"active")
+        self.assertEqual(self.view()["outcomes"],1)
+        changed=dict(self.ui,view="b"*64,nodes=[dict(label="Previous page",x=250,y=350,clickable=True)])
+        self.assertIsNone(self.pair(dict(changed,afterReceipt=operation)))
+        self.assertEqual(self.choose("No physical input"),"yielded")
+        self.assertIn("labels",self.calls[-1]["state"]["goalEpisode"]["steps"][-1]["device"]["changed"])
+
     def test_empty_android_failure_stays_a_failure(self):
         self.delegate("Inspect the catalog")
         self.assertEqual(self.choose("tap #"), "started")

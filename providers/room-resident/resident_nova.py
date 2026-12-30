@@ -113,6 +113,27 @@ def _field_dependency(world, goal):
     return None
 
 
+def _owned_native_android(world, goal):
+    """The same delegated native phone operation still owns its receipt."""
+    if goal.get("state") != "active" or not goal.get("id"):
+        return None
+    rows={r.get("operation"):r for r in _pending(goal)
+          if r.get("operation") and r.get("action")=="phone"
+          and r.get("goalId")==goal["id"] and r.get("goalRevision")==goal["revision"]}
+    for key in ("activity","residentPendingAndroid"):
+        candidate=world.s.get(key) or {}
+        origin=candidate.get("novaOrigin") or {}
+        ident=candidate.get("id")
+        if (candidate.get("action")=="phone" and ident in rows
+                and origin.get("goalId")==goal["id"]
+                and origin.get("goalRevision")==goal["revision"]
+                and origin.get("editVersion",0)==goal.get("editVersion",0)):
+            field=(origin.get("fieldEdit") or {}).get("operation")==ident
+            return dict(operation=ident,phase="awaiting native field readback" if field
+                        else "awaiting native Android receipt")
+    return None
+
+
 def field_direction_dependency(world, update, intention=None):
     """A proposal is not a cancellation of an admitted editor transaction.
 
@@ -674,7 +695,7 @@ def completed(world, activity, event):
     if not g:
         return
     _set_pending(g, [row for row in _pending(g) if row["operation"] != activity["id"]])
-    row = {k: event[k] for k in ("operation", "goalId", "goalRevision", "at", "action", "target",
+    row = {k: event[k] for k in ("operation", "goalId", "goalRevision", "editVersion", "at", "action", "target",
                                  "confidence", "observation", "fabricContact", "physical", "status", "executed",
                                  "goalOutcome", "parameters","interactionValidation", "fieldResult","objective",
                                   "intentionId","milestoneId","planVersion") if k in event}
@@ -938,6 +959,19 @@ def _observation_wait_key(g, snapshot, rows, *, explicitly_waiting=False):
             meta.get("bridgeInstance"))
 
 
+def _owned_post_input_wait(goal, snapshot, rows):
+    """Wait only for correlated evidence from the current goal's accepted input."""
+    operation=(snapshot.get("lastInput") or {}).get("operation")
+    linked=next((row for row in rows if operation and row.get("operation")==operation
+                 and row.get("goalId")==goal.get("id") and row.get("goalRevision")==goal.get("revision")
+                 and row.get("editVersion")==goal.get("editVersion",0)
+                 and row.get("action")=="phone" and row.get("executed") is True
+                 and row.get("status")=="input-accepted"),None)
+    if linked:
+        return _observation_wait_key(goal,snapshot,rows)
+    return None
+
+
 def _current_android_snapshot(service, now, hybrid):
     meta = hybrid.readiness(service,now)
     receipt = hybrid._input_feedback(service.world)
@@ -963,18 +997,17 @@ def step(service, provider=None):
             return "asleep"
         if g.get("state") != "active" or service.stop.is_set() or w.s["paused"]:
             return "idle"
-        # One language operation owns both authorship and the subsequent
-        # native editor write. The body may legitimately be idle while that
-        # exact Android operation is pending independently. Do not switch
-        # this goal to a room-only selector before the write's receipt.
-        dependency = _field_dependency(w, g)
-        if dependency and dependency["phase"] == "awaiting native field readback":
-            return dependency["phase"]
         occupied = _occupied(w)
         if occupied:
             if not _independent_android(w) or not hybrid.readiness(service)["matched"]:
                 return "body busy"
-        elif not motor.readiness(service)["eyeMatchesRoom"] and not hybrid.readiness(service)["canEvaluate"]:
+        # A same-goal native input can be pending independently while the
+        # body is idle. Do not replace the handset with a Room-only choice
+        # before that exact operation (including field writes) has a receipt.
+        dependency = _owned_native_android(w, g)
+        if dependency:
+            return dependency["phase"]
+        if not occupied and not motor.readiness(service)["eyeMatchesRoom"] and not hybrid.readiness(service)["canEvaluate"]:
             return "awaiting matching eye"
         stamp = _stamp(service, g)
     if provider is None:
@@ -984,8 +1017,8 @@ def step(service, provider=None):
     with w.lock, w.db:
         if not _current(service, stamp):
             return "superseded"
-        dependency = _field_dependency(w, _goal(w))
-        if dependency and dependency["phase"] == "awaiting native field readback":
+        dependency = _owned_native_android(w, _goal(w))
+        if dependency:
             return dependency["phase"]
         mixed=hybrid.capture(service,resident=True)
         mixed["_fieldLanguage"] = True
@@ -1007,6 +1040,13 @@ def step(service, provider=None):
         mind = w.s["residentMind"]
         device = w.device.action_evidence.context(w.s.get("residentPendingAndroid") or w.s.get("activity"))
         results = _results(mind, device)
+        # The terminal native receipt can precede the corresponding paired
+        # frame. An actual accepted same-goal input's unresolved observation
+        # is a dependency, not a reason to pay for a Room-only decision.
+        waiting = _owned_post_input_wait(g,mixed,results)
+        if waiting:
+            service._deferred_nova_observation = dict(key=waiting,explicit=False)
+            return "awaiting current Android observation"
         deferred_observation = getattr(service,"_deferred_nova_observation",None)
         if deferred_observation:
             key = _observation_wait_key(g,mixed,results,explicitly_waiting=deferred_observation["explicit"])
