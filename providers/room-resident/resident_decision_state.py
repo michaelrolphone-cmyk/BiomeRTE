@@ -153,6 +153,31 @@ def _goal_evidence(data, ui, goal):
     return result
 
 
+def _reference_repeated_attention(data):
+    """Refer to identical intent rather than repeat it as separate evidence.
+
+    Operates only on a projected waking observation. Keep distinct attention
+    topics and every other focus field. Durable attention and goal are unchanged.
+    """
+    goal = data.get('novaGoal') or {}
+    if goal.get('state') not in ('active', 'yielded'):
+        return
+    evidence = data.get('decisionEvidence') or {}
+    spatial = data.get('spatialAttention') or {}
+    for parent, key in ((evidence, 'attentionCue'), (spatial, 'focus')):
+        focus = parent.get(key)
+        if not isinstance(focus, dict) or not focus.get('topic'):
+            continue
+        for field in ('objective', 'goal'):
+            if focus['topic'] == goal.get(field):
+                # Both projection paths can retain the same object; replace its
+                # copy rather than mutating the actual focus or deleting metadata.
+                parent[key] = dict(focus)
+                parent[key].pop('topic')
+                parent[key]['topicReference'] = 'novaGoal.' + field
+                break
+
+
 def relate(data):
     """Attach comparisons to their source, never to a narrative history."""
     evidence = data.get('decisionEvidence') or {}
@@ -188,6 +213,7 @@ def relate(data):
                         delegation['delivery'] = 'Executed. No change measured in the accessibility controls at the linked observation; pixel change not established.'
                 else:
                     delegation['delivery'] = 'Executed. Compare the linked observation with the intended result.'
+    _reference_repeated_attention(data)
     if data.get('intent'):
         data['previousProposedIntent'] = data.pop('intent')
     if data.get('recent'):
