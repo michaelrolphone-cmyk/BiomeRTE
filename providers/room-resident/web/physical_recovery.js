@@ -58,7 +58,7 @@ export function retainedIdleMaterialKey(s){
     s.fitMotion||s.fitDelta||s.fabricHold||s.fabricOperation||s.textileOperation||s.directArticulation||s.directExpression||
     s.toolContact||s.shutter||s.recording||s.videoFrame!=null||(Array.isArray(s.fabric)?s.fabric.length:!!s.fabric))return null;
  return JSON.stringify([recoveryOwner(s),q.sha256,s.clock,s.portraitDigest,s.silk,s.physicalLOD,s.physicsDevice?.mode,
-   s._materialCheckpoint?.digest,s.quiltSurface?.seq,s.textiles?.seq,s.x,s.z,s.yaw,s.posture,s.nativeBodyPose,
+   s.x,s.z,s.yaw,s.posture,s.nativeBodyPose,
    s.nativeBodyPosture,s.jointOffsets,s.phoneHeld,s.hair,s.outfitPatternVersion,s.objects,s.textiles?.epoch]);
 }
 export function terminalPhysicalRejection(error){
@@ -70,16 +70,21 @@ export function terminalPhysicalRejection(error){
 // exact accepted geometry. Wall/presentation clock and camera demand are
 // intentionally not physical input. Real pose, contact, fit, actions or
 // material custody changes release this state; no new interval is claimed.
-export function dormantAcceptedKey(s){
+export function dormantBodyKey(s){
  const q=s?._wardrobeCheckpoint;
  if(!s?.sleep?.asleep||s.moving||s.actionId||!s.outfitPatternVersion||!q?.sha256||
     q.physicalEpoch!==s.physicalEpoch||!Number.isFinite(q.frameClock)||
     s.fitMotion||s.fitDelta||s.fabricHold||s.fabricOperation||s.textileOperation||s.directArticulation||s.directExpression||
-    s.toolContact||s.grip||s.shutter||s.recording||s.videoFrame!=null||(Array.isArray(s.fabric)?s.fabric.length:!!s.fabric)||
-    (s.silk&&(!s.quiltSurface?.settled||s.quiltSurface.grip))||
-    (s.textiles&&(!s.textiles.settled||Object.keys(s.textiles.holds??{}).length)))return null;
+    s.toolContact||s.grip||s.shutter||s.recording||s.videoFrame!=null||(Array.isArray(s.fabric)?s.fabric.length:!!s.fabric)||s.quiltSurface?.grip||
+    Object.keys(s.textiles?.holds??{}).length)return null;
  return JSON.stringify([recoveryOwner(s),q.sha256,q.frameClock,s.portraitDigest,s.silk,s.physicalLOD,s.physicsDevice?.mode,
-   s._materialCheckpoint?.digest,s.quiltSurface?.seq,s.textiles?.seq,s.x,s.z,s.yaw,s.posture,s.nativeBodyPose,
+   s.x,s.z,s.yaw,s.posture,s.nativeBodyPose,
    s.nativeBodyPosture,s.jointOffsets,s.phoneHeld,s.hair,s.hairSet,s.outfitPatternVersion,s.objects,s.textiles?.epoch,
    s.closetOpen,s.closetSlide,s.lamp,s.ringLight,s.expression,s.expressionStrength,s.faceChannels,s.makeup,s.makeupLayers,s.makeupStrokes]);
+}
+
+export function dormantAcceptedKey(s){
+ const body=dormantBodyKey(s);
+ if(!body||(s.silk&&!s.quiltSurface?.settled)||(s.textiles&&!s.textiles.settled))return null;
+ return JSON.stringify([body,s._materialCheckpoint?.digest,s.quiltSurface?.seq,s.textiles?.seq]);
 }

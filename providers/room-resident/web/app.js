@@ -3,7 +3,7 @@ import {nativeContactSolver} from './native_contact_client.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
 import {LocalPhysicalDriver} from './textile_local_trial.js';
 import {sceneVersion} from './textile_async.js';
-import {PhysicalRecovery,canRestoreWardrobe,retainedIdleMaterialKey,terminalPhysicalRejection,dormantAcceptedKey} from './physical_recovery.js';
+import {PhysicalRecovery,canRestoreWardrobe,retainedIdleMaterialKey,terminalPhysicalRejection,dormantAcceptedKey,dormantBodyKey} from './physical_recovery.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
 import {residentEyeExposure,installEyeBasis,observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,presentationSchedule,publishAcceptedFrames,captureDemand} from './observer_scene.js';
 import {mountSenseNovaRoom} from "./sensenova-ui.js";
@@ -2514,7 +2514,7 @@ async function mount(){
     if(!canRestoreWardrobe(state,drawn))return state;
     const readStart=performance.now(),reply=await api('/api/wardrobe-checkpoint').then(r=>r.json()),restoreReadMs=performance.now()-readStart;
     if(!reply.available){
-      if((rejectedIdle&&retainedIdleMaterialKey(state)===rejectedIdle.key)||(dormantRequest&&dormantAcceptedKey(state)===dormantRequest.key))throw new DOMException('Accepted wardrobe source unavailable; retain custody','AbortError');
+      if((rejectedIdle&&retainedIdleMaterialKey(state)===rejectedIdle.key)||(dormantRequest&&dormantBodyKey(state)===dormantRequest.key))throw new DOMException('Accepted wardrobe source unavailable; retain custody','AbortError');
       return state;
     }
     const row=reply.checkpoint,decodeStart=performance.now();
@@ -2536,6 +2536,10 @@ async function mount(){
       decoded.pattern=mergeInteractivePattern(anchor,patch,decoded.native);
     }
     wardrobeRestoreTiming={restoreReadMs,restoreDecodeMs:performance.now()-decodeStart};
+    if(dormantRequest&&row.sha256===dormantRequest.digest&&row.interactive)
+      dormantRequest.cache={sha256:row.sha256,durable:true,frameClock:row.frameClock,revision:state.roomRevision,
+        patternSignature:decoded.pattern.signature,interactive:{anchorDigest:row.interactive.anchorDigest,patchDigest:row.interactive.patchDigest}};
+
     return {...state,clock:row.frameClock,physicalRecoveryPose:row.pose,physicalRecoveryReconstructed:true,physicalRecoveryRestored:true,
       physicalRecoveryPending:true,wardrobeCheckpointDigest:row.sha256,wardrobeCheckpoint:decoded,shutter:null,viewCapture:null};
   }
@@ -2573,7 +2577,9 @@ async function mount(){
     body.setLocalPhysicalDriver(physicalDriver);if(!physicalDriver)invalidateLocalPhysical();
     const retainedRecoveryBody=s.physicalRecoveryPending&&drawn?.actionId===s.actionId&&
       drawn.physicalEpoch===s.physicalEpoch&&drawn.physicalElapsed===s.physicalElapsed&&acceptedPoseClock===s.clock;
-    if(!retainedRecoveryBody){
+    const retainedDormantBody=!!dormantAccepted&&acceptedPoseClock===s.clock&&
+      dormantAccepted.digest===s._wardrobeCheckpoint?.sha256&&dormantAccepted.key===dormantBodyKey(s);
+    if(!retainedRecoveryBody&&!retainedDormantBody){
       const bodyStart=performance.now();
       if(!body.fabricHeld){
         for(const step of pinchSteps(drawn,s))await body.updateAsync(step,step.clock);
@@ -2586,7 +2592,7 @@ async function mount(){
     // still contain the last completed geometry. Never inspect the in-flight
     // Workshop, publish a touch, or re-enter advance() from draw().
     setLens(phone,body,s);drawn=s;
-    if(!retainedRecoveryBody){acceptedPoseAt=Date.now()/1000;acceptedPoseClock=s.clock;if(!s.physicalRecoveryReconstructed)void sensePassiveBody(s);}
+    if(!retainedRecoveryBody&&!retainedDormantBody){acceptedPoseAt=Date.now()/1000;acceptedPoseClock=s.clock;if(!s.physicalRecoveryReconstructed)void sensePassiveBody(s);}
     if(s.physicalRecoveryReconstructed){
       const wardrobeRecovery=body.wardrobeRecovery();
       if(!wardrobeRecovery){drawn=null;throw Error('Reconstructed garment has no checked material receipt');}
@@ -3279,18 +3285,22 @@ async function mount(){
     try{
       await nextState();frameTiming.stateMs=performance.now()-start;
       if(source&&!presentation){
-        const dormant=body.fabricHeld||body.dermisAwake?null:dormantAcceptedKey(s);
+        const dormant=body.fabricHeld||body.dermisAwake?null:dormantBodyKey(s);
         if(dormantAccepted?.key!==dormant)dormantAccepted=null;
         if(dormantRequest?.key!==dormant)dormantRequest=null;
-        if(dormantAccepted){
+        if(dormantAccepted&&dormantAcceptedKey(s)){
           // Exact accepted body/wardrobe and settled room materials are
           // retained; the independent camera/eye child remains available.
           // No clock, material interval, new contact or action is asserted.
           await renderWork('publishing','Accepted sleeping scene retained; no active physical input');
           await wait(180);continue;
         }
-        if(dormant&&!dormantRequest){
-          dormantRequest={key:dormant,digest:s._wardrobeCheckpoint.sha256};
+        if(dormantAccepted){
+          // Body is the exact retained boundary; independent room islands
+          // may continue integrating with that unchanged contact geometry.
+          s={...s,clock:dormantAccepted.clock};
+        }else if(dormant&&!dormantRequest){
+          dormantRequest={key:dormant,digest:s._wardrobeCheckpoint.sha256,clock:s._wardrobeCheckpoint.frameClock};
           // Rebind the admitted material and pose, never accept a possibly
           // partial prior trial or re-propose procedural idle sway.
           drawn=null;invalidateLocalPhysical();
@@ -3319,6 +3329,8 @@ async function mount(){
       if(s.physicalRecoveryReconstructed){
         if(dormantRequest&&s.physicalRecoveryRestored&&s.wardrobeCheckpointDigest===dormantRequest.digest){
           dormantAccepted=dormantRequest;dormantRequest=null;
+          if(dormantAccepted.cache)wardrobeCache={...dormantAccepted.cache,
+            key:JSON.stringify([s.roomRevision,s.physicalEpoch,s.actionId,s.clock,body.wardrobeCheckpointRevision()])};
         }
         if(rejectedIdle&&s.physicalRecoveryRestored&&s.wardrobeCheckpointDigest===rejectedIdle.digest)
           rejectedIdle.restored=true;
