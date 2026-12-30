@@ -1,0 +1,29 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Vector3} from 'three';
+import {assemblePattern} from '../web/sewn-pattern.js';
+import {PRESETS} from '../web/textile_presets.js';
+import {interactiveResolution,interactiveLiftIssues,trialDense} from '../web/adaptive_garment.js';
+import {constraints} from '../web/textile_physics.js';
+function curved(id){
+ const n=16,p=[],uv=[],faces=[];
+ for(let y=0;y<=n;y++)for(let x=0;x<=n;x++){
+  p.push([x*.006,y*.006,.008*Math.sin(x*.3)*Math.sin(y*.3)]);uv.push([x*.006,y*.006]);
+ }
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){const i=y*(n+1)+x;faces.push([i,i+1,i+n+2],[i,i+n+2,i+n+1]);}
+ const draft={panels:[{id:'panel',p,uv,faces,material:'cotton'}],seams:[]};
+ const dense=assemblePattern(draft,id,PRESETS.cotton);dense.stepSeconds=1/45;
+ return {m:dense,dense,draft,binding:null,extra:new Map(),inv:constraints(dense).inv};
+}
+test('dense local deformation witnesses preserve unrelated article and accepted source',()=>{
+ const a=curved('a'),b=curved('b'),r={adaptive:[]};assert.ok(interactiveResolution(a,.03,new Set(),r));assert.ok(interactiveResolution(b,.03,new Set(),r));
+ trialDense(a);trialDense(b);assert.equal(interactiveLiftIssues([a,b]).size,0);
+ const source=a.dense.p.map(v=>v.clone()),saved=a.m.p.map(v=>v.clone());
+ const node=Math.floor(a.m.p.length/2);a.m.p[node].add(new Vector3(.075,0,0));trialDense(a);
+ const bad=interactiveLiftIssues([a,b]);assert.ok(bad.get(a)?.size);assert.ok(!bad.has(b));
+ const ids=bad.get(a);assert.ok(ids.size<source.length);assert.ok(a.dense.p.every((v,i)=>v.equals(source[i])));
+ saved.forEach((v,i)=>a.m.p[i].copy(v));trialDense(a);assert.equal(interactiveLiftIssues([a,b]).size,0);
+ assert.ok(interactiveResolution(a,.03,ids,r));assert.ok([...ids].every(i=>a.binding.retained.has(i)));
+ const actual=a.binding.dense;const exact=interactiveLiftIssues([a,b],[{a:actual,aIds:[17],depth:.001},{a:b.binding.dense,aIds:[23],depth:0}]);
+ assert.ok(exact.get(a).has(17));assert.ok(!exact.has(b));
+});

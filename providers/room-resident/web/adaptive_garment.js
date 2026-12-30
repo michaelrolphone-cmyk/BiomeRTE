@@ -10,33 +10,75 @@ import {protectedNodes,expandPatch} from './physical_lod.js';
 import {endShell} from './textile_shell.js';
 export function reduceDraft(draft,material,ratio,extraProtected=new Map(),resolution){
  if(!(ratio>0&&ratio<=1))throw RangeError('Invalid experiment ratio');
- const protectedByPanel=new Map();
+ const protectedByPanel=new Map(),paired=!!resolution?.interactive;
+ const add=(id,i)=>{const set=protectedByPanel.get(id)??new Set();const changed=!set.has(i);set.add(i);protectedByPanel.set(id,set);return changed;};
+ const permanent=s=>(s.boundaryJoin??true)&&(s.slack??0)===0;
+ for(const [id,set] of extraProtected)for(const i of set)add(id,i);
  for(const s of draft.seams)for(const [id,indices] of [s.a,s.b]){
-   const set=protectedByPanel.get(id)??new Set();indices.forEach(i=>set.add(i));protectedByPanel.set(id,set);
+   if(!paired||!permanent(s))indices.forEach(i=>add(id,i));
+   else {add(id,indices[0]);add(id,indices.at(-1));}
  }
- const charts=new Map(),start=performance.now();
- const panels=draft.panels.map(p=>{
-   const panel={pattern:{faces:p.faces,uv:p.uv},used:new Set(p.faces.flat())};
-   const ref=p.uv.map(([x,y])=>new Vector3(x,y,0)),assembled=p.p.map(q=>new Vector3(...q));
-   const layer=PRESETS[p.material]??material,protectedSource=[...new Set([...(protectedByPanel.get(p.id)??[]),...(extraProtected.get(p.id)??[])])];
-   // A busy panel cannot consume the quiet panel's reduction budget.
-   // Count required addresses in this cut (including welded duplicates).
-   const target=resolution?protectedSource.length+Math.ceil(resolution.areas.get(p.id)/(resolution.spacingM**2)):Math.ceil(panel.used.size*ratio);
-   const coarse=coarsenSewnChart(panel,ref,target,layer.thickness,{assembled,protectedSource,spacingM:resolution?.spacingM});
-   for(const i of protectedSource)if(coarse.sites[coarse.sourceMap[i]]!==i)throw RangeError('Physical seam address removed');
-   const binding=bindSewnChart(panel,assembled,coarse);
-   charts.set(p.id,{p,coarse,binding});
-   return {...p,p:coarse.sites.map(i=>p.p[i]),uv:coarse.uv,faces:coarse.faces};
- });
+ const start=performance.now(),panelCache=new Map();let charts,panels;
+ // Independent charts may have different incident topology. Keep the
+ // union of surviving paired stitch addresses, and repeat only if that
+ // union adds actual required addresses. A finite authored seam can
+ // converge to its original exact stitch set; no unilateral weld.
+ for(;;){
+   charts=new Map();
+   panels=draft.panels.map(p=>{
+     const required=protectedByPanel.get(p.id),old=panelCache.get(p.id);
+     if(old&&old.requiredSize===(required?.size??0)){charts.set(p.id,old.chart);return old.panel;}
+     const panel={pattern:{faces:p.faces,uv:p.uv},used:new Set(p.faces.flat())};
+     const ref=p.uv.map(([x,y])=>new Vector3(x,y,0)),assembled=p.p.map(q=>new Vector3(...q));
+     const layer=PRESETS[p.material]??material,protectedSource=[...(protectedByPanel.get(p.id)??[])];
+     const target=resolution?protectedSource.length+Math.ceil(resolution.areas.get(p.id)/(resolution.spacingM**2)):Math.ceil(panel.used.size*ratio);
+     const coarse=coarsenSewnChart(panel,ref,target,layer.thickness,{assembled:paired?null:assembled,protectedSource,spacingM:resolution?.spacingM,...(paired?{boundarySpacingM:resolution.spacingM}:{})});
+     for(const i of protectedSource)if(coarse.sites[coarse.sourceMap[i]]!==i)throw RangeError('Physical seam address removed');
+     const chart={p,coarse},next={...p,p:coarse.sites.map(i=>p.p[i]),uv:coarse.uv,faces:coarse.faces};
+     charts.set(p.id,chart);panelCache.set(p.id,{chart,panel:next,requiredSize:required?.size??0});return next;
+   });
+   let changed=false;
+   for(const s of draft.seams)if(paired&&permanent(s)){
+     const [aid,A]=s.a,[bid,B]=s.b,ac=charts.get(aid).coarse,bc=charts.get(bid).coarse;
+     for(let i=0;i<A.length;i++){
+       const a=ac.sites[ac.sourceMap[A[i]]]===A[i],b=bc.sites[bc.sourceMap[B[i]]]===B[i];
+       if(a!==b){changed=add(aid,A[i])||changed;changed=add(bid,B[i])||changed;}
+     }
+   }
+   if(changed)continue;
+   for(const chart of charts.values()){
+     const {p,coarse}=chart;
+     if(chart.binding)continue;
+     const panel={pattern:{faces:p.faces,uv:p.uv},used:new Set(p.faces.flat())};
+     try{chart.binding=bindSewnChart(panel,p.p.map(q=>new Vector3(...q)),coarse);}
+     catch(error){
+       // A numerical chart contraction can expose an authored boundary
+       // point which the resulting triangles cannot represent. Retain
+       // that actual material address (and its paired partner on the next
+       // seam closure pass) rather than inventing an extrapolated position.
+       if(!paired||!Array.isArray(error.materialAddresses))throw error;
+       let recovered=false;for(const i of error.materialAddresses)recovered=add(p.id,i)||recovered;
+       if(!recovered)throw error;
+       changed=true;
+     }
+   }
+   if(!changed)break;
+ }
  return {draft:sewnDraft(draft,panels,charts),charts,prepareMs:performance.now()-start};
 }
 function sewnDraft(draft,panels,charts){
- const side=([id,path])=>[id,path.map(i=>{
-   const {sourceMap,sites}=charts.get(id).coarse;
-   if(sites[sourceMap[i]]!==i)throw RangeError('Lost material seam address');
-   return sourceMap[i];
- })];
- return {...draft,panels,seams:draft.seams.map(s=>({...s,a:side(s.a),b:side(s.b)}))};
+ const seams=draft.seams.map(s=>{
+   const [aid,A]=s.a,[bid,B]=s.b,ac=charts.get(aid).coarse,bc=charts.get(bid).coarse;
+   const a=[],b=[];
+   for(let i=0;i<A.length;i++){
+     const x=ac.sourceMap[A[i]],y=bc.sourceMap[B[i]],left=ac.sites[x]===A[i],right=bc.sites[y]===B[i];
+     if(left!==right||(!left&&(!(s.boundaryJoin??true)||(s.slack??0)!==0)))throw RangeError('Lost paired material seam address');
+     if(left){a.push(x);b.push(y);}
+   }
+   if(a.length<2)throw RangeError('Lost material seam endpoints');
+   return {...s,a:[aid,a],b:[bid,b]};
+ });
+ return {...draft,panels,seams};
 }
 export function chartNodes(mesh,panels){
  const maps=new Map(),uvs=new Map(panels.map(p=>[p.id,new Map(p.uv.map((q,i)=>[q,i]))]));
@@ -60,23 +102,38 @@ export function denseBinding(origin,reduced,mesh,material,baseline){
  const seamDelta=Math.max(...mesh.joins.flatMap((j,i)=>j.lengths.map((v,k)=>Math.abs(v-dense.joins[i].lengths[k]))));
  if(seamDelta>1e-12)throw RangeError('Sewn metric altered');
  const mass0=mass(dense),mass1=mass(mesh),initial=dense.p.map(q=>q.clone());
+ // Immutable chart/address mapping is already proven at binding. Keep
+ // the original authored iteration order and exact welded agreement,
+ // avoiding repeated Map/Set construction for every accepted lift.
+ const drawPlans=[];
+ for(const [id,{binding,coarse,p}] of reduced.charts){
+   const a=coarseNodes.get(id),b=denseNodes.get(id),indices=Int32Array.from(coarse.sites,(_,i)=>a.get(i)),targets=new Int32Array(p.uv.length).fill(-1);
+   for(const [i,k] of b)targets[i]=k;
+   drawPlans.push({binding,indices,targets,source:new Array(indices.length)});
+ }
+ // A condensed permanent seam has one actual dense welded vertex.
+ // Choose its first authored chart as a canonical displacement witness.
+ // The other charts reference that vertex rather than making competing
+ // positions for an unrepresented physical seam DOF.
+ const touched=new Uint8Array(dense.p.length),sharedRemoved=new Set(dense.joins.filter(j=>j.permanent).flatMap(j=>j.marks.flat()).filter(i=>!retained.has(i)));
  function drawField(points,target){
-   let disagreement=0;const touched=new Set();
-   for(const [id,{binding,coarse}] of reduced.charts){
-     const a=coarseNodes.get(id),b=denseNodes.get(id),source=coarse.sites.map((_,i)=>points[a.get(i)]);
+   let disagreement=0,count=0;touched.fill(0);
+   for(const {binding,indices,targets,source} of drawPlans){
+     for(let i=0;i<indices.length;i++)source[i]=points[indices[i]];
      binding.draw(source,(i,q)=>{
-       const k=b.get(i);
-       if(touched.has(k))disagreement=Math.max(disagreement,q.distanceTo(target[k]));
-       else target[k].copy(q);
-       touched.add(k);
+       const k=targets[i];
+       if(!(k>=0))throw RangeError('Unmapped dense sewn address');
+       if(touched[k]){if(!sharedRemoved.has(k))disagreement=Math.max(disagreement,q.distanceTo(target[k]));}
+       else{target[k].copy(q);touched[k]=1;count++;}
      });
    }
-   if(touched.size!==dense.p.length||disagreement>1e-10)throw RangeError('Dense sewn binding lost exact welded continuity');
+   if(count!==dense.p.length||disagreement>1e-10)throw RangeError('Dense sewn binding lost exact welded continuity');
    return disagreement;
  }
- const update=()=>{
+ const update=(measure=true)=>{
    const disagreement=Math.max(drawField(mesh.p,dense.p),drawField(mesh.prev,dense.prev));
-   return {maxInitialDisplacementM:Math.max(...dense.p.map((q,i)=>q.distanceTo(initial[i]))),sharedJoinErrorM:disagreement};
+   let displacement=0;if(measure)for(let i=0;i<dense.p.length;i++)displacement=Math.max(displacement,dense.p[i].distanceTo(initial[i]));
+   return {...(measure?{maxInitialDisplacementM:displacement}:{}),sharedJoinErrorM:disagreement};
  };
  // Preserve every original material draw witness, in authored
  // order including shared welded duplicates, for the device history law.
@@ -204,7 +261,8 @@ export function acceptedDraft(origin,dense,nodes=chartNodes(dense,origin.panels)
 export function transferRepresentation(origin,dense,ratio,extra=new Map(),moving=false,resolution){
  const nodes=resolution?.nodes??chartNodes(dense,origin.panels);
  const draft=acceptedDraft(origin,dense,nodes),reduced=reduceDraft(draft,dense.material,ratio,extra,resolution);
- if(reduced.draft.panels.every((p,i)=>p.faces.length===draft.panels[i].faces.length))return null;
+ if(resolution?.diagnostics)resolution.diagnostics.coarseFaces=reduced.draft.panels.reduce((n,p)=>n+p.faces.length,0);
+ if(reduced.draft.panels.every((p,i)=>p.faces.length===draft.panels[i].faces.length)){if(resolution?.diagnostics)resolution.diagnostics.failure='no reduction';return null;}
  const m=assemblePattern(reduced.draft,dense.id,dense.material),dst=chartNodes(m,reduced.draft.panels);
  for(const [id,{coarse}] of reduced.charts)for(const [i,source] of coarse.sites.entries()){
    const a=nodes.get(id).get(source),b=dst.get(id).get(i);
@@ -217,7 +275,7 @@ export function transferRepresentation(origin,dense,ratio,extra=new Map(),moving
  // sufficient statistic by material-area overlap, preserving its integral.
  if(dense.relaxedStrain?.some(v=>v!==0))projectConstitutiveHistory(dense,m);
  const momentum=moving?restrictMotion(dense,m,binding):null;
- if(moving&&!momentum)return null;
+ if(moving&&!momentum){if(resolution?.diagnostics)resolution.diagnostics.failure='momentum transfer';return null;}
  let positionError=0,historyError=0;
  for(let i=0;i<dense.p.length;i++){
    positionError=Math.max(positionError,dense.p[i].distanceTo(binding.dense.p[i]));
@@ -227,21 +285,28 @@ export function transferRepresentation(origin,dense,ratio,extra=new Map(),moving
  // cannot express the previous endpoint, keep the existing representation.
  // The bound is Float64 roundoff, not a geometric or strain allowance.
  const scale=Math.max(1,...dense.p.map(q=>q.length()));
- const precision=128*Number.EPSILON*scale;
- if(positionError>precision||(!moving&&historyError>precision))return null;
+ const precision=(resolution?.interactive?Math.sqrt(Number.EPSILON):128*Number.EPSILON)*scale;
+ if(resolution?.diagnostics)Object.assign(resolution.diagnostics,{positionError,historyError,precision});
+ if(positionError>precision||(!moving&&historyError>precision)){if(resolution?.diagnostics)resolution.diagnostics.failure='initial visual continuity';return null;}
  if(moving){
    const bad=[];
    for(let i=0;i<dense.p.length;i++)if(dense.prev[i].distanceTo(binding.dense.prev[i])>dense.material.thickness*.5)bad.push(i);
-   if(bad.length){const e=new RangeError('Unresolved material velocity');e.velocitySites=bad;throw e;}
+   if(bad.length&&!resolution?.interactive){const e=new RangeError('Unresolved material velocity');e.velocitySites=bad;throw e;}
    binding.strainSites(true);
-   copyContacts(dense,m,i=>binding.retained.get(i));
+   // Reduced interactive history carries only retained measured sites.
+    // Unretained skin/self contact is recomputed on the physical chart.
+    if(resolution?.interactive){
+      m.contactNodes={};for(const [label,ids] of Object.entries(dense.contactNodes??{}))
+        m.contactNodes[label]=new Set([...ids].map(i=>binding.retained.get(i)).filter(Number.isInteger));
+    }else copyContacts(dense,m,i=>binding.retained.get(i));
  }
- if(m.faces.length>=dense.faces.length||binding.evidence.massErrorKg>128*Number.EPSILON*Math.max(1,binding.evidence.mass0))return null;
+ if(resolution?.diagnostics)Object.assign(resolution.diagnostics,{massErrorKg:binding.evidence.massErrorKg,massKg:binding.evidence.mass0});
+ if(m.faces.length>=dense.faces.length||binding.evidence.massErrorKg>128*Number.EPSILON*Math.max(1,binding.evidence.mass0)){if(resolution?.diagnostics)resolution.diagnostics.failure='mass or face count';return null;}
  return {m,binding,extra,positionError,historyError,momentum};
 }
 export function trialDense(a){
  if(!a.binding)return a.m;
- a.binding.update();
+ a.binding.update(false);
  const d=a.binding.dense;
  if(a.lod&&!restrictMotion(a.m,d))throw RangeError('Unrepresentable lifted velocity');
  return d;
@@ -404,6 +469,9 @@ export function restoreAdaptive(a,row,installMesh,installLinks){
  }
  if(row.lod!==undefined){
    const {spacing,required,failed,quiet,pending}=row.lod??{};
+    const integrity=row.lod.integrity;
+    if(integrity!==undefined&&(!(integrity instanceof Set)||![...integrity].every(i=>Number.isInteger(i)&&i>=0&&i<a.dense.p.length)))
+      throw RangeError('Invalid material integrity address');
    if(pending!==undefined&&(!(pending instanceof Set)||![...pending].every(i=>Number.isInteger(i)&&i>=0&&i<a.dense.p.length)))
      throw RangeError('Invalid coupled material address');
    if(!(spacing>0&&Number.isFinite(spacing))||!(required instanceof Set)||
@@ -558,4 +626,48 @@ export function localResolution(a,attention,policy,sites,report,force=false){
    a.lod.failed=!info.momentum;
    report.adaptive.push({...info,faces:a.m.faces.length,ms:performance.now()-start});
  }
+}
+
+// Coarse interactive physical chart. Authored surface and visual relief still
+// use exact original addresses. The selected policy controls approximation;
+// active hand/tool sites and welded seam vertices remain actual DOFs.
+export function interactiveResolution(a,spacing,sites,report){
+ const dense=a.dense,required=expandPatch(dense,sites),prior=a.lod;
+ if(a.binding&&prior?.interactive&&prior.pairedSeams===true&&prior.spacing===spacing&&retains(a.binding,required)&&[...prior.required].every(i=>required.has(i)))return true;
+ const start=performance.now(),support=materialSupport(a),diagnostics={};
+ const seams=new Set(dense.joins.filter(j=>!j.permanent).flatMap(j=>j.marks.flat()));
+ try{
+   const resolution={...support,seams,spacingM:spacing,interactive:true,diagnostics};
+   const next=transferRepresentation(a.draft,dense,1,protectedPanels(resolution,required,new Set()),true,resolution);
+   if(!next)return false;
+   replaceChart(a,next);a.lod={interactive:true,pairedSeams:true,spacing,required,quiet:0,failed:false};
+   return true;
+ }finally{
+   report.adaptive.push({id:dense.id,reason:'interactive physical chart',faces:a.m.faces.length,
+      required:required.size,spacingM:spacing,ms:performance.now()-start,diagnostics,positionError:a.positionError,historyError:a.historyError,momentum:a.momentum});
+ }
+}
+
+
+// Original-material integrity witnesses from a trial, never from a
+// previous rendered image or a coarse bounding box. The candidate lift
+// must already have been updated via trialDense. Exact contact witnesses
+// may refer either to a physical full article or its disposable dense lift.
+export function interactiveLiftIssues(articles,witnesses=[]){
+  const issues=new Map();
+  for(const a of articles)if(a.binding){
+    const local=new Set();
+    for(const w of a.binding.strainSites())for(const i of w.aIds)local.add(i);
+    if(local.size)issues.set(a,local);
+  }
+  for(const w of witnesses)if(w.depth>0){
+    for(const a of articles){
+      const m=a.binding?.dense??a.m;
+      if(w.a!==m&&w.b!==m)continue;
+      const local=issues.get(a)??new Set();
+      for(const i of [...(w.a===m?w.aIds??[]:[]),...(w.b===m?w.bIds??[]:[])])local.add(i);
+      if(local.size)issues.set(a,local);
+    }
+  }
+  return issues;
 }
