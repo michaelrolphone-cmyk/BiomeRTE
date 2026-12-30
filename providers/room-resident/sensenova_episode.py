@@ -244,6 +244,8 @@ def resident_attempt(episode):
     if not row or not row.get("target") or not row.get("ordinal"):
         return None
     result = dict(report=row["ordinal"], method=row["target"])
+    if row.get("scrollRegion"):
+        result["scrollRegion"] = row["scrollRegion"]
     device = row.get("device") or {}
     if row.get("executed") is False:
         if row.get("observationSource") == "model selection report":

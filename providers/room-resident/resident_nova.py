@@ -187,7 +187,41 @@ def _defer_field_direction(world, goal, update, observed, ticket, now, dependenc
     return FIELD_DIRECTION_DEFERRED
 
 
-def _results(mind, device=None):
+def _scroll_feedback(mapping):
+    # Native measured scroll identities survive in the action journal. Do not
+    # infer a region from coincident endpoints or the current screen.
+    if not isinstance(mapping, dict) or mapping.get("source") != "measured-scroll-region":
+        return None
+    keys = ("regionId", "fingerDirection", "regionBounds")
+    return {k:deepcopy(mapping[k]) for k in keys} if all(k in mapping for k in keys) else None
+
+
+def _restore_scroll_feedback(db, rows):
+    """Recover only exact, previously recorded identities in the recent excerpt."""
+    if db is None:
+        return
+    pending = {row["operation"]:row for row in rows
+               if row.get("operation") and row.get("action")=="phone"
+               and row.get("target")=="swipe" and row.get("localization")=="measured-scroll-region"
+               and not row.get("scrollRegion")}
+    if not pending:
+        return
+    import json
+    keys = ["operation:"+op for op in pending]
+    query = ("SELECT body FROM "+history.TABLE+" WHERE "+history.EPISODE_SQL
+             +" IN ("+",".join("?" for _ in keys)+") ORDER BY seq")
+    for (body,) in db.execute(query, keys):
+        event = json.loads(body)
+        row = pending.get(event.get("operation"))
+        if (row is not None and event.get("kind")=="action result"
+                and event.get("action")=="phone" and event.get("target")=="swipe"
+                and all(event.get(k)==row.get(k) for k in ("goalId","goalRevision","parameters"))):
+            region = _scroll_feedback(event.get("visualMapping"))
+            if region:
+                row["scrollRegion"] = region
+
+
+def _results(mind, device=None, db=None):
     """Join late device evidence only by native operation ID, never by goal or timing."""
     g = mind.get("novaGoal") or {}
     rows = deepcopy(g.get("recent", []))
@@ -205,6 +239,7 @@ def _results(mind, device=None):
             elif row.get("effect")=="unchanged":
                 row.update(status="no-change-observed",observation="No change in measured physical state.")
         resident_progress.join(row, receipts.get(row.get("operation")))
+    _restore_scroll_feedback(db, rows)
     return rows
 
 
@@ -711,6 +746,9 @@ def completed(world, activity, event):
         row["energy"] = effect["energy"]
     if origin.get("visualMapping"):
         row["localization"] = origin["visualMapping"]["source"]
+        region = _scroll_feedback(origin["visualMapping"])
+        if region:
+            row["scrollRegion"] = region
     mind = world.s["residentMind"]
     _set_pending(mind, [p for p in _pending(mind, prior=True)
                         if p["operation"] != activity["id"]], prior=True)
@@ -843,7 +881,7 @@ def _feedback(rows):
     for r in rows:
         item = {k:r[k] for k in ("action", "target", "status", "executed", "effect", "ordinal", "parameters",
                                  "goalRevision", "at", "observationSource", "goalOutcome",
-                                 "confidence", "changes", "placementFeedback", "localization", "physical", "fabricContact") if k in r}
+                                 "confidence", "changes", "placementFeedback", "localization", "scrollRegion", "physical", "fabricContact") if k in r}
         if r.get("interactionValidation"):item["interactionValidation"]=r["interactionValidation"]
         if r.get("fieldResult"):
             item["fieldResult"] = {k:r["fieldResult"][k] for k in ("mode","status")}
@@ -1039,7 +1077,7 @@ def step(service, provider=None):
         motor.recall(w,snap,delegation.focus(goal,g))
         mind = w.s["residentMind"]
         device = w.device.action_evidence.context(w.s.get("residentPendingAndroid") or w.s.get("activity"))
-        results = _results(mind, device)
+        results = _results(mind, device, w.db)
         # The terminal native receipt can precede the corresponding paired
         # frame. An actual accepted same-goal input's unresolved observation
         # is a dependency, not a reason to pay for a Room-only decision.
