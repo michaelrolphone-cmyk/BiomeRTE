@@ -112,7 +112,7 @@ def _earlier_in_operation(db, night, page, budget):
 def _outcome(event):
     row = {k: deepcopy(event[k]) for k in ('operation','goalId','goalRevision','at','action',
            'target','confidence','observation','effect','changes','ordinal','physicalEffect',
-           'status','executed','goalOutcome','deviceEvidence') if k in event}
+           'status','executed','goalOutcome','deviceEvidence','observationSource') if k in event}
     if 'effect' not in row:
         measured = experience.physical_effect(event)
         if measured:
@@ -155,23 +155,56 @@ def nova_context(world, worker=None, compute=None, *, since=None):
     if isinstance(compute, dict):
         summary['compute'] = {k:compute[k] for k in ('status','summary') if isinstance(compute.get(k),str)}
     recent = resident_nova._results(world.s.get('residentMind') or {})
-    if recent:
-        summary['latest'] = dict(_outcome(recent[-1]), goalId=g['id'])
+    # Never reassign a delayed receipt to this aim. A nonexecuted report
+    # still matters as a blocked prerequisite, not an observed scene effect.
+    matching = [r for r in recent if r.get('goalId') == g['id']
+                and r.get('goalRevision') == g.get('revision')]
+    if matching:
+        summary['latest'] = _outcome(matching[-1])
+    if g.get('statusCounts'):
+        summary['statusCounts'] = deepcopy(g['statusCounts'])
+    if recent and hasattr(resident_nova, '_delivery_counts'):
+        summary['recentDelivery'] = resident_nova._delivery_counts(g, recent)
     summary['review'] = resident_nova.review_coverage(g)
     if 'lastReportAt' in g:summary['review']['lastReportAt']=g['lastReportAt']
-    visible = next((r for r in reversed(recent) if r.get('operation') and
-                    r.get('confidence') != 'not executed'), None)
+    visible = next((r for r in reversed(matching) if r.get('operation') and
+                    r.get('executed') is True and r.get('confidence') != 'not executed'), None)
     if visible:
-        summary['lastObservedEffect'] = dict(_outcome(visible), goalId=g['id'])
+        summary['lastObservedEffect'] = _outcome(visible)
+        summary['lastObservedEffect']['meaning'] = 'Operation receipt; only linked measured changes establish an observed effect.'
     else:
         found = _most_recent_result(world.db,g['id'])
         if found:
-            summary['lastObservedEffect'] = found
+            # The journal may contain an earlier revision of the same goal.
+            # Keep the actual identity and don't make it a current result.
+            summary['historicalOperationReceipt'] = found
+            summary['historicalOperationReceipt']['meaning'] = 'Earlier recorded operation; not current effect or goal completion.'
         else:
             previous = _most_recent_result(world.db,g['id'],same=False,since=since)
             if previous:
                 summary['priorGoalEffect'] = previous
     return summary
+
+
+def _owner_context(world, mind, night):
+    """Referenced authenticated owner words, distinct from resident plans.
+
+    A historic owner turn can clarify the purpose of review, but absence of
+    verified linkage to the delegated goal is not authorization or completion.
+    """
+    goal = mind.get('novaGoal') or {}
+    linked = {i for i in (goal.get('sourceMessageIds') or []) if type(i) is int}
+    known = linked | {i for i in (mind.get('ownerInputs') or []) if type(i) is int}
+    if not known:
+        return []
+    rows = world.db.execute(
+        "SELECT id,body,stamp FROM messages WHERE sender='owner' AND id IN (SELECT value FROM json_each(?)) AND stamp<? ORDER BY id",
+        (json.dumps(sorted(known)), night['start']))
+    return [dict(messageId=i, quotedOwnerRequest=body, at=stamp,
+                 meaning='Historical authenticated owner request; ' +
+                    ('linked to delegation' if i in linked else 'retained owner input, no explicit link to current delegated method'),
+                 beforeReviewInterval=stamp<night['previousEnd'])
+            for i,body,stamp in rows]
 
 
 def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
@@ -195,6 +228,14 @@ def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
                   residentMind={k:mind[k] for k in ('continuityNote', 'sharedStateVersions') if k in mind},
                   priorReview=deepcopy(saved), wakingThoughts={k:mind[k] for k in
                       ('focus', 'attentions', 'goals', 'reflection') if k in mind})
+    # The previous waking focus and dream summaries are authored thoughts.
+    # They are useful retrieval cues, not observations of an external screen.
+    result['thoughtProvenance'] = {'residentMind':'resident-authored continuity, not measured state',
+        'priorReview':'resident-authored retrospective review, not an operation receipt',
+        'wakingThoughts':'resident-authored focus, intentions and reflection, not observed results'}
+    owner = _owner_context(world, mind, night)
+    if owner:
+        result['priorOwnerRequests'] = owner
     import procedural_memory
     movements=procedural_memory.context(world.s,query,capacity//16)
     if movements:result['proceduralMemory']=movements
