@@ -84,9 +84,29 @@ def _valid_id(i):
     return type(i) is int and 0<i<2**63
 
 
+def automatic_note(note, *, explicitly_recalled=False):
+    """Automatic evidence search need not replay its own unsupported prose.
+    Keep source identity and citation outcomes; deliberate recall is lossless.
+    """
+    if explicitly_recalled or note.get('source') in ('owner','journal','action log'):
+        return note
+    if note.get('kind') not in ('fact','episode','skill') or note.get('status') == 'historical measurement':
+        return note
+    fields = note.get('sources') or []
+    if any(f.get('measured') for f in fields):
+        return note
+    # A thought or unknown delivery citation does not support factual prose.
+    result = dict(note)
+    result.pop('note',None)
+    result.pop('title',None)
+    result.update(contentOmitted=True,contextLookupId='memory:'+str(note['id']),
+                  automaticRecall='Unsupported resident-authored interpretation; full prose available by explicit recall, not evidence of an event.')
+    return result
+
+
 def model_note(note, observation=None):
     """Separate the author's interpretation from what the cited events measured."""
-    result = {k: note[k] for k in ('id','title','kind','note','when','source','status','confidence','contentOmitted','contextLookupId')
+    result = {k: note[k] for k in ('id','title','kind','note','when','source','status','confidence','contentOmitted','contextLookupId','automaticRecall')
               if k in note}
     result.setdefault('status', 'unverified')
     if result.get('kind') == 'fact' and result['status'] != 'historical measurement':
@@ -97,6 +117,8 @@ def model_note(note, observation=None):
     if fields:
         result['experienceRefs'] = [f['id'] for f in fields]
         result['citationTypes'] = sorted({str(f.get('confidence') or f.get('kind') or 'unknown') for f in fields})
+        if result.get('automaticRecall'):
+            result['citationOutcomes'] = [{k:f[k] for k in ('id','kind','action','target','confidence','status','goalOutcome','endpoint') if k in f} for f in fields]
         # A skill may cite competing approaches. Keep each reported finding
         # tied to its own method, including failures and uncertain delivery.
         if note.get('kind') == 'skill':
@@ -591,9 +613,10 @@ class Vault:
         else:
             # A quiet moment can surface interests without replaying the log.
             sql='SELECT id'+rows+' AND n.auto=0 ORDER BY stamp DESC,id DESC'
+        explicit = set(json.loads(self._meta('focus') or '[]'))
         def ranked():
             if not kind:
-                for ident in json.loads(self._meta('focus') or '[]'):
+                for ident in explicit:
                     if not self.db.execute('SELECT 1 FROM app_guides WHERE note_id=?',(ident,)).fetchone():
                         yield ident
                 # The current wording of a general lesson may share no
@@ -610,13 +633,14 @@ class Vault:
             note=self._get(ident)
             if not note:continue
             if note['note'] in bodies:continue
-            size=len(json.dumps(model_note(note),ensure_ascii=False,separators=(',',':')).encode())
             body=note['note']
+            note=automatic_note(note,explicitly_recalled=ident in explicit)
+            size=len(json.dumps(model_note(note),ensure_ascii=False,separators=(',',':')).encode())
             if size>byte_budget:
                 # A long journal or cited source cannot displace every other
                 # hit. Keep an address instead of turning an excerpt into a claim.
                 if notes:break
-                note={k:note[k] for k in ('id','title','kind','when','source','status')}
+                note={k:note[k] for k in ('id','title','kind','when','source','status','automaticRecall') if k in note}
                 note.update(links=[],backlinks=[],contentOmitted=True,contextLookupId='memory:'+str(ident))
                 size=len(json.dumps(model_note(note),ensure_ascii=False,separators=(',',':')).encode())
                 if size>byte_budget:break
@@ -634,10 +658,12 @@ class Vault:
                         continue
                     linked=self._get(ident)
                     if not linked or linked['note'] in bodies:continue
+                    body=linked['note']
+                    linked=automatic_note(linked,explicitly_recalled=ident in explicit)
                     size=len(json.dumps(model_note(linked),ensure_ascii=False,separators=(',',':')).encode())
                     if size>byte_budget:continue
                     notes[ident]=linked
-                    bodies.add(linked['note'])
+                    bodies.add(body)
                     byte_budget-=size
         return list(notes.values())
 

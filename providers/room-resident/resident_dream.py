@@ -70,6 +70,8 @@ def _event(seq, event):
     fields = experience.observed_fields(event)
     if fields:
         row['measured'] = fields
+    if isinstance(event.get('reflection'),str):
+        row['authoredReflection'] = event['reflection']
     return row
 
 
@@ -93,6 +95,27 @@ def _page(db, night, after, budget):
     else:
         return dict(after=after, events=events, more=False)
     return dict(after=after, events=events, more=True)
+
+
+def _historical_instruction_refs(db, page):
+    """Retain authored goal identity, not repeated unexecuted instructions.
+    Exact event IDs remain explicitly recallable.
+    """
+    goals = [r for r in page['events'] if r.get('kind') == 'resident physical goal' and r.get('goalId')]
+    if not goals:return
+    ids = sorted({r['goalId'] for r in goals})
+    dispatched = {(g,rev) for g,rev in db.execute(
+        "SELECT DISTINCT json_extract(body,'$.goalId'),json_extract(body,'$.goalRevision') FROM resident_experience_events "
+        "WHERE json_extract(body,'$.goalId') IN (SELECT value FROM json_each(?)) "
+        "AND json_extract(body,'$.operation') IS NOT NULL AND json_extract(body,'$.executed')=1",
+        (json.dumps(ids),))}
+    for row in goals:
+        if (row['goalId'],row.get('goalRevision')) in dispatched:continue
+        original = db.execute('SELECT body FROM resident_experience_events WHERE seq=?',(row['id'],)).fetchone()
+        if original and json.loads(original[0]).get('sourceMessageIds'):continue
+        for key in ('authoredInstruction','expectedEffect','guidance','reason'):row.pop(key,None)
+        row['authoredInstructionReference']='experience:'+str(row['id'])
+        row['executionEvidence']='No linked executed operation found for this historical goal revision. Authored method available by explicit recall.'
 
 
 def _earlier_in_operation(db, night, page, budget):
@@ -223,6 +246,7 @@ def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
     saved = progress(mind, night)
     experience.flush(world.db, world.s)
     page = _page(world.db, night, saved['through'], capacity)
+    _historical_instruction_refs(world.db, page)
     # The page, not the final waking goal, should cue retrieval. Include both
     # earlier interpretations and observed outcomes when reconsidering a topic.
     owner = _owner_context(world, mind, night)
@@ -232,7 +256,7 @@ def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
     cues = [str(row[k]) for row in page['events'] for k in ('target','action','observedApp','measured','observation')
             if row.get(k)]
     query = ' '.join([*[r['quotedOwnerRequest'] for r in owner],*cues]).strip()
-    if not query:query = saved.get('reflection') or mind.get('focus','')
+    if not query:query = mind.get('focus','')
     earlier = _earlier_in_operation(world.db, night, page, capacity//8)
     recalled = world.vault.relevant(query, capacity//8,
             evidence=[row['id'] for row in page['events'] + earlier])
@@ -253,6 +277,20 @@ def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
     if waking.get('reflection') and waking['reflection'] == result['priorReview'].get('reflection'):
         waking.pop('reflection')
         waking['reflectionReference'] = 'priorReview.reflection'
+    # Prior sleep reflection is archived by decision_record. Replaying its
+    # full prose as today's evidence made the same account drive every stay.
+    prior = result['priorReview']
+    if prior.get('reflection'):
+        archived = world.db.execute(
+            "SELECT seq FROM resident_experience_events WHERE json_extract(body,'$.reflection')=? "
+            "AND json_extract(body,'$.at')>=? ORDER BY seq DESC LIMIT 1",
+            (prior['reflection'],night['start'])).fetchone()
+        if archived:
+            prior.pop('reflection')
+            prior['reflectionEventId'] = archived[0]
+            prior['reflectionReference'] = 'experience:'+str(archived[0])
+            if waking.get('reflectionReference') == 'priorReview.reflection':
+                waking['reflectionReference'] = prior['reflectionReference']
     if owner:
         result['priorOwnerRequests'] = owner
     import procedural_memory
