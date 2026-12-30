@@ -62,7 +62,7 @@ def prepare(row):
                 a,ar,parsed=member(part['anchorPacked'],ad)
                 if not isinstance(parsed,dict) or parsed.get('format')!='wardrobe-interactive-anchor/1' or parsed.get('signature')!=patch['pattern'].get('signature'):return False
                 anchor=(a,len(ar))
-            return (row,digest,len(raw),packed,ad,pd,anchor)
+            return (row,digest,len(raw),packed,ad,pd,anchor,patch['pattern'].get('signature'))
         except (TypeError,ValueError,KeyError,OverflowError,OSError,binascii.Error,EOFError,AttributeError):return False
     blob=row.get('blob');compressed=row.get('packed')
     if blob is None and compressed is None:return None
@@ -157,13 +157,13 @@ def prepare_binary_request(raw,data):
             anchor=(a,len(ar))
         dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True);fd,tmp=tempfile.mkstemp(prefix='.pending-',dir=dest.parent)
         with os.fdopen(fd,'wb') as f:f.write(payload);f.flush();os.fsync(f.fileno())
-        return packet,(row,digest,len(payload),b'',ad,pd,anchor,tmp)
+        return packet,(row,digest,len(payload),b'',ad,pd,anchor,meta['pattern'].get('signature'),tmp)
     except (TypeError,ValueError,KeyError,OverflowError,OSError,binascii.Error,EOFError,AttributeError,struct.error):
         if tmp:Path(tmp).unlink(missing_ok=True)
         return None,None
 
 def discard_prepared(prepared):
-    if isinstance(prepared,tuple) and len(prepared)==8:Path(prepared[-1]).unlink(missing_ok=True)
+    if isinstance(prepared,tuple) and len(prepared)==9:Path(prepared[-1]).unlink(missing_ok=True)
 
 def store(world,row,portrait,*,prepared=_UNPREPARED):
     """Called only after accepted complete renderer scene, under World lock+db.
@@ -204,13 +204,31 @@ def store(world,row,portrait,*,prepared=_UNPREPARED):
             verified=prepare(row) if prepared is _UNPREPARED else prepared
             if not verified or verified[0] is not row or verified[1]!=row['sha256']:return False
             _,digest,size,packed=verified[:4]
-            if len(verified) in (7,8):
-                ad,pd,anchor=verified[4:7]
-                if len(verified)==8:binary_temp=verified[7]
+            if len(verified) in (8,9):
+                ad,pd,anchor,signature=verified[4:8]
+                if len(verified)==9:binary_temp=verified[8]
+                if not isinstance(signature,str):return False
                 world.db.execute('CREATE TABLE IF NOT EXISTS wardrobe_interactive_anchor (digest TEXT PRIMARY KEY, bytes INTEGER NOT NULL, payload BLOB NOT NULL)')
-                if anchor is not None:world.db.execute('INSERT OR IGNORE INTO wardrobe_interactive_anchor VALUES(?,?,?)',(ad,anchor[1],anchor[0]))
-                known=world.db.execute('SELECT bytes FROM wardrobe_interactive_anchor WHERE digest=?',(ad,)).fetchone()
+                world.db.execute('CREATE TABLE IF NOT EXISTS wardrobe_anchor_identity (digest TEXT PRIMARY KEY, signature TEXT NOT NULL)')
+                if anchor is not None:
+                    world.db.execute('INSERT OR IGNORE INTO wardrobe_interactive_anchor VALUES(?,?,?)',(ad,anchor[1],anchor[0]))
+                    world.db.execute('INSERT OR IGNORE INTO wardrobe_anchor_identity VALUES(?,?)',(ad,signature))
+                known=world.db.execute('SELECT a.bytes,i.signature FROM wardrobe_interactive_anchor a LEFT JOIN wardrobe_anchor_identity i ON i.digest=a.digest WHERE a.digest=?',(ad,)).fetchone()
                 if not known:return False
+                matched=known[1]
+                if matched is None:
+                    # Legacy retained anchors predate the validated metadata.
+                    # Verify their immutable bytes once, then use the small
+                    # identity row for each subsequent accepted patch.
+                    prior=world.db.execute('SELECT payload FROM wardrobe_interactive_anchor WHERE digest=?',(ad,)).fetchone()
+                    if not prior:return False
+                    with gzip.GzipFile(fileobj=io.BytesIO(prior[0])) as f:raw=f.read(LIMIT+1)
+                    if len(raw)!=known[0] or len(raw)>LIMIT or _sha(raw)!=ad:return False
+                    parsed=json.loads(raw)
+                    if parsed.get('format')!='wardrobe-interactive-anchor/1' or not isinstance(parsed.get('signature'),str):return False
+                    matched=parsed['signature']
+                    world.db.execute('INSERT OR IGNORE INTO wardrobe_anchor_identity VALUES(?,?)',(ad,matched))
+                if matched!=signature:return False
                 compact=dict(anchorDigest=ad,patchDigest=pd,anchorBytes=known[0],**({'patchEncoding':'binary/1'} if binary_temp else {}))
         # Keep the previous verified material+body boundary if anything fails.
         prior=deepcopy(a.get('physicalFrame'))
@@ -283,6 +301,8 @@ def prune_interactive(db):
     obsolete=db.execute("SELECT digest FROM wardrobe_interactive_patch WHERE digest<>? AND digest NOT IN (SELECT patch FROM owner_capture_source_wardrobe) AND length(payload)=0",(part.get('patchDigest',''),)).fetchall()
     db.execute("DELETE FROM wardrobe_interactive_patch WHERE digest<>? AND digest NOT IN (SELECT patch FROM owner_capture_source_wardrobe)",(part.get('patchDigest',''),))
     db.execute("DELETE FROM wardrobe_interactive_anchor WHERE digest<>? AND digest NOT IN (SELECT anchor FROM owner_capture_source_wardrobe)",(part.get('anchorDigest',''),))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wardrobe_anchor_identity'").fetchone():
+        db.execute("DELETE FROM wardrobe_anchor_identity WHERE digest NOT IN (SELECT digest FROM wardrobe_interactive_anchor)")
     return [_binary_file(_db_data(db),r[0]) for r in obsolete]
 
 def current_marker(world,portrait):
