@@ -114,6 +114,12 @@ class ExecutionAuthority:
             CREATE TABLE IF NOT EXISTS room_effects(
                 command TEXT PRIMARY KEY, action TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL,
                 sequence INTEGER NOT NULL, outcome TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS room_host_sources(
+                source TEXT PRIMARY KEY, host_id TEXT NOT NULL, epoch INTEGER NOT NULL,
+                physical_sequence INTEGER NOT NULL, receipt TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS room_host_source_deliveries(
+                ordinal INTEGER PRIMARY KEY AUTOINCREMENT, viewer TEXT NOT NULL,
+                source TEXT NOT NULL, UNIQUE(viewer,source));
             CREATE INDEX IF NOT EXISTS room_command_queue ON room_commands(state, ordinal);
             CREATE UNIQUE INDEX IF NOT EXISTS room_input_order ON room_commands(source, revision);
         """)
@@ -392,6 +398,45 @@ class ExecutionAuthority:
             self._require(db, host_id, epoch)  # A large local write can outlast the grant.
             db.execute("UPDATE room_owner SET sequence=?", (sequence,))
         return digest
+
+    def pin_source(self,host_id,epoch,physical_sequence,receipt,viewer):
+        """Record an immutable host-validated archive before publishing its pixels.
+        Small receipt only, not a new body checkpoint or per-step mesh transfer.
+        """
+        import re
+        source=receipt.get('id') if isinstance(receipt,dict) else None
+        if (not isinstance(source,str) or not re.fullmatch('[a-f0-9]{32}',source)
+                or not isinstance(receipt.get('digest'),str) or not re.fullmatch('[a-f0-9]{64}',receipt['digest'])
+                or not _number(receipt.get('clock')) or not _seq(physical_sequence)
+                or not isinstance(viewer,str) or not viewer):
+            raise ValueError('Invalid hosted source receipt')
+        encoded=_json(receipt)
+        with self._transaction() as db:
+            self._require(db,host_id,epoch)
+            old=db.execute('SELECT host_id,epoch,receipt FROM room_host_sources WHERE source=?',(source,)).fetchone()
+            if old and tuple(old)!=(host_id,epoch,encoded):
+                raise Fenced('Changed hosted source identity')
+            db.execute('INSERT OR IGNORE INTO room_host_sources VALUES(?,?,?,?,?)',(source,host_id,epoch,physical_sequence,encoded))
+            db.execute('INSERT OR IGNORE INTO room_host_source_deliveries(viewer,source) VALUES(?,?)',(viewer,source))
+        return source
+
+    def source(self,source):
+        with self._transaction(read=True) as db:
+            row=db.execute('SELECT * FROM room_host_sources WHERE source=?',(source,)).fetchone()
+            return dict(row,receipt=json.loads(row['receipt'])) if row else None
+
+    def acknowledge_source(self,viewer,source,pending):
+        with self._transaction() as db:
+            row=db.execute('SELECT ordinal FROM room_host_source_deliveries WHERE viewer=? AND source=?',(viewer,source)).fetchone()
+            if not row:return
+            for old in db.execute('SELECT ordinal,source FROM room_host_source_deliveries WHERE viewer=? AND ordinal<?',(viewer,row[0])).fetchall():
+                if old['source'] not in pending:db.execute('DELETE FROM room_host_source_deliveries WHERE ordinal=?',(old['ordinal'],))
+
+    def source_deliveries(self,host_id,epoch):
+        with self._transaction(read=True) as db:
+            return [dict(row,receipt=json.loads(row['receipt'])) for row in db.execute(
+                'SELECT s.*,d.viewer FROM room_host_sources s JOIN room_host_source_deliveries d USING(source) WHERE s.host_id=? AND s.epoch=?',
+                (host_id,epoch))]
 
     def admit(self, host_id, epoch, stream, sequence, physical_sequence):
         """Filter delayed samples before publication, independently per stream.

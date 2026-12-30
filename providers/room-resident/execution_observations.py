@@ -71,6 +71,7 @@ def _eye(grant, consumer, request, authorize, current, *, latest):
                 or type(meta['sequence']) is not int or meta['sequence'] < 1
                 or meta['bodyFrame'] != str(meta['epoch'])+'/'+str(meta['sequence'])
                 or meta['stateHash'] != _state_hash(identity)
+                or meta.get('sha256') != hashlib.sha256(payload).hexdigest()
                 or not 0 <= time.time()-meta['capturedAt'] <= q['maxAge']
                 or not payload.startswith(b'\xff\xd8') or not payload.endswith(b'\xff\xd9')):
             raise ObservationUnavailable('Retired, stale or inconsistent sample')

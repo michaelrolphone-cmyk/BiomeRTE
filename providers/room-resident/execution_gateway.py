@@ -23,6 +23,8 @@ class ViewGateway:
         self.key = secrets.token_urlsafe(32)
         self.channel = None
         self.lock = threading.Lock()
+        self.owner_inputs={}
+        self.on_ack=None
 
     def bind(self, channel):
         with self.lock:
@@ -36,6 +38,34 @@ class ViewGateway:
             ch = self.channel
         if ch and not ch.done.is_set() and ch.current():
             return ch
+
+    def forward_owner(self,handler,data,authorized):
+        """Adapt the current signed owner's controls to the existing epoch
+        channel. Repeated camera reads keep their actual control sequence.
+        """
+        ch=self.active()
+        if not ch or not authorized():return handler.reply(409)
+        viewer=data.get('viewer')
+        if not isinstance(viewer,str) or not viewer:return handler.reply(400)
+        controls={k:v for k,v in data.items() if k in ('lens','yaw','pitch','zoom','aspect','panX','panY')}
+        signature=json.dumps(controls,sort_keys=True,separators=(',',':'))
+        with self.lock:
+            old=self.owner_inputs.get(viewer)
+            seq=old[2] if old and old[:2]==(ch.epoch,signature) else (old[2]+1 if old and old[0]==ch.epoch else 1)
+            self.owner_inputs[viewer]=(ch.epoch,signature,seq)
+        return self.forward(handler,dict(data,executionEpoch=ch.epoch,inputSequence=seq),authorized)
+
+    def _published(self,ch,meta,pixels,viewer):
+        if not meta.get('waiting') and meta.get('captureSource'):
+            rec=meta.get('sourceReceipt');shown=meta['captureSource']
+            if (not isinstance(rec,dict) or shown.get('id')!=rec.get('id')
+                    or shown.get('clock')!=rec.get('clock') or shown.get('sourceDigest')!=rec.get('digest')):
+                raise Fenced('Unattested displayed capture source')
+            self.authority.pin_source(ch.host_id,ch.epoch,meta['physicalSequence'],rec,viewer)
+            meta.pop('sourceReceipt',None)
+            shown['cameraBases']=rec['cameraBases']
+        head=json.dumps(meta,separators=(',',':')).encode()
+        return struct.pack('!II',4+len(head)+len(pixels),len(head))+head+pixels
 
     def forward(self,handler,data,authorized):
         """Forward camera-only messages after the enclosing service authenticates.
@@ -51,9 +81,17 @@ class ViewGateway:
                 or epochs and epochs!=[str(ch.epoch)]
                 or requested is not None and (type(requested) is not int or requested!=ch.epoch)):
             return handler.reply(409)
+        snapshot=not data.get('stream',False) and not data.get('control',False)
         if (type(data.get('inputSequence')) is not int or data['inputSequence']<1
-                or (data.get('stream',False),data.get('control',False)) not in ((True,False),(False,True))):
+                or (data.get('stream',False),data.get('control',False)) not in ((True,False),(False,True),(False,False))
+                or snapshot and data.get('frameEnvelope') is not True):
             return handler.reply(400)
+        viewer=data.get('viewer')
+        if isinstance(data.get('captureAck'),str) and isinstance(viewer,str):
+            pending=data.get('capturePending',[])
+            pending={x for x in pending if isinstance(x,str)} if isinstance(pending,list) else set()
+            self.authority.acknowledge_source(viewer,data['captureAck'],pending)
+            if self.on_ack:self.on_ack(viewer,data['captureAck'],pending)
         body = json.dumps(data,allow_nan=False,separators=(',',':')).encode()
         if len(body)>16384:
             return handler.reply(400)
@@ -68,6 +106,15 @@ class ViewGateway:
                 return handler.reply(response.status if response.status!=200 else 409)
             if data.get('control'):
                 return handler.reply(200)
+            if snapshot:
+                raw=response.read()
+                if len(raw)<8: return handler.reply(502)
+                length,n=struct.unpack('!II',raw[:8])
+                if length+4!=len(raw) or not 2<=n<=length-4:return handler.reply(502)
+                meta=json.loads(raw[8:8+n])
+                if (meta.get('epoch')!=ch.epoch or self.active() is not ch or not authorized()
+                        or meta.get('inputSequence',-1)<data.get('inputSequence',0)):return handler.reply(409)
+                return handler.reply(200,self._published(ch,meta,raw[8+n:],viewer),'application/octet-stream')
             if response.getheader('Content-Type')!='application/x-room-stream':
                 return handler.reply(502)
             handler.stream_headers(6)
@@ -86,8 +133,8 @@ class ViewGateway:
                 if (not isinstance(meta,dict) or meta.get('epoch')!=ch.epoch or self.active() is not ch or not authorized()
                         or meta.get('inputSequence',-1)<data.get('inputSequence',0)):
                     return
-                handler.wfile.write(prefix+packet)
-        except (OSError,TypeError,ValueError,http.client.HTTPException):
+                handler.wfile.write(self._published(ch,meta,packet[n:],viewer))
+        except (OSError,TypeError,ValueError,Fenced,http.client.HTTPException):
             if not started:
                 handler.reply(502)
         finally:

@@ -26,6 +26,7 @@ def groom_targets(s):
 
 
 def standby_needed(world, now):
+    if getattr(world,'execution_service',None) is not None:return False
     if world.s['paused'] or world.fit.held:
         return False
     if world.fit.motion:
@@ -186,7 +187,7 @@ def standby(service):
     def needed():
         return (not (service.fabric and service.fabric[-1]['phase'] != 'end')
                 and standby_needed(world, time.time()))
-    while not stop.wait(.15):
+    while getattr(world,'execution_service',None) is None and not stop.wait(.15):
         with world.lock:
             if not needed():
                 continue
@@ -197,7 +198,7 @@ def standby(service):
                     if _read(proc, stop, 65) != {'ready': True}:
                         raise ValueError('solver failed to start')
                     last = time.monotonic()
-                    while not stop.is_set():
+                    while not stop.is_set() and getattr(world,'execution_service',None) is None:
                         start = time.monotonic()
                         with world.lock:
                             pose = geometry(world, time.time()) if needed() else None

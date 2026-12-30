@@ -6,6 +6,7 @@ outbound launch or a lost worker returns to the existing CPU implementation.
 """
 import http.client
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -147,15 +148,115 @@ class Supervisor:
 
 class Service:
     """Mac control plane. The only clock advancing body state is Room.sample."""
-    def __init__(self, app):
+    def __init__(self, app, *, initial_origin=None):
         self.app = app
+        self.initial_origin = initial_origin
         self.root = app.data/'execution'
         self.root.mkdir(mode=0o700,exist_ok=True)
         self.authority = ExecutionAuthority(self.root/'authority.sqlite')
         app.execution_gateway = self.gateway = ViewGateway(self.authority)
+        self.gateway.on_ack=self.local_source_ack
         self.worker = self.channel = self.supervisor = None
         self.observed = {}
         self.failure = None
+        self.pause_request = None
+        self.prepare_id = None
+        self.prepare_session = None
+        self.prepare_source = None
+        self.origin_path = self.root/'initial-origin.gz'
+        self.mode_path = self.root/'owner-mode.json'
+
+    def arm(self):
+        """Explicit authenticated owner request; local body remains authoritative
+        until a real renderer returns one full accepted checkpoint.
+        """
+        from execution_sources import stage
+        w=self.app.world
+        if self.authority.status()['seeded'] or getattr(w,'execution_service',None):
+            raise ValueError('Existing execution authority must be resumed, not replaced')
+        with stage() as (_,files,source):self.prepare_source=source
+        with w.lock:
+            session=getattr(self.app,'presentation_session',None)
+            if not session or getattr(w,'execution_service',None):
+                raise ValueError('No active local physical renderer')
+            self.prepare_id=uuid.uuid4().hex
+            self.prepare_session=session
+            self.app.execution_candidate=self
+            return dict(status='awaiting-accepted-boundary',id=self.prepare_id)
+
+    def renderer_request(self,session):
+        if self.prepare_id and session:
+            # Recover an actual replaced renderer without losing the same
+            # still-unfulfilled owner handoff request.
+            self.prepare_session=session
+            return dict(id=self.prepare_id,session=session)
+
+    def local_source_ack(self,viewer,source,pending):
+        import capture_refinement
+        w=self.app.world
+        with w.lock,w.db:
+            capture_refinement.acknowledge_delivery(w.db,viewer,source,pending)
+
+    @staticmethod
+    def _atomic(path,data):
+        fd,tmp=tempfile.mkstemp(prefix='.host-prepare-',dir=path.parent)
+        try:
+            with os.fdopen(fd,'wb') as out:out.write(data);out.flush();os.fsync(out.fileno())
+            os.replace(tmp,path)
+            fd=os.open(path.parent,os.O_RDONLY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+        finally:Path(tmp).unlink(missing_ok=True)
+
+    def accept_origin(self,packet,session):
+        from execution_sources import production_origin
+        w=self.app.world
+        with w.lock:
+            if (packet.get('id')!=self.prepare_id or session!=self.prepare_session
+                    or session!=getattr(self.app,'presentation_session',None)
+                    or getattr(w,'execution_service',None)):
+                raise ValueError('Superseded local migration request')
+            with tempfile.TemporaryDirectory(prefix='room-exact-origin-') as tmp:
+                data=production_origin(w,packet['sample'],packet['physical'],self.app.portrait,self.prepare_source,Path(tmp))
+            row=host.unpack(data)
+            self._atomic(self.origin_path,data)
+            # The exact recoverable origin precedes the durable mode fence.
+            # If interrupted between mode and seed, startup recovers that
+            # verified origin rather than starting a second renderer.
+            self._atomic(self.mode_path,json.dumps(dict(format='room-owner-mode/1',mode='hosted',
+                origin=host.digest(data),source=self.prepare_source),separators=(',',':')).encode())
+            self.authority.seed(data,clock=row['state']['clock'])
+            w.execution_service=self;self.app.execution=self
+            self.prepare_id=None;self.app.execution_candidate=None
+            self.app.execution_thread=threading.Thread(target=self.run,daemon=True)
+            self.app.execution_thread.start()
+            return dict(status='physical-authority-transferred',clock=row['state']['clock'],sha256=host.digest(data))
+
+    def mirror_pause(self,desired):
+        # A local control ACK and native body pause are separate. Do not
+        # stall Android input on a remote camera or numerical operation.
+        ch=self.gateway.active()
+        previous=self.pause_request
+        if previous and previous[1]==desired:return
+        if not ch and not self.authority.status()['seeded']:return
+        try:
+            key=uuid.uuid4().hex
+            payload=dict(kind='pause',paused=desired)
+            if ch:ch.submit(key,payload,'pause',time.time_ns())
+            else:self.authority.enqueue(key,payload,source='pause',revision=time.time_ns())
+            self.pause_request=(ch.epoch if ch else None,desired,key)
+        except Fenced as exc:self.failure='Physical pause not admitted: '+str(exc)[:160]
+
+    def submit_control(self,kind,command,revision):
+        ch=self.gateway.active()
+        if not ch and not self.authority.status()['seeded']:raise ValueError('Physical execution owner unavailable')
+        if kind not in ('style','supply','fabric'):raise ValueError('Unknown physical owner control')
+        key=uuid.uuid4().hex
+        field='spec' if kind=='supply' else 'command'
+        payload=dict(kind=kind,**{field:command},revision=revision)
+        if ch:ch.submit(key,payload,'owner',time.time_ns())
+        else:self.authority.enqueue(key,payload,source='owner',revision=time.time_ns())
+        return dict(status='queued',operationId=key,epoch=ch.epoch if ch else None)
 
     def bind(self, channel):
         self.gateway.bind(channel)
@@ -170,14 +271,20 @@ class Service:
         # Recovery may already have adopted newer state during startup.
         record = self.authority.restore(channel.host_id,channel.epoch)
         self.project(host.unpack(record['snapshot']))
+        self.mirror_pause(bool(self.app.world.s['paused'] or __import__('resident_sleep').asleep(self.app.world)))
 
     def unbind(self, channel):
+        # Graceful retirement preserves the exact outstanding displayed
+        # source pins before the private renderer/archive is stopped.
+        for pin in self.authority.source_deliveries(channel.host_id,channel.epoch):
+            try:self.ensure_source(pin['source'],pin['receipt']['clock'],channel=channel,viewer=pin['viewer'])
+            except (OSError,ValueError,RuntimeError) as exc:
+                self.failure='Retained source transfer unavailable: '+str(exc)[:160]
         channel.on_commit = channel.on_status = None
         self.channel = None
         inference_observations.bind(self.app,None)
 
     def project(self, packet):
-        from execution_sources import PHYSICAL
         w = self.app.world
         with w.lock,w.db:
             # Recheck after taking the lock. A later boundary or a new host
@@ -186,17 +293,15 @@ class Service:
             if not self.channel or self.channel.epoch!=cur['epoch'] or cur['sequence']!=packet['sequence']:
                 return
             state = packet['state']
-            if not w.s.get('activity'):
-                w.s['time'] = state['time']
-            for key in PHYSICAL:
-                if key in state:
-                    w.s[key] = state[key]
-                else:
-                    w.s.pop(key,None)
+            # Production projection retains exact native identity and joint
+            # custody while leaving local Android/owner/cognition intact.
+            from execution_projection import adopt
+            physical=adopt(w,packet,self.app.portrait)
             host.restore_controls(w,packet.get('controls'))
             self.observed = dict(sequence=packet['sequence'],clock=state['clock'],
-                                 action=(state.get('activity') or {}).get('action'),
-                                 outfit=state.get('outfit'),material=(state.get('quiltSurface') or {}).get('materialClock'))
+                                 action=physical['action'],nativeActionId=physical['nativeActionId'],
+                                 command=physical['command'],outfit=state.get('outfit'),
+                                 material=(state.get('quiltSurface') or {}).get('materialClock'))
             self.reconcile(w)
             w.persist()
 
@@ -233,12 +338,38 @@ class Service:
                 observation=w.s['last'],fabricContact=outcome.get('fabricContact')))
         w.s.pop('executionPending',None)
 
-    def begin(self,w,d,now,resident,origin,manual=None):
-        if w.s.get('executionPending') or w.s.get('activity') or (w.s.get('paused') and not manual):
+    def ensure_source(self,source,clock,*,channel=None,viewer='host-capture'):
+        # The current Mac capture route can fetch a displayed source on
+        # demand. No dependent bytes move with the physics integration loop.
+        import capture_refinement
+        import execution_source_custody
+        w=self.app.world
+        with w.lock:
+            old=capture_refinement.retained(w.db,source)
+            if old:
+                if old['clock']!=clock:raise ValueError('Changed retained capture clock')
+                return old
+        pinned=self.authority.source(source)
+        if not pinned or pinned['receipt']['clock']!=clock:
+            raise ValueError('No attested displayed capture source')
+        ch=channel or self.gateway.active()
+        if not ch or not ch.current() or (ch.host_id,ch.epoch)!=(pinned['host_id'],pinned['epoch']):
+            raise ValueError('Original retained execution source unavailable')
+        rec=pinned['receipt']
+        package=ch.call('source',dict(id=source,digest=rec['digest'],clock=clock),timeout=180)
+        # A previously authenticated immutable receipt remains a valid
+        # historical asset even if the physical grant has expired after read.
+        def authorized(value):
+            return value==rec and self.authority.source(source)==pinned
+        return execution_source_custody.adopt_source(w,self.app.data,package,authorized=authorized,viewer=viewer)
+
+    def begin(self,w,d,now,resident,origin,manual=None,*,owner_garment=None):
+        active=w.s.get('activity') or {}
+        if w.s.get('executionPending') or sensenova_manual.is_room_action(active.get('action')) or (w.s.get('paused') and not manual):
             raise ValueError('Room action unavailable')
         channel = self.gateway.active()
-        if not channel:
-            raise ValueError('Room ownership changing')
+        if not channel and not self.authority.status()['seeded']:
+            raise ValueError('Room physical authority unavailable')
         key = uuid.uuid4().hex
         # Keep correspondence, model instructions and local memory off-host.
         decision = {k:v for k,v in d.items() if k not in
@@ -249,10 +380,14 @@ class Service:
             record = sensenova_manual.read(w,manual)
             pending['manualRoomCommand'] = manual
             delivery = dict(manual=dict(id=manual,selected=record['selected']))
+        if owner_garment is not None:
+            if resident or manual or d.get('action')!='change':raise ValueError('Unexpected owner dressing control')
+            delivery['ownerGarment']=owner_garment
         try:
-            channel.submit(key,dict(decision=decision,actor='resident' if resident else 'owner',
-                                    revision=w.s['roomRevision'],**delivery),'manual' if manual else None,
-                           time.time_ns() if manual else None)
+            payload=dict(decision=decision,actor='resident' if resident else 'owner',revision=w.s['roomRevision'],**delivery)
+            source='manual' if manual else None;revision=time.time_ns() if manual else None
+            if channel:channel.submit(key,payload,source,revision)
+            else:self.authority.enqueue(key,payload,source=source,revision=revision)
         except Fenced as exc:
             raise ValueError('Host changed before admission') from exc
         w.s['executionPending'] = pending
@@ -306,19 +441,33 @@ class Service:
         return dict(command=self.authority.command(key),effect=self.authority.effect(key))
 
     def run(self):
-        from execution_sources import stage, physical_seed
+        from execution_sources import stage
         app = self.app
         try:
+            # The old managed renderer has acknowledged the exact export and
+            # cannot publish native receipts. Await actual child retirement.
+            while not app.local_renderer_retired.wait(.2):
+                if app.stop.is_set():return
             with stage() as (root,files,source):
+                if self.mode_path.is_file():
+                    mode=json.loads(self.mode_path.read_text())
+                    if mode.get('source')!=source:raise ValueError('Hosted runtime source changed; exact migration required')
                 if not self.authority.status()['seeded']:
-                    with app.world.lock,tempfile.TemporaryDirectory() as tmp:
-                        w = app.world.s
-                        if (w.get('activity') or w.get('fabricHold') or w.get('executionPending')
-                                or not (app.portrait and app.silk and
-                                (w.get('quiltSurface') or {}).get('dynamics',{}).get('format')=='f64le-v1')):
-                            raise ValueError('Require a quiescent enrolled origin or full host checkpoint')
-                        data = physical_seed(dict(w,portraitDigest=app.portrait),source,Path(tmp))
-                        self.authority.seed(data,clock=w['clock'])
+                    # A cold neutral/retained archive seed is not a migration.
+                    # The single-owner handoff coordinator supplies a full
+                    # renderer-origin package only after fencing local input.
+                    if self.initial_origin is not None:data=self.initial_origin(source)
+                    elif self.mode_path.is_file() and self.origin_path.is_file():
+                        mode=json.loads(self.mode_path.read_text());data=self.origin_path.read_bytes()
+                        if host.digest(data)!=mode.get('origin'):raise ValueError('Changed fenced migration origin')
+                    else:raise ValueError('Exact fenced native migration origin is required')
+                    row=host.unpack(data)
+                    if (row.get('productionOrigin') is not True or row.get('retainedFixture')
+                            or row.get('source')!=source or row.get('portrait')!=app.portrait
+                            or not row.get('physical') or not row.get('wardrobeCustody')):
+                        raise ValueError('Invalid production migration origin')
+                    self.authority.seed(data,clock=row['state']['clock'])
+                    self.initial_origin=None
                 d = Director(self.authority,source,model=app.portrait_folder/'portrait.gz',
                              settings=vast_compute.Settings(app.data),files=files,root=root)
                 self.supervisor = Supervisor(d,app.data/'vast-compute'/'textile-session-runtime',
@@ -327,5 +476,6 @@ class Service:
                 self.supervisor.run(self.bind,self.unbind)
         except Exception as exc:
             self.failure = type(exc).__name__+': '+str(exc)[:160]
-            app.stop.set()
-            raise
+            # Physical source remains fenced and exactly recoverable; local
+            # Android, cognition and owner controls remain alive.
+            return

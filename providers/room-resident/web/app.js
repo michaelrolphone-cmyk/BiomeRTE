@@ -1,5 +1,5 @@
 import {executionRuntime} from './host_runtime.js';
-import {encodePhysicalValue,decodePhysicalValue,mergeInteractivePattern,encodePhysicalBinary,encodePhysicalDelta,physicalDeltaBase,decodePhysicalBinary,restorePhysical,cutOrigin,completedCaptureBoundary} from './host_checkpoint.js';
+import {encodePhysicalValue,decodePhysicalValue,mergeInteractivePattern,encodePhysicalBinary,encodePhysicalDelta,physicalDeltaBase,decodePhysicalBinary,restorePhysical,cutOrigin,completedCaptureBoundary,capturePhysical} from './host_checkpoint.js';
 import {nativeContactSolver} from './native_contact_client.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
 import {LocalPhysicalDriver} from './textile_local_trial.js';
@@ -1871,14 +1871,14 @@ async function observeRoom(){
       if(viewHidden())continue;
     }
     if(!signedRelay&&typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=cooldown){
-      const useWS=performance.now()>=socketRetry;
+      const useWS=!s.executionHosted&&performance.now()>=socketRetry;
       if(await connected(useWS)){await wait(120);continue}
       if(viewHidden())continue;
       if(useWS){socketRetry=performance.now()+30000;continue}
       cooldown=performance.now()+15000;
     }
     const ticket=epoch,start=performance.now(),requestedRevision=s.roomRevision;
-    const aspect=displayAspect(),framed=key==='signed-in-site';
+    const aspect=displayAspect(),framed=key==='signed-in-site'||!!s.executionHosted;
     const camera=JSON.stringify(requestedPose());
     const steering=movable()&&previousCamera!==undefined&&camera!==previousCamera;
     previousCamera=camera;
@@ -3162,14 +3162,14 @@ async function mount(){
     // immutable source identity, monotonic material and current screen policy.
     if(!frame||display&&(screenView!==display||!canShow()))return false;
     const response=await api('/api/eye',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(3000),
-      headers:{'X-Presentation-Session':localSession,'X-Eye-Source':JSON.stringify(exposure)}});
+      headers:{'X-Presentation-Session':archiveSession,'X-Eye-Source':JSON.stringify(exposure),...(hosted?{'X-Host-Frame':String(state.execution.frame)}:{})}});
     const receipt=await response.json();
     if(receipt.sourceId!==marker.id)return false;
     if(receipt.accepted)metrics.eyes++;
     return true;
   }
   async function capture(which,materialPending=false,materialSnapshot=null){
-    if(which==='eyes'&&localSession&&s.portraitDigest){
+    if(which==='eyes'&&archiveSession&&s.portraitDigest){
       const rec=captureSourceFor(s,materialSnapshot);
       if(!rec)return;
       const ok=await exposeEyes({id:rec.id,clock:rec.clock,camera:rec.cameraBases.eyes,
@@ -3616,11 +3616,27 @@ async function mount(){
         committedReplay=null;
         await wait(0);continue;
       }
+      if(!hosted&&source&&!presentation&&s.executionMigration&&
+         s.executionMigration.session===localSession&&!s.actionId&&!s.moving&&!s.recording&&
+         !s.physicalRecoveryPending&&!s.physicalRecoveryReconstructed){
+        try{
+          const specimen={...s,quiltSurface:room.quiltPhysics.presentation(),textiles:room.textiles.presentAccepted()};
+          const physical=await capturePhysical({room,body,state:specimen});
+          const receipt=await api('/api/execution-handoff',{method:'POST',headers:{'Content-Type':'application/json',
+            'X-Presentation-Session':localSession},body:JSON.stringify({id:s.executionMigration.id,sample:specimen,physical}),
+            signal:AbortSignal.timeout(180000)}).then(r=>r.json());
+          if(receipt.status==='physical-authority-transferred'){
+            // The old owner's final actual checkpoint was durably accepted.
+            // No next local body proposal. Its managed process is retired.
+            return;
+          }
+        }catch(error){console.warn('Exact physical handoff not yet accepted',error.message);}
+      }
       // Sample actual touch once on the authoritative completed geometry.
       // Large archive compression, owner demand and camera ACKs cannot
       // make an otherwise timely measurement miss its admission window.
       if(source&&!presentation){const senseStart=performance.now();if(hosted)await sense(start);else void sense(start);frameTiming.tactileMs=performance.now()-senseStart;}
-      if(source&&!presentation)await retainAcceptedCapture(s,false,null,!!(s.passiveBodyInterval&&!s.paused&&!s.shutter&&!s.recording&&s.videoFrame==null));
+      if(source&&!presentation)await retainAcceptedCapture(s,false,null,!!(s.passiveBodyInterval&&!s.paused&&!s.shutter&&!s.recording&&s.videoFrame==null&&(!hosted||!s.observer&&!s.execution?.eyeDemand)));
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
       const changed=lastRevision!==s.roomRevision;
       const shutter=s.shutter&&s.actionId!==lastShutter;

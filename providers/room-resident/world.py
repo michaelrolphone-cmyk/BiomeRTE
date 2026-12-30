@@ -977,6 +977,9 @@ class World:
                 raise ValueError('These controls require the Silk model')
             if not isinstance(data,dict):
                 raise ValueError('Supply a look or a styling action')
+            execution=getattr(self,'execution_service',None)
+            if execution is not None:
+                return execution.submit_control('style',data,self.s['roomRevision'])
             self.tick(now)
             current=(self.s['activity'] or {}).get('action')
             if data.get('action')=='outfit_pattern':
@@ -1270,6 +1273,11 @@ class World:
                 import sensenova_manual
                 if resident or not sensenova_manual.is_room_action(d.get('action')):raise ValueError('Owner manual command requires a physical room action')
                 sensenova_manual.validate_dispatch(self,manual_room_command,d)
+            execution=getattr(self,'execution_service',None)
+            if execution is not None:
+                import sensenova_manual
+                if sensenova_manual.is_room_action(d.get('action')):
+                    return execution.begin(self,d,now,resident,nova_origin,manual_room_command,owner_garment=owner_garment)
             if resident and d.get('action')=='video' and not s['paused']:
                 return self.start_recording(d,now)
             self.record_tick(now)
@@ -1524,6 +1532,7 @@ class World:
         # The foreground keeps its BPMN choice, receipt, duration and intent.
         # A small reflex only borrows the free hand of the live rig.
         with self.lock:
+            if getattr(self,'execution_service',None) is not None:return False
             if resident_sleep.asleep(self,now):return False
             s=self.s
             plan=self.fit.plan(s,now)
@@ -1864,17 +1873,25 @@ class World:
     def tick(self,now):
         with self.lock,self.db:
             s=self.s
-            if hasattr(self,'sleep_service') and resident_sleep.sync(self,now):
-                if not s.get('activity'):s['clock']=_accepted_body_clock(s)
+            execution=getattr(self,'execution_service',None)
+            energy=s['energy']
+            sleeping=hasattr(self,'sleep_service') and resident_sleep.sync(self,now)
+            if execution is not None:
+                # The local wall scheduler still handles Android/media.
+                # Native pose, material and physiology are host-owned.
+                s['energy']=energy
+                execution.mirror_pause(bool(s['paused'] or sleeping))
+            if sleeping:
+                if execution is None and not s.get('activity'):s['clock']=_accepted_body_clock(s)
                 elapsed=max(0,now-s['time'])
                 s['time']=max(now,s['time'])
-                s['energy']=min(1.,s['energy']+elapsed*comfort.energy_rate(s['posture'],'sleep'))
+                if execution is None:s['energy']=min(1.,s['energy']+elapsed*comfort.energy_rate(s['posture'],'sleep'))
                 if now-self.last_save>=5:
                     self.persist()
                     self.last_save=now
                 return
             a=s.get('activity')
-            if a and (a.get('ownerGarment') or {}).get('stage')=='returning':
+            if execution is None and a and (a.get('ownerGarment') or {}).get('stage')=='returning':
                 import owner_dressing
                 record=a['ownerGarment']
                 if record.get('layout')!=owner_dressing.layout_signature(s) and not s['paused']:
@@ -1894,18 +1911,23 @@ class World:
             if s['paused'] and not manual: return
             # Passive body time is owned by accepted physical intervals;
             # wall time still drives activity timers and the environment.
-            if not a and s.get('silk') and (s.get('_wardrobeCheckpoint') or {}).get('sha256') and not self.fit.motion:
-                s['clock']=_accepted_body_clock(s)
-            else:s['clock']+=dt
-            if s.get('releasedObjects'):rigid_contact.advance(s,dt)
-            if a and a.get('rigidContact'):
+            if execution is None:
+                if not a and s.get('silk') and (s.get('_wardrobeCheckpoint') or {}).get('sha256') and not self.fit.motion:
+                    s['clock']=_accepted_body_clock(s)
+                else:s['clock']+=dt
+                if s.get('releasedObjects'):rigid_contact.advance(s,dt)
+            elif a:
+                import sensenova_manual
+                if sensenova_manual.is_room_action(a.get('action')):
+                    raise RuntimeError('Local physical activity conflicts with hosted ownership')
+            if execution is None and a and a.get('rigidContact'):
                 error=rigid_contact.tick(a,now)
                 if error:
                     self.finish(now,error)
                     return
                 if a['rigidContact'].get('until',-1)>=a['duration']-1e-6 and now>=a['start']+a['duration']-1e-6:
                     return
-            self.fit.tick(s,now)
+            if execution is None:self.fit.tick(s,now)
             t=None if s['paused'] else s.get('phoneTask')
             if t and not t.get('residentAutonomous') and t.get('proof') and now-t['proof']['at']>25:
                 tasks.block(t,now,'Waiting for a fresh screen after input.')
@@ -1919,9 +1941,10 @@ class World:
                 tasks.block(t,now,'Replanning after no progress.')
                 tasks.learn(t,self.vault,now)
                 self.persist()
-            rate=comfort.energy_rate(s['posture'],a['action'] if a else None)
-            s['energy']=min(1,max(0,s['energy']+dt*rate))
-            if a and motor.active(a,now):
+            if execution is None:
+                rate=comfort.energy_rate(s['posture'],a['action'] if a else None)
+                s['energy']=min(1,max(0,s['energy']+dt*rate))
+            if execution is None and a and motor.active(a,now):
                 m=a['motor']
                 if m['dress']:
                     if m.get('failed') or now-a['start']-m.get('last',m['offset'])>45:
@@ -2023,6 +2046,8 @@ class World:
                     t['updated']=min(now,t['updated']+elapsed)
                     if t.get('proof'):t['proof']['at']=min(now,t['proof']['at']+elapsed)
             self.s['paused']=paused
+            execution=getattr(self,'execution_service',None)
+            if execution is not None:execution.mirror_pause(bool(paused or resident_sleep.asleep(self,now)))
             self.persist()
 
     def inbox(self,text,nonce,now,*,sender='owner'):
@@ -2496,9 +2521,14 @@ class World:
                 p['observedMovements']=motor.observed(s)
                 p['expressionNames']=list(EXPRESSIONS)
                 p['adjustments']=performance.adjustments(p['outfit'])
-                if self.fit.motion:
+                if self.fit.motion and getattr(self,'execution_service',None) is None:
                     p['fitMotion']=self.fit.sample(now)
                     if not s['paused']:p['clock']=s['clock']+max(0.,now-s['time'])
+            execution=getattr(self,'execution_service',None)
+            if execution is not None:
+                # Model and owner use the actual accepted host specimen,
+                # never extrapolate its native pose against the Mac wall time.
+                p.update(deepcopy((s.get('_executionPhysical') or {}).get('sample') or {}))
             import resident_phone
             p['phoneAccess']=resident_phone.access(s)
             p['physicalWork']=self.physical_work()

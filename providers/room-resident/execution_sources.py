@@ -32,6 +32,71 @@ def physical_seed(view,source,tmp):
         w.db.close()
 
 
+def production_origin(world, sample, physical, portrait, source, tmp):
+    """Export one full accepted live boundary while the renderer is fenced.
+
+    The trusted owner coordinator validates current renderer session/ownership
+    and holds World.lock. This function takes no action and does not pause
+    Android or the cognition service. A capture archive is NOT a production
+    origin; its native render-only exclusions are inappropriate here.
+    """
+    from copy import deepcopy
+    import execution_custody
+    from wardrobe_checkpoint import current_marker
+    s=world.s
+    marker=current_marker(world,portrait)
+    if (not marker or not s.get('silk') or not portrait or
+            s.get('activity') or s.get('executionPending') or sample.get('actionId') or sample.get('moving')
+            or sample.get('physicalRecoveryPending') or sample.get('physicalRecoveryReconstructed')
+            or any(s.get(k) for k in ('fabricHold','fabricOperation','textileOperation','residentRecording'))
+            or world.fit.motion or (s.get('quiltSurface') or {}).get('viewerHolding')):
+        # An admitted action/contact belongs to its current host. Export
+        # only at its next genuine quiescent joint boundary.
+        raise ValueError('No exact quiescent enrolled physical boundary')
+    if (not isinstance(physical,dict) or physical.get('format')!='room-physical/1'
+            or not isinstance(physical.get('identity'),dict)
+            or 'wardrobeReference' in physical):
+        raise ValueError('Full native authoritative physical snapshot required')
+    if (marker['frameClock']!=s['clock'] or sample.get('clock')!=s['clock']
+            or marker['physicalEpoch']!=s.get('physicalEpoch')
+            or sample.get('portraitDigest')!=portrait
+            or marker['identity']['quiltSeq']!=(s.get('quiltSurface') or {}).get('seq')
+            or marker['identity']['shopSeq']!=(s.get('textiles') or {}).get('seq')):
+        raise ValueError('Accepted joint marker no longer owns the sample')
+    identity=physical['identity'];payload=physical.get('payload')
+    required=('clock','roomRevision','physicalEpoch','portraitDigest','outfit','wardrobeFitScales','silk','actionId')
+    if (not all(k in identity for k in required)
+            or any(sample.get(k)!=v for k,v in identity.items())
+            or any(identity.get(k)!=s.get(k) for k in ('clock','roomRevision','physicalEpoch','outfit','wardrobeFitScales','silk'))
+            or identity['portraitDigest']!=portrait or identity['actionId']!=''
+            or not isinstance(payload,dict) or not all(k in payload for k in ('body','quilt','textiles'))
+            or not payload['body'].get('native') or not payload['body'].get('pose')):
+        raise ValueError('Physical snapshot is not the same accepted native boundary')
+    if ((sample.get('quiltSurface') or {}).get('seq')!=marker['identity']['quiltSeq']
+            or (sample.get('textiles') or {}).get('seq')!=marker['identity']['shopSeq']):
+        raise ValueError('Changed room material source')
+    # A World instance establishes neutral private scheduler defaults. Copy
+    # only physical state and measured fit/control state; leave conversation,
+    # residentMind, goals, app accounts, model calls and credentials home.
+    origin=World(Path(tmp)/'origin.sqlite',now=s['time'],portrait=True,silk=True,
+                 lip_rig=bool(s.get('lipRig')),motion_rig=portrait,native_contact=True)
+    try:
+        state=deepcopy(origin.s)
+        state.update({k:deepcopy(s[k]) for k in PHYSICAL if k in s})
+        state.update(time=s['time'],activity=None,clock=s['clock'],energy=s['energy'],
+                     _wardrobeCheckpoint=deepcopy(s['_wardrobeCheckpoint']),motionRig=portrait)
+        # The full restore identity is preserved, but this is not a copy of
+        # the renderer's rich owner/brain/device projection.
+        clean_sample={k:deepcopy(v) for k,v in sample.items() if k in PHYSICAL or k in identity
+                      or k in ('rig','portraitDigest','physicalElapsed','progress','moving','actionId','action','physicalLOD')}
+        clean_sample.update(screen=False,brain={},models=[],portraitDigest=portrait)
+        custody=execution_custody.export_current(world,portrait)
+        return host.pack(dict(format=host.FORMAT,state=state,sample=clean_sample,physical=deepcopy(physical),
+            wardrobeCustody=custody,controls=host.controls(world),portrait=portrait,source=source,
+            sequence=0,lastOrder=0,outcomes={},productionOrigin=True))
+    finally:origin.db.close()
+
+
 def retained_fixture_seed(data, source, tmp):
     """Private continuation fixture from an actual retained accepted scene.
 

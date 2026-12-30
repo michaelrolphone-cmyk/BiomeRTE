@@ -567,6 +567,9 @@ class Resident(LiveView):
         self.renderer_progress=RendererProgress()
         self.work_progress=self.world.renderer_progress=PhysicalWorkProgress()
         self.stop=threading.Event()
+        self.local_renderer_retired=threading.Event()
+        self.execution_candidate=self.execution=None
+        self.execution_thread=None
         self.screen=self.eye=None
         self.frame=self.world.frame_jpeg
         self.screen_view=None
@@ -824,11 +827,13 @@ class Resident(LiveView):
         return expired
 
     def monitor(self,port):
+        self.local_renderer_retired.clear()
         exe=os.environ.get('CHROME') or (str(CHROME) if CHROME.exists() else shutil.which('chromium') or shutil.which('google-chrome'))
         if not exe:
             print('Chrome missing. No eye or camera service.',flush=True)
+            self.local_renderer_retired.set()
             return
-        while not self.stop.is_set():
+        while not self.stop.is_set() and getattr(self.world,'execution_service',None) is None:
             session=uuid.uuid4().hex
             self.renderer_progress.begin(session)
             self.presentation_session=session
@@ -847,14 +852,16 @@ class Resident(LiveView):
             launched=time.time()
             try:
                 while not self.stop.wait(4) and proc.poll() is None:
-                    if self.restart_camera(launched,time.time(),proc.pid):break
+                    if getattr(self.world,'execution_service',None) is not None or self.restart_camera(launched,time.time(),proc.pid):break
             finally:
                 if proc.poll() is None:
                     proc.terminate()
                     try: proc.wait(6)
                     except subprocess.TimeoutExpired: proc.kill();proc.wait()
                 shutil.rmtree(profile,ignore_errors=True)
+            if getattr(self.world,'execution_service',None) is not None:break
             self.stop.wait(5)
+        self.local_renderer_retired.set()
 
 class Server(ThreadingHTTPServer):
     daemon_threads=True
@@ -1298,6 +1305,33 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST':
                 return self.post_message(w,'coach',now)
             return self.reply(403,{'error':'not allowed'})
+        hosted=getattr(w,'execution_service',None)
+        if hosted is not None and role=='renderer' and verb in ('POST','PUT') and p in (
+                '/api/physical-recovery-sample','/api/wardrobe-checkpoint',
+                '/api/room-material-checkpoint','/api/room-fabric','/api/textiles','/api/appearance',
+                '/api/native-contact','/api/textile-local-physical','/api/textile-session','/api/fabric','/api/eye','/api/lens'):
+            # A stale former local renderer cannot advance the new owner's
+            # physical state. Independent local capture workers retain their
+            # own immutable source/output routes.
+            return self.reply(409,{'error':'Physical execution authority moved'})
+        if p=='/api/execution-handoff' and verb=='POST':
+            if role=='owner':
+                spec=self.data()
+                if spec!={'action':'start'}:raise ValueError('Explicit hosted migration request required')
+                if hosted is not None:return self.reply(200,hosted.request())
+                candidate=getattr(service,'execution_candidate',None)
+                if candidate and candidate.prepare_id:
+                    return self.reply(200,dict(status='awaiting-accepted-boundary',id=candidate.prepare_id))
+                from execution_service import Service
+                candidate=Service(service)
+                return self.reply(200,candidate.arm())
+            if role=='renderer' and self.client_address[0]=='127.0.0.1':
+                candidate=getattr(service,'execution_candidate',None)
+                if not candidate:return self.reply(409,{'error':'No pending migration'})
+                import execution_host
+                return self.reply(200,candidate.accept_origin(self.data(execution_host.LIMIT,renderer_gzip=True),
+                    self.headers.get('X-Presentation-Session')))
+            return self.reply(403)
         if p=='/api/physical-recovery-sample':
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':
                 return self.reply(403,{'error':'local renderer only'})
@@ -1457,6 +1491,7 @@ class Handler(BaseHTTPRequestHandler):
             if role=='owner' and verb=='POST':
                 spec=self.data()
                 with w.lock,w.db:
+                    if hosted is not None:return self.reply(200,hosted.submit_control('supply',spec,w.s['roomRevision']))
                     textiles.supply(w.s,spec)
                     w.persist()
                 return self.reply(200,{'ok':True})
@@ -1586,6 +1621,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(403,{'error':'not allowed'})
             cmd=self.data()
             with w.lock:
+                if hosted is not None and role=='owner':
+                    return self.reply(200,hosted.submit_control('fabric',cmd,w.s['roomRevision']))
                 service.handle_fabric(cmd,role=='renderer')
             return self.reply()
         if p=='/api/observer':
@@ -1625,6 +1662,8 @@ class Handler(BaseHTTPRequestHandler):
                             if meta['package'] in tiktok.nav.TIKTOK:
                                 meta['videoItem']=tiktok.feed.bind(dict(kind='comment'),w.device.ui).get('item')
                     return self.reply(200,android_packet(meta,frame),'application/octet-stream')
+                if hosted is not None:
+                    return hosted.gateway.forward_owner(self,controls,lambda: getattr(w,'execution_service',None) is hosted)
                 wait=controls.pop('waitForFrame',False)
                 frame_envelope=controls.pop('frameEnvelope',False)
                 if type(frame_envelope) is not bool:raise ValueError('Invalid frame envelope request')
@@ -1822,6 +1861,10 @@ class Handler(BaseHTTPRequestHandler):
                         # scheduled sleep. The renderer needs that same fact to
                         # reuse the accepted garment without an idle proposal.
                         state['sleep']={'asleep':w.s.get('sleepBeganAt') is not None}
+                        candidate=getattr(service,'execution_candidate',None)
+                        if candidate:
+                            migration=candidate.renderer_request(service.presentation_session)
+                            if migration:state['executionMigration']=migration
                         demand=service.render_demand()
                         if demand: state['observer']=demand
 
@@ -1829,6 +1872,7 @@ class Handler(BaseHTTPRequestHandler):
                 if role=='owner':
                     with w.lock:
                         state['sleep']=resident_sleep.status(service,now)
+                        if hosted is not None:state['executionHosted']=True
                         state['ownerControlReturning']=service.owner_raw_touch.return_requested
                         state['cameraMaterialFreshness']={'lens':getattr(service,'frame_material',None),'eye':resident_eye.describe(service,now)}
                         # A legacy renderer without an outfit identity cannot
@@ -1854,6 +1898,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,state)
         if role=='owner' and p=='/api/view-capture' and verb=='POST':
             spec=self.data()
+            if hosted is not None and isinstance(spec,dict) and spec.get('sourceId'):
+                # Explicit camera shutter only: fetch that exact displayed
+                # immutable source, never transfer current geometry instead.
+                hosted.ensure_source(spec['sourceId'],spec.get('sourceClock'))
             with w.lock,w.db:
                 # A click may race the renderer's 180 s upload. The browser
                 # retains its immutable request until this exact source exists.
@@ -2428,6 +2476,17 @@ def main():
     owner_page()
     resident_reset.resume(args.data.resolve())
     app=Resident(args.data)
+    # A previously explicitly transferred physical owner remains fenced
+    # across ordinary host-process restart. Do not reconstruct local
+    # geometry before re-adopting its exact authority snapshot.
+    mode=app.data/'execution'/'owner-mode.json'
+    if mode.is_file():
+        value=json.loads(mode.read_text())
+        if value.get('format')=='room-owner-mode/1' and value.get('mode')=='hosted':
+            from execution_service import Service
+            app.execution=Service(app)
+            app.world.execution_service=app.execution
+            app.local_renderer_retired.set()
     with app.world.db as db:
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='model_calls'").fetchone():
             db.execute("UPDATE model_calls SET error='Interrupted' WHERE elapsed IS NULL")
@@ -2443,6 +2502,7 @@ def main():
         return thread
     run(server.serve_forever)
     timer=run(app.clock)
+    if app.execution is not None:app.execution_thread=run(app.execution.run)
     sleep_worker=run(resident_sleep.run,app)
     app.sensing=app.silk and not args.no_render
     def standby():
@@ -2452,15 +2512,16 @@ def main():
         while time.monotonic()<deadline and not app.stop.wait(.5):
             if app.world.frame_seen or getattr(app.world,'renderer_fit_at',None):break
         if not app.stop.is_set():appearance.standby(app)
-    sensors=run(standby) if app.sensing else None
+    sensors=run(standby) if app.sensing and app.execution is None else None
     if app.silk: run(observation.watch,app)
-    monitor=None if args.no_render else run(app.monitor,args.port)
+    monitor=None if args.no_render or app.execution is not None else run(app.monitor,args.port)
     studio_worker=None if args.no_render else run(app.develop_offline)
     if studio_worker and app.play:run(studio.sync_album,app.world,app.data,app.stop)
     shortcuts,worker=(None,None) if args.no_brain else resident_reset.start_workers(app,run,brain)
     try:
         while not app.stop.wait(1):
-            if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker,sensors,sleep_worker)):raise RuntimeError('worker stopped')
+            local_sensors=sensors if getattr(app.world,'execution_service',None) is None else None
+            if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker,local_sensors,sleep_worker)):raise RuntimeError('worker stopped')
     except KeyboardInterrupt: pass
     finally:
         app.stop.set()

@@ -137,6 +137,7 @@ class Room(server.Resident):
         self.screen_at = self.eye_at = self.observer_at = self.studio_after = 0
         self.viewers = {}
         self.inputs = {}
+        self.input_controls = {}
         self.frame = self.eye = self.eye_revision = None
         self.eye_requested = False
         self.eye_until = 0.
@@ -206,7 +207,7 @@ class Room(server.Resident):
             if bool(s.get('portrait')) != bool(self.portrait):
                 raise ValueError('missing enrolled model')
             self.silk = bool(s['silk'])
-            w = World(self.data/'working.sqlite', portrait=bool(self.portrait),
+            w = World(self.data/'room.sqlite', portrait=bool(self.portrait),
                       silk=self.silk, lip_rig=s.get('lipRig', False),
                       motion_rig=self.portrait, native_contact=True)
             with w.db:
@@ -227,10 +228,14 @@ class Room(server.Resident):
             self.last_order = self.last_applied = bundle['lastOrder']
             self.active_input = bundle.get('activeInput')
             self.restore_packet = bundle['physical']
+            self.production_origin = bundle.get('productionOrigin') is True
+            if self.production_origin and (not bundle.get('physical') or not bundle.get('wardrobeCustody')):
+                raise ValueError('Missing production physical custody')
             self.retained_fixture = bundle.get('retainedFixture') is True
             if self.retained_fixture and not self.retained_fixture_allowed:
                 raise ValueError('retained archive is a private fixture, not a migration origin')
             self.previous = bundle.get('sample')
+            self.physical_policy=(self.previous or {}).get('physicalLOD') or server.physical_lod_policy()
             self.material = (s.get('quiltSurface') or {}).get('materialClock') or {}
             self.latest = blob
             self.transfer_slot = (blob, ())
@@ -293,6 +298,9 @@ class Room(server.Resident):
                 w.pause(payload['paused'],now)
             elif w.s.get('activity'):
                 raise ValueError('paused physical action still active')
+            elif payload.get('kind') == 'style':
+                if row.get('source')!='owner':raise ValueError('Owner styling required')
+                receipt['style']=w.style(payload['command'],now)
             elif payload.get('kind') == 'fit':
                 spec = payload['command']
                 if (row.get('source')!='owner' or spec.get('action') not in
@@ -301,8 +309,10 @@ class Room(server.Resident):
                 receipt['fit'] = w.style(spec,now)
             elif payload.get('kind') == 'supply':
                 import textiles
+                if row.get('source')!='owner':raise ValueError('Owner textile supply required')
                 textiles.supply(w.s, payload['spec'])
             elif payload.get('kind') == 'fabric':
+                if row.get('source')!='owner':raise ValueError('Owner fabric control required')
                 self.handle_fabric(payload['command'])
             elif payload.get('kind') == 'message':
                 # No simulated phone delivery or synthetic sensory result.
@@ -321,7 +331,7 @@ class Room(server.Resident):
                         status='dispatching',command='Owner movement'))
                     w.begin(d,now,manual_room_command=manual['id'])
                 else:
-                    w.begin(d, now, resident=payload.get('actor') == 'resident')
+                    w.begin(d, now, resident=payload.get('actor') == 'resident',owner_garment=payload.get('ownerGarment'))
             receipt.update(status='admitted', actionId=None if pausing else (w.s.get('activity') or {}).get('id'))
             if receipt['actionId']:
                 self.active_input = row['id']
@@ -365,12 +375,13 @@ class Room(server.Resident):
                     self.active_input = None
                     self.next_save = 0
                 self.apply(now)
+                if not w.s.get('activity') and not w.s.get('paused'):w.comfort_turn(now)
                 self.step_id += 1
                 self.saving = self.draining or time.monotonic() >= self.next_save
                 self.busy = True
             if self.current is None or begin:
                 t = w.s['time']
-                self.current = dict(w.snapshot(t), portraitDigest=self.portrait, physicalLOD=server.physical_lod_policy(),
+                self.current = dict(w.snapshot(t), portraitDigest=self.portrait, physicalLOD=self.physical_policy,
                                     models=[], snapshotAt=t, screen=False, brain={}, rig=self.rig)
                 # Current World deliberately holds passive body time at
                 # its last durable wardrobe marker. The hosted owner
@@ -455,6 +466,7 @@ class Room(server.Resident):
                                 portrait=self.portrait, source=self.source, sequence=self.step_id,
                                 lastOrder=self.last_applied, outcomes=self.outcomes,
                                 activeInput=self.active_input,effects=self.effects)
+                if getattr(self,'production_origin',False):snapshot['productionOrigin']=True
                 # Copy the actual current wardrobe slot and immutable BRP1
                 # dependencies while the joint boundary is still owned.
                 if self.current.get('outfitPatternVersion') and self.current.get('silk'):
@@ -693,6 +705,15 @@ class Handler(server.Handler):
                 if not r.busy and r.sequence == r.step_id and r.sequence:
                     r.parked = True
             return self.reply(202)
+        if path == '/host/source' and verb == 'POST':
+            import execution_source_custody
+            q=self.data()
+            with r.world.lock:
+                package=execution_source_custody.export_source(r.world,r.data,q['id'])
+                rec=package['receipt']
+                if rec['digest']!=q.get('digest') or rec['clock']!=q.get('clock'):
+                    raise ValueError('Changed requested archived source')
+            return self.reply(200,package)
         if path == '/host/checkpoint' and verb == 'GET':
             data = r.latest
             if r.mode=='remote':
@@ -804,14 +825,29 @@ class Handler(server.Handler):
                         meta['capturedAt']<previous['capturedAt'] or
                         meta['renderFrame']<previous['renderFrame']):
                     return self.reply(409)
+                import capture_refinement
+                source_marker=json.loads(self.headers.get('X-Capture-Source','null'))
+                record=capture_refinement.retained(w.db,source_marker.get('id')) if isinstance(source_marker,dict) else None
+                source=None
+                if r.portrait:
+                    if (not record or record['clock']!=source_marker.get('clock')
+                            or record['clock']!=meta.get('bodyClock')
+                            or record['roomRevision']!=w.s['roomRevision']
+                            or record.get('physicalEpoch')!=w.s.get('physicalEpoch')
+                            or record['portraitDigest']!=r.portrait):
+                        return self.reply(409,{'error':'Accepted owner source unavailable'})
+                    source={k:record[k] for k in ('id','clock','capturedAt','cameraBases')}
+                    source['sourceDigest']=record['digest']
+                    if 'display' in source_marker:
+                        source['display']=view_capture.displayed_camera(source_marker['display'],c.observer['lens'])
                 c.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],
                                   self.headers.get('X-View',''),data,self.headers.get('X-Observer-Pose'),
-                                  self.headers.get('X-Observer-Outfit'))
+                                  self.headers.get('X-Observer-Outfit'),capture_source=source)
                 r.frame_id += 1
                 c.render_frame = meta['renderFrame']
                 c.metadata = dict(meta,frameSequence=r.frame_id,physicalSequence=c.render_frame,
                                   acceptedSteps=meta.get('acceptedSteps'),
-                                  attemptedSteps=meta.get('attemptedSteps'))
+                                  attemptedSteps=meta.get('attemptedSteps'),sourceReceipt=record)
             return self.reply()
         if path == '/api/appearance' and verb == 'PUT':
             import appearance
@@ -840,6 +876,30 @@ class Handler(server.Handler):
             return self.reply(200,dict(accepted=ok))
         if path == '/api/eye' and verb == 'PUT':
             data = self.body(1500000)
+            if self.headers.get('X-Eye-Source'):
+                import capture_refinement
+                import resident_eye
+                marker=json.loads(self.headers['X-Eye-Source'])
+                seq=int(self.headers['X-Host-Frame'])
+                with w.lock,w.db:
+                    if (self.headers.get('X-Presentation-Session')!=r.presentation_session
+                            or seq!=r.step_id or not r.current
+                            or marker.get('clock')!=r.current['clock']
+                            or not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9')):
+                        return self.reply(409)
+                    record=capture_refinement.retained(w.db,marker.get('id'))
+                    accepted=resident_eye.accept(r,data,record,marker,time.time())
+                    if accepted:
+                        material=dict(r.eye_material)
+                        if not material['pending']:r.eye_requested=False
+                        r.sensors['eye']=execution_observations.header(r,dict(sequence=seq,
+                            capturedAt=material['capturedAt'],revision=r.eye_revision,bodyClock=material['bodyClock'],
+                            pending=material['pending'],actionId=(w.s.get('activity') or {}).get('id'),material=material))
+                        capture_refinement.acknowledge_delivery(w.db,'resident-eye:'+r.presentation_session,record['id'],())
+                    return self.reply(200,dict(accepted=accepted,sourceId=r.eye_material['sourceId']))
+            if getattr(r,'production_origin',False):
+                # A real migrated native rig must supply its exact archive.
+                return self.reply(409,{'error':'Accepted eye source required'})
             material = json.loads(self.headers['X-Material-Freshness'])
             seq = int(self.headers['X-Host-Frame'])
             at = float(self.headers['X-Captured-At'])
@@ -915,34 +975,68 @@ class Handler(server.Handler):
 
     def view(self,r,q):
         key = q.pop('viewer')
+        capture_ack=q.pop('captureAck',None)
+        raw_pending=q.pop('capturePending',[])
+        pending={x for x in raw_pending if isinstance(x,str)} if isinstance(raw_pending,list) else set()
         seq = q.pop('inputSequence')
         window = q.pop('window',240)
         stream = q.pop('stream',False)
         control = q.pop('control',False)
+        envelope=q.pop('frameEnvelope',False);exact=q.pop('exactPose',False);after=q.pop('after',None)
         if (not isinstance(key,str) or not key or type(seq) is not int or seq < 1
                 or type(window) is not int or not 0 < window <= 240
-                or (stream,control) not in ((True,False),(False,True)) or not q.pop('waitForFrame')):
+                or (stream,control) not in ((True,False),(False,True),(False,False))
+                or type(exact) is not bool or type(envelope) is not bool
+                or not (stream or control) and not envelope or not q.pop('waitForFrame')):
             raise ValueError('invalid control')
         with r.world.lock:
-            if seq <= r.inputs.get(key,-1):
+            prior=r.inputs.get(key,-1)
+            if seq<prior or seq==prior and r.input_controls.get(key)!=q:
                 return self.reply(409)
             camera = r.viewer(key)
+            if isinstance(capture_ack,str):
+                import capture_refinement
+                with r.world.db:
+                    capture_refinement.acknowledge_delivery(r.world.db,camera.capture_viewer_key,capture_ack,pending)
+                if capture_ack in camera.capture_source_history:
+                    camera.capture_source_history.intersection_update({capture_ack,(camera.observer_capture_source or {}).get('id')}|pending)
             if control and not camera.stream_token:
                 return self.reply(409)
             camera.observe(q,wait=True)
             camera.input_sequence = r.inputs[key] = seq
-            camera.observer_frame = None
+            r.input_controls[key]=dict(q)
             if stream:
-                camera.stream_token = seq
-            camera.observer_ready.set()
-            camera.observer_ready = threading.Event()
+                stream_token=secrets.token_hex(16)
+                camera.stream_token=stream_token
+            ready=camera.observer_ready
+            generation=camera.observer['id']
         if control:
             return self.reply()
+        if not stream:
+            ready.wait(.65)
+            with r.world.lock:
+                current=camera.observer_demand()
+                same=current and current['id']==generation and camera.input_sequence==seq
+                same_pose=(not exact or same and camera.observer_pose and
+                    json.loads(camera.observer_pose)==server.camera_pose(q))
+                frame=b''
+                meta=dict(epoch=r.epoch,id=generation,revision=r.world.s['roomRevision'],lens=q['lens'],
+                    inputSequence=seq,waiting=True,current=False)
+                if same and camera.observer_frame and same_pose:
+                    meta['current']=after==camera.frame_cursor
+                    if not meta['current']:
+                        source=({k:v for k,v in camera.observer_capture_source.items() if k!='cameraBases'}
+                                if camera.observer_capture_source else None)
+                        meta.update(camera.metadata,waiting=False,pose=camera.observer_pose,
+                            captureSource=source,view=camera.observer_context[2])
+                        frame=camera.observer_frame[3]
+                head=json.dumps(meta,separators=(',',':')).encode()
+            return self.reply(200,struct.pack('!II',4+len(head)+len(frame),len(head))+head+frame,'application/octet-stream')
         try:
-            self.camera_stream(r,camera,seq,window)
+            self.camera_stream(r,camera,stream_token,window)
         finally:
             with r.world.lock:
-                if camera.stream_token == seq:
+                if camera.stream_token == stream_token:
                     camera.stream_token = None
                     if not camera.owns_grip():
                         camera.observer_until = 0
@@ -952,7 +1046,7 @@ class Handler(server.Handler):
                     if len(r.inputs)>256:
                         for old in list(r.inputs):
                             if old not in r.viewers:
-                                del r.inputs[old]
+                                del r.inputs[old];r.input_controls.pop(old,None)
                                 break
 
     def camera_stream(self,r,camera,seq,window):
@@ -973,7 +1067,10 @@ class Handler(server.Handler):
                             attemptedSteps=r.material.get('attemptedSteps'))
                 frame = b''
                 if camera.observer_frame and camera.metadata['frameSequence']>sent:
-                    meta.update(camera.metadata,waiting=False,pose=camera.observer_pose)
+                    source=({k:v for k,v in camera.observer_capture_source.items() if k!='cameraBases'}
+                            if camera.observer_capture_source else None)
+                    meta.update(camera.metadata,waiting=False,pose=camera.observer_pose,
+                                captureSource=source,view=camera.observer_context[2])
                     frame = camera.observer_frame[3]
                     sent = meta['frameSequence']
             head = json.dumps(meta,separators=(',',':')).encode()
