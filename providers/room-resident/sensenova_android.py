@@ -364,6 +364,8 @@ def payload(snapshot,question,kind="bbox"):
     # Only the actual Android screen, current package, compact controls and
     # causal manual effect; never 3D Room, conversations, or resident memory.
     ui=snapshot["ui"];body,_=sp.build_request({"android":ui},question,"bbox" if kind=="bbox" else "verify",images={"android":snapshot["frame"]})
+    from sensenova_media import pair_geometry
+    pair_geometry(body,"android",snapshot["meta"])
     # The native box head predicts normalized fractions. Give it one frame,
     # one unit system and no obsolete points to mistake for current targets.
     # Action selection still sees the full episode, including earlier misses.
@@ -384,7 +386,7 @@ def payload(snapshot,question,kind="bbox"):
     else:
         if snapshot.get("inventory"):android["inventory"]=snapshot["inventory"]
         if snapshot.get("lastInput"):android["lastInput"]=snapshot["lastInput"]
-    body["state"]={"observedViews":body["state"]["observedViews"],"android":android,
+    body["state"]={**sp.view_fields(body),"android":android,
                    "goalEpisode":history,"phoneAccess":snapshot["meta"].get("phoneAccess")}
     return body
 
@@ -479,7 +481,10 @@ def choose_domain(provider,snapshot,goal,stages):
     import resident_interface
     body,_=sp.build_request({"android":ui},"Mixed physical and Android goal","verify",
                            images={"room":room["eye"],"android":snapshot["frame"]})
-    body["state"]={"observedViews":body["state"]["observedViews"],
+    from sensenova_media import pair_geometry
+    pair_geometry(body,"android",snapshot["meta"])
+    pair_geometry(body,"room",room.get("telemetry",{}).get("eyeObservation"))
+    body["state"]={**sp.view_fields(body),
                    "eyeObservation":room.get("telemetry",{}).get("eyeObservation"),
                    "body":room["facts"]["body"],"phoneAccess":snapshot["meta"]["phoneAccess"],
                    "roomCapabilities":resident_interface.capability_effects(room["available"]),

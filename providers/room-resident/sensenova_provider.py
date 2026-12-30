@@ -51,19 +51,18 @@ def action_candidates(observation):
                     add(action,target,{"input":{"x":x,"y":y}},f"{target} visible control {label} at {x},{y}")
     return candidates
 
+def _image_and_geometry(value):
+    if isinstance(value,inference_observations.PinnedImage):
+        return inference_observations.ImageAsset(value),None
+    from sensenova_media import observed_asset
+    return observed_asset(value)
+
 def _image(value):
-    if isinstance(value,inference_observations.PinnedImage):return inference_observations.ImageAsset(value)
-    if isinstance(value,(bytes,bytearray)):
-        fmt="png" if bytes(value).startswith(b"\x89PNG\r\n\x1a\n") else "jpeg" if bytes(value).startswith(b"\xff\xd8") else None
-        if fmt is None:raise ValueError("Expected an observed PNG or JPEG image")
-        return dict(type="image",format=fmt,data_base64=base64.b64encode(value).decode("ascii"))
-    if isinstance(value,str):
-        header,sep,data=value.partition(",")
-        formats={"data:image/png;base64":"png","data:image/jpeg;base64":"jpeg","data:image/jpg;base64":"jpeg"}
-        if sep and header in formats:
-            base64.b64decode(data,validate=True)
-            return dict(type="image",format=formats[header],data_base64=data)
-    raise ValueError("Expected observed image bytes or an image data URL")
+    return _image_and_geometry(value)[0]
+
+def view_fields(payload):
+    return {k:payload['state'][k] for k in ('observedViews','observedViewGeometry') if k in payload['state']}
+
 
 def _state(observation):
     # Pass observation facts, not raw model thoughts, stored private dialogue,
@@ -89,7 +88,10 @@ def build_request(observation,question,kind="choice",images=None):
     for name,value in (images or {}).items():
         if value is None:continue
         if name=="android" and (ui.get("sensitive") or ui.get("blocked")):continue
-        asset=_image(value)
+        asset,geometry=_image_and_geometry(value)
+        if geometry:
+            from sensenova_media import attach_geometry
+            attach_geometry(state,name,geometry,ui if name=="android" else getattr(value,"meta",None))
         identity=asset["observation"] if isinstance(asset,inference_observations.ImageAsset) else asset["data_base64"]
         key="view_"+hashlib.sha256((str(name)+identity).encode()).hexdigest()[:24]
         assets[key]=asset;views[name]=key

@@ -541,7 +541,7 @@ def _notice(world, g, origin, status, now, operation=None, placement=None, *, ou
     row = dict(at=now, goalId=origin["goalId"], goalRevision=origin["goalRevision"],
                observation=status, observationSource=reason_source, status=outcome,
                executed=False, goalOutcome="model-reported; unverified" if outcome=="goal-reported-complete" else "unverified")
-    for key in ("intentionId","milestoneId","planVersion"):
+    for key in ("intentionId","milestoneId","planVersion","providerRequestId"):
         if key in origin:row[key]=origin[key]
     if origin.get("objective"):
         row["objective"]=origin["objective"]
@@ -942,7 +942,9 @@ def _run(service):
             previous_fault = None
             delay = 2. if status == "awaiting ready SenseNova" else .35
         except Exception as exc:
-            status = "selection unavailable ("+type(exc).__name__+")"
+            from sensenova_media import ProviderInputRejected
+            rejected=isinstance(exc,ProviderInputRejected)
+            status = "provider input rejected" if rejected else "selection unavailable ("+type(exc).__name__+")"
             # Provider errors can include private transport details. Retain
             # the error type once per run of identical faults, never the payload.
             w = service.world
@@ -953,7 +955,12 @@ def _run(service):
                         and previous_fault != (at_start, status)):
                     origin=dict(goalId=g["id"],goalRevision=g["revision"],thoughtId=g["thoughtId"],
                                 **{k:g[k] for k in ("intentionId","milestoneId","planVersion","objective") if k in g})
-                    _notice(w, g, origin, status, time.time(), outcome="selection-unavailable")
+                    if rejected:
+                        if exc.request_id:origin["providerRequestId"]=exc.request_id
+                        _notice(w,g,origin,str(exc),time.time(),outcome="provider-input-rejected",
+                                reason_source="authenticated provider input rejection; no decision or execution")
+                    else:
+                        _notice(w, g, origin, status, time.time(), outcome="selection-unavailable")
                     previous_fault = (at_start, status)
             delay = min(30., max(1., delay*2))
         service.brain["physicalWorker"] = status

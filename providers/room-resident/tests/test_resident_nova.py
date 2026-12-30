@@ -236,6 +236,21 @@ class GoalLoop(unittest.TestCase):
         self.assertEqual(packet["inFlight"],self.w.s["activity"]["id"])
         self.finish()
 
+    def test_provider_input_rejection_dedups_fault_without_fabricating_choice(self):
+        from sensenova_media import ProviderInputRejected
+        self.edit(goal="Observe current environment")
+        before=self.view()
+        fault=ProviderInputRejected("a"*32,{"assets":[{"dimensions":[720,1600]}]})
+        with patch.object(nova,"step",side_effect=[fault,fault]),patch.object(self.s.stop,"wait",side_effect=[False,False,True]) as wait:
+            nova._run(self.s)
+        result=self.view()
+        self.assertEqual(result["id"],before["id"]);self.assertEqual(result["state"],"active")
+        self.assertFalse(result["latest"]["executed"])
+        self.assertIn("rejected",result["latest"]["observation"])
+        self.assertEqual(self.s.brain["physicalWorker"],"provider input rejected")
+        self.assertEqual([x.args[0] for x in wait.call_args_list],[0.,1.,2.])
+        self.assertIsNone(self.w.s["activity"])
+
     def test_linked_knowledge_is_live_local_and_separate_from_motor_payload(self):
         self.edit(goal="Look around")
         self.step()

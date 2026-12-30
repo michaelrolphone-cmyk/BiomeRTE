@@ -2,6 +2,8 @@
 import base64
 import contextlib
 import http.client
+import io
+from PIL import Image
 import json
 from pathlib import Path
 import shlex
@@ -50,7 +52,8 @@ class Consumer(unittest.TestCase):
         self.channel.pulse(40)
         self.channel.call('start', self.authority.restore('producer', epoch)['snapshot'])
         self.r.sample(True)
-        self.jpeg = b'\xff\xd8private-actual-pixel-buffer\xff\xd9'
+        im=io.BytesIO();Image.new('RGB',(360,640),'gray').save(im,'JPEG');self.jpeg=im.getvalue()
+        im=io.BytesIO();Image.new('RGB',(720,1280),'blue').save(im,'PNG');self.phone_png=im.getvalue()
         self.service = SimpleNamespace(world=self.r.world, eye=b'other', eye_at=time.time(),
             eye_revision=self.r.world.s['roomRevision'])
         self.binding = route.bind(self.service, self.channel, max_age=20)
@@ -78,7 +81,7 @@ class Consumer(unittest.TestCase):
         self.assertTrue(manual.readiness(self.service)['eyeMatchesRoom'])
         snap = manual.capture(self.service)
         payload, _ = decisions.build_request({}, 'Private observation', 'verify',
-                                            {'room':snap['eye'], 'android':b'\x89PNG\r\n\x1a\nphone'})
+                                            {'room':snap['eye'], 'android':self.phone_png})
         image = base64.b64encode(self.jpeg).decode()
         self.assertNotIn(image, json.dumps(payload))
         # Stand in only for SSH and the model. The subprocess runs the exact

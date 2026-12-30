@@ -1097,6 +1097,11 @@ class RemoteDecisionProvider:
                         "workerPid","sequence","shape","nativeAllocator","startupAllocator","nativeDiagnostics","nativeError",
                         "gpu","inferredAllocation","usage","workerExitCode","workerExitBeforeClose","failureDisposition","elapsedSeconds","startedAt","finishedAt") if k in receipt}
             except Exception:row["nativeReceiptUnavailable"]=True
+            native=row.get("nativeReceipt") or {}
+            if native.get("status")=="rejected" and (native.get("nativeError") or {}).get("code")=="invalid_input":
+                from sensenova_media import ProviderInputRejected
+                row["status"]="rejected";row["errorType"]="ProviderInputRejected"
+                raise ProviderInputRejected(rid,native.get("shape")) from error
             raise
         finally:
             row["finishedAt"]=time.time();row["elapsedSeconds"]=time.monotonic()-start

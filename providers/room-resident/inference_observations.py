@@ -248,6 +248,9 @@ def prepare(payload, target=None):
     if not any(isinstance(v, ImageAsset) for v in assets.values()):
         return payload, pins, images
     out = dict(assets)
+    result = dict(payload, assets=out)
+    if isinstance(payload.get('state'),dict):
+        result['state']=dict(payload['state'])
     for key, asset in assets.items():
         if not isinstance(asset, ImageAsset):
             continue
@@ -261,9 +264,11 @@ def prepare(payload, target=None):
                 sense_key=grant['sense_key'], local_url=grant['local_url'], network_url=grant['local_url']),
                 request=request)
         else:
+            from sensenova_media import fit_bytes,attach_pinned_geometry
             raw = pixels(image)
-            out[key] = dict(type='image', format='jpeg', data_base64=base64.b64encode(raw).decode())
-    return dict(payload, assets=out), pins, images
+            out[key],geometry = fit_bytes(raw,'jpeg')
+            attach_pinned_geometry(result,key,geometry,image.meta)
+    return result, pins, images
 
 
 def verify(images):
@@ -275,19 +280,21 @@ def _receive():
     """Runs on the consumer via the already-authenticated private SSH session."""
     import base64, json, subprocess, sys
     from execution_observations import read_eye
+    from sensenova_media import fit_bytes,attach_pinned_geometry
     envelope = json.load(sys.stdin.buffer)
     payload = envelope['payload']
     local_bytes = 0
     for key, pin in envelope['pins'].items():
         grant, request = pin['grant'], pin['request']
         who = {'host': grant['host_id']}
-        _, image, counts = read_eye(grant, who, request,
+        meta, image, counts = read_eye(grant, who, request,
             lambda stream, consumer, q: consumer is who and q is request,
             lambda host, epoch: (host, epoch) == (grant['host_id'], grant['epoch']))
         if counts['route'] != 'local' or counts['externalBytes']:
             raise RuntimeError('Observation did not resolve beside its consumer')
         local_bytes += len(image)
-        payload['assets'][key] = dict(type='image', format='jpeg', data_base64=base64.b64encode(image).decode())
+        payload['assets'][key],geometry = fit_bytes(image,'jpeg')
+        attach_pinned_geometry(payload,key,geometry,meta)
     data = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode()
     result = json.loads(subprocess.check_output(sys.argv[1:], input=data))
     result.setdefault('transportMetrics', {})['observations'] = dict(
@@ -303,7 +310,7 @@ def transport(command, payload, pins):
         # exact shared read implementation. The nested command runs once, and
         # only after every identity and frame digest has passed validation.
         code = 'import sys, types\n'
-        for name in ('observation_transport', 'execution_observations'):
+        for name in ('observation_transport', 'execution_observations', 'sensenova_media'):
             source = Path(__file__).with_name(name+'.py').read_text()
             code += f'm=types.ModuleType({name!r}); sys.modules[m.__name__]=m; exec({source!r},m.__dict__)\n'
         code += inspect.getsource(_receive) + '\n_receive()\n'

@@ -121,8 +121,8 @@ def choose(provider,snapshot,question,options,stages):
     while True:
         candidates={row["id"]:row for row in options}
         payload,_=sp.build_request({},"Room observation","verify",images={"room":snapshot["eye"]})
-        views=payload["state"]["observedViews"]
-        payload["state"]={**snapshot["telemetry"],"observedViews":views}
+        views=sp.view_fields(payload)
+        payload["state"]={**snapshot["telemetry"],**views}
         payload["questions"]={f"choice_{i//sp.MAX_OPTIONS}":{"type":"choice","instructions":question,
              "criteria":{r["id"]:r["description"] for r in options[i:i+sp.MAX_OPTIONS]}} for i in range(0,len(options),sp.MAX_OPTIONS)}
         result=provider.predict(payload);advice=sp.interpret_response(result,"choice",candidates)
@@ -184,8 +184,8 @@ def _ground(provider,snapshot,question,image,metadata,stages):
     # Upstream structured Box accepts exactly one image. That one image
     # contains the registered simulator plan together with the actual eye.
     payload,_=sp.build_request({},question,"bbox",images={"placement":image})
-    views=payload["state"]["observedViews"]
-    payload["state"]={**snapshot["telemetry"],"placementRegistration":metadata,"observedViews":views}
+    views=sp.view_fields(payload)
+    payload["state"]={**snapshot["telemetry"],"placementRegistration":metadata,**views}
     response=provider.predict(payload)
     stage={"question":question,"registration":metadata,"providerMetrics":response.get("providerMetrics"),
            "transportMetrics":response.get("transportMetrics")}
