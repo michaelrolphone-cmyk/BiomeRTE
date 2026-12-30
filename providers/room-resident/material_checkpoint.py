@@ -37,7 +37,7 @@ def receive(world,packet,*,portrait_digest=None,prepared_wardrobe=None,verified_
             error=articulation._body_error(target,actual)
             if error is None or error['maxJointErrorDegrees']>1e-5 or error['pelvisErrorM']>1e-8:return False
         except (TypeError,ValueError,OverflowError):return False
-        mark={**owner,'mode':'restored-exact-wardrobe' if restored else 'reconstructed-no-wardrobe-checkpoint','frameElapsed':boundary['elapsed'],'frameClock':boundary['clock'],
+        mark={**owner,'mode':('restored-interactive-wardrobe' if saved.get('interactive') else 'restored-exact-wardrobe') if restored else 'reconstructed-no-wardrobe-checkpoint','frameElapsed':boundary['elapsed'],'frameClock':boundary['clock'],
             'patternVersion':recovery['patternVersion'],'reconstructionIntervalS':material['reconstructionIntervalS'],
             'bodyError':error,'advancesResidentTime':False,**({'checkpointDigest':restored} if restored else {})}
         if wardrobe is not None:
@@ -57,7 +57,7 @@ def receive(world,packet,*,portrait_digest=None,prepared_wardrobe=None,verified_
             if not isinstance(wardrobe,dict):return False
             raw=wardrobe.get('blob')
             if raw is not None and (not isinstance(raw,str) or (prepared_wardrobe is None and hashlib.sha256(raw.encode()).hexdigest()!=wardrobe.get('sha256'))):return False
-            canonical=dict(packet,wardrobeState={**{k:v for k,v in wardrobe.items() if k!='packed'},'blob':None})
+            canonical=dict(packet,wardrobeState={**{k:v for k,v in wardrobe.items() if k not in ('packed','interactive')},'blob':None})
         digest=hashlib.sha256(json.dumps(canonical,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
     except (TypeError,ValueError,OverflowError):return False
     mark=s.get('_materialCheckpoint') or {}

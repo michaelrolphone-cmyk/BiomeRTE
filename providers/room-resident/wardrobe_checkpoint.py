@@ -39,6 +39,30 @@ def prepare(row):
     store rechecks current owner, fit, frame and room identities under lock.
     """
     if not isinstance(row,dict):return False
+    if 'interactive' in row:
+        try:
+            part=row['interactive']
+            if not isinstance(part,dict) or set(part)-{'anchorDigest','patchDigest','anchorPacked','patchPacked'}:return False
+            if row.get('blob') is not None or row.get('packed') is not None:return False
+            ad,pd=part['anchorDigest'],part['patchDigest']
+            if any(not isinstance(d,str) or len(d)!=64 or any(c not in '0123456789abcdef' for c in d) for d in (ad,pd)):return False
+            digest=_sha((ad+':'+pd).encode())
+            if digest!=row['sha256']:return False
+            def member(value,want):
+                packed=base64.b64decode(value,validate=True)
+                if len(packed)>LIMIT:raise ValueError('checkpoint resource envelope')
+                with gzip.GzipFile(fileobj=io.BytesIO(packed)) as f:raw=f.read(LIMIT+1)
+                if len(raw)>LIMIT or _sha(raw)!=want:raise ValueError('checkpoint content')
+                return packed,raw,json.loads(raw)
+            packed,raw,patch=member(part['patchPacked'],pd)
+            if not isinstance(patch,dict) or patch.get('format')!=FORMAT or (patch.get('pattern') or {}).get('format')!='wardrobe-interactive-pattern/1' or not isinstance(patch.get('native'),dict):return False
+            anchor=None
+            if 'anchorPacked' in part:
+                a,ar,parsed=member(part['anchorPacked'],ad)
+                if not isinstance(parsed,dict) or parsed.get('format')!='wardrobe-interactive-anchor/1' or parsed.get('signature')!=patch['pattern'].get('signature'):return False
+                anchor=(a,len(ar))
+            return (row,digest,len(raw),packed,ad,pd,anchor)
+        except (TypeError,ValueError,KeyError,OverflowError,OSError,binascii.Error,EOFError,AttributeError):return False
     blob=row.get('blob');compressed=row.get('packed')
     if blob is None and compressed is None:return None
     if blob is not None and not isinstance(blob,str) or compressed is not None and (not isinstance(compressed,str) or blob is not None):return False
@@ -71,7 +95,7 @@ def store(world,row,portrait,*,prepared=_UNPREPARED):
     A failed write never replaces the preceding complete physical packet.
     """
     s=world.s;a=s.get('activity') or {}
-    if not isinstance(row,dict) or set(row)-{'identity','frame','blob','sha256','packed'} or not {'identity','frame','blob','sha256'}<=set(row):return False
+    if not isinstance(row,dict) or set(row)-{'identity','frame','blob','sha256','packed','interactive'} or not {'identity','frame','blob','sha256'}<=set(row):return False
     ident=row['identity'];frame=row['frame'];blob=row['blob'];compressed=row.get('packed')
     if not isinstance(ident,dict) or not isinstance(frame,dict) or blob is not None and not isinstance(blob,str) or compressed is not None and (not isinstance(compressed,str) or blob is not None):return False
     if ident!=_room_identity(s,portrait,frame) or not portrait or not ident['patternVersion']:return False
@@ -85,8 +109,8 @@ def store(world,row,portrait,*,prepared=_UNPREPARED):
     try:
         pose=_pose(frame.get('pose'))
         if pose is None:return False
-        packed=None
-        if blob is None and compressed is None:
+        packed=None;compact=None
+        if blob is None and compressed is None and 'interactive' not in row:
             # Refer only to the currently verified exact same body material;
             # room-only accepted intervals may change quilt/workshop seq,
             # never the wardrobe geometry, pose or physical owner.
@@ -97,15 +121,23 @@ def store(world,row,portrait,*,prepared=_UNPREPARED):
             if (old['sha256']!=row['sha256'] or (s.get('_wardrobeCheckpoint') or {}).get('sha256')!=old['sha256'] or
                 old['physicalEpoch']!=frame['epoch'] or old['frameClock']!=clock or old['frameElapsed']!=t or
                 same(old['identity'])!=same(ident) or not _pose_equal(old['pose'],pose)):return False
-            digest=old['sha256'];size=old['bytes']
+            digest=old['sha256'];size=old['bytes'];compact=old.get('interactive')
         else:
             verified=prepare(row) if prepared is _UNPREPARED else prepared
             if not verified or verified[0] is not row or verified[1]!=row['sha256']:return False
-            _,digest,size,packed=verified
+            _,digest,size,packed=verified[:4]
+            if len(verified)==7:
+                ad,pd,anchor=verified[4:]
+                world.db.execute('CREATE TABLE IF NOT EXISTS wardrobe_interactive_anchor (digest TEXT PRIMARY KEY, bytes INTEGER NOT NULL, payload BLOB NOT NULL)')
+                if anchor is not None:world.db.execute('INSERT OR IGNORE INTO wardrobe_interactive_anchor VALUES(?,?,?)',(ad,anchor[1],anchor[0]))
+                known=world.db.execute('SELECT bytes FROM wardrobe_interactive_anchor WHERE digest=?',(ad,)).fetchone()
+                if not known:return False
+                compact=dict(anchorDigest=ad,patchDigest=pd,anchorBytes=known[0])
         # Keep the previous verified material+body boundary if anything fails.
         prior=deepcopy(a.get('physicalFrame'))
         if moving and not physical_state.capture(s,a,{'physicalEpoch':frame['epoch'],'physicalFrame':frame}):return False
         marker=dict(identity=ident,physicalEpoch=frame['epoch'],frameClock=clock,frameElapsed=t,pose=pose,sha256=digest,bytes=size)
+        if compact:marker['interactive']=compact
         try:
             world.db.execute('CREATE TABLE IF NOT EXISTS wardrobe_physical_checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), marker TEXT NOT NULL, payload BLOB NOT NULL)')
             if packed is None:world.db.execute('UPDATE wardrobe_physical_checkpoint SET marker=? WHERE id=1',(_json(marker),))
@@ -143,14 +175,25 @@ def load_current(world,portrait):
     marker=current_marker(world,portrait)
     if marker is None:return None
     item=world.db.execute('SELECT payload FROM wardrobe_physical_checkpoint WHERE id=1').fetchone()
-    return (marker,item[0]) if item else None
+    if not item:return None
+    if marker.get('interactive'):
+        anchor=world.db.execute('SELECT payload FROM wardrobe_interactive_anchor WHERE digest=?',(marker['interactive']['anchorDigest'],)).fetchone()
+        if not anchor:return None
+        return marker,item[0],anchor[0]
+    return marker,item[0]
 
 def decode_current(item):
     """Decode immutable copied content without holding the World lock."""
     if item is None:return None
-    marker,packed=item
+    marker,packed=item[:2]
     try:
         with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:raw=stream.read(LIMIT+1)
+        if marker.get('interactive'):
+            part=marker['interactive'];ad,pd=part['anchorDigest'],part['patchDigest']
+            if len(raw)!=marker['bytes'] or len(raw)>LIMIT or _sha(raw)!=pd or _sha((ad+':'+pd).encode())!=marker['sha256']:return None
+            with gzip.GzipFile(fileobj=io.BytesIO(item[2])) as f:anchor=f.read(LIMIT+1)
+            if len(anchor)!=part['anchorBytes'] or len(anchor)>LIMIT or _sha(anchor)!=ad:return None
+            return dict(sha256=marker['sha256'],frameClock=marker['frameClock'],frameElapsed=marker['frameElapsed'],pose=marker['pose'],interactive=dict(anchorDigest=ad,patchDigest=pd,anchorBlob=anchor.decode(),patchBlob=raw.decode()))
         if len(raw)!=marker['bytes'] or len(raw)>LIMIT or _sha(raw)!=marker['sha256']:return None
         return dict(sha256=marker['sha256'],frameClock=marker['frameClock'],frameElapsed=marker['frameElapsed'],pose=marker['pose'],blob=raw.decode('utf-8'))
     except (TypeError,ValueError,KeyError,OverflowError,OSError,EOFError):return None

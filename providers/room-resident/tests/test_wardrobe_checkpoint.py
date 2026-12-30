@@ -40,6 +40,33 @@ class DurableWardrobe(unittest.TestCase):
                 w.s['wardrobeFitScales']={'different':1.2};self.assertIsNone(wc.read(w,'model'))
                 self.assertFalse(mc.receive(w,ref,portrait_digest='model'))
                 w.s['wardrobeFitScales']={};self.assertIsNotNone(wc.read(w,'model'));self.assertIsNone(wc.read(w,'other'))
+    def test_compact_anchor_and_second_patch_reopen(self):
+        import gzip,base64
+        def pack(value):
+            raw=json.dumps(value).encode()
+            return hashlib.sha256(raw).hexdigest(),base64.b64encode(gzip.compress(raw)).decode(),raw.decode()
+        ad,ap,ab=pack(dict(format='wardrobe-interactive-anchor/1',signature='s',entries=[]))
+        with tempfile.TemporaryDirectory() as t,patch('world.sample',side_effect=lambda s,at:s):
+            path=Path(t)/'compact.db';w,pose=self.fixture(path)
+            for i in range(2):
+                row=self.row(w,pose);row['blob']=None;row['frame']['clock']+=i
+                pd,pp,pb=pack(dict(format='wardrobe-native/1',pattern={'format':'wardrobe-interactive-pattern/1','signature':'s','sequence':i},native={}))
+                root=hashlib.sha256((ad+':'+pd).encode()).hexdigest()
+                row['sha256']=root;row['interactive']=dict(anchorDigest=ad,patchDigest=pd,patchPacked=pp)
+                if not i:
+                    self.assertFalse(wc.store(w,row,'model'))
+                    self.assertIsNone(wc.current_marker(w,'model'))
+                    row['interactive']['anchorPacked']=ap
+                self.assertTrue(wc.store(w,row,'model'));self.assertEqual(wc.read(w,'model')['interactive']['patchBlob'],pb)
+                self.assertEqual(w.db.execute('select count(*) from wardrobe_interactive_anchor').fetchone()[0],1)
+            ref=copy.deepcopy(row);del ref['interactive'];self.assertTrue(wc.store(w,ref,'model'))
+            w.db.commit();state=copy.deepcopy(w.s);w.db.close()
+            with sqlite3.connect(path) as db:
+                w=SimpleNamespace(db=db,s=state);saved=wc.read(w,'model')
+                self.assertEqual(saved['sha256'],root);self.assertEqual(saved['interactive']['anchorBlob'],ab);self.assertEqual(saved['interactive']['patchBlob'],pb)
+                bad=copy.deepcopy(row);bad['interactive']['patchPacked']=ap
+                self.assertFalse(wc.prepare(bad));self.assertFalse(wc.store(w,bad,'model'))
+                self.assertEqual(wc.read(w,'model')['sha256'],root)
     def test_corrupt_blob_stale_frame_and_bad_reference_no_mutation(self):
         with tempfile.TemporaryDirectory() as t,patch('world.sample',side_effect=lambda s,at:s):
             w,pose=self.fixture(Path(t)/'s.db');before=copy.deepcopy(w.s);row=self.row(w,pose)
