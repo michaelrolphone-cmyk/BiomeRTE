@@ -92,6 +92,10 @@ HD static U orderedLeaves(OrderedBatch w,U query,bool emit,U first=0,U stop=0,U 
  }else box=w.a.points[x];
  U slots=w.capacity/w.queries;
  U* cache=w.links[0]+slots*query;
+ // The first window is emitted before any coordinates change. Keep
+ // exactly those CCD probes performed by count in a second unused
+ // successor array. Later windows must probe the updated coordinates.
+ U* probes=w.links[1]+slots*query;
  bool probe=!emit&&!w.shared(),hit=false;
  for(U i=0;i<size;){
    bool cached=emit&&reuse&&count<slots;
@@ -104,7 +108,11 @@ HD static U orderedLeaves(OrderedBatch w,U query,bool emit,U first=0,U stop=0,U 
        ContactPair pair=edge?ContactPair{{x,y,p,q},2,0}:ContactPair{{x,p,q,r},1,0};
        if(!emit){
          if(count<slots)cache[count]=i;
-         if(probe&&!hit)hit=possibleImpact(w.a,pair);
+         if(probe){
+           const bool test=!hit;
+           if(test)hit=possibleImpact(w.a,pair);
+           if(count<slots)probes[count]=test?U(hit):UINT32_MAX;
+         }
        }else if(count>=first){
          U dst=base+(count-first);
          if(w.shared())w.crossPairs[dst]={{pair.ids[0],pair.ids[1],pair.ids[2],pair.ids[3]},pair.split,0,0};
@@ -112,7 +120,8 @@ HD static U orderedLeaves(OrderedBatch w,U query,bool emit,U first=0,U stop=0,U 
            w.selfPairs[dst]=pair;
            // The complete frozen swept test is conservative: no hit on
            // unchanged vertices proves no projection or receipt effect.
-           w.rows[dst].edgeEdge=possibleImpact(w.a,pair)?1:0;
+           w.rows[dst].edgeEdge=cached&&probes[count]!=UINT32_MAX?
+             probes[count]:U(possibleImpact(w.a,pair));
          }
        }
        count++;

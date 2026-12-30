@@ -19,21 +19,28 @@ HD static Bounds capsuleEmptyBounds(){return {{INFINITY,INFINITY,INFINITY},{-INF
 HD static bool capsuleTileAdmitted(CapsuleScene s,CapsuleWorkspace w,U shape,U tile){
  return (!s.admitted||s.admitted[shape])&&overlap(w.tilesBounds[tile],s.bodies[shape].bounds);
 }
+HD static void capsuleEmit(U faces,U shape,U primitive,U count,CapsuleCandidate* row){
+ if(primitive<faces){
+   row[0]={shape,primitive,0,0,0,0,0};
+   if(count==2)row[1]={shape,primitive,1,0,0,0,0};
+ }else row[0]={shape,primitive-faces,2,0,0,0,0};
+}
 HD static U capsuleQuery(CapsuleScene s,U query,CapsuleCandidate* row=nullptr,const Bounds* frozen=nullptr){
  U perShape=s.faces+s.edges;
  U shape=query/perShape,primitive=query%perShape;
  if(s.admitted&&!s.admitted[shape])return 0;
  const CapsuleInput& c=s.bodies[shape];bool sphere=capsuleSphere(c);
- if(primitive<s.faces){
-   if(!overlap(frozen?frozen[primitive]:capsulePrimitiveBounds(s,primitive),c.bounds))return 0;
-   if(row){row[0]={shape,primitive,0,0,0,0,0};if(!sphere)row[1]={shape,primitive,1,0,0,0,0};}
-   return sphere?1:2;
- }
- if(sphere)return 0;
+ if(primitive>=s.faces&&sphere)return 0;
  if(!overlap(frozen?frozen[primitive]:capsulePrimitiveBounds(s,primitive),c.bounds))return 0;
- primitive-=s.faces;
- if(row)row[0]={shape,primitive,2,0,0,0,0};
- return 1;
+ U count=primitive<s.faces&&!sphere?2:1;
+ if(row)capsuleEmit(s.faces,shape,primitive,count,row);
+ return count;
+}
+// Eight words hold the two count bits of each lane in a 128-item tile.
+// The projection order scratch is idle until emission has finished.
+HD static U capsuleCachedCount(const U* mask,U lane){
+ U shift=lane%32,warp=lane/32;
+ return ((mask[warp]>>shift)&1u)+((mask[warp+4]>>shift)&1u);
 }
 HD static U capsuleNodes(CapsuleScene s,CapsuleCandidate row,U* ids){
  if(row.kind==2){ids[0]=s.materialEdges[row.primitive].a;ids[1]=s.materialEdges[row.primitive].b;return 2;}
@@ -106,7 +113,12 @@ __global__ void kCapsuleBroadCount(CapsuleScene s,CapsuleWorkspace w){
  __shared__ U count[128];U lane=threadIdx.x,shape=blockIdx.x/w.tiles,tile=blockIdx.x%w.tiles;
  if(!capsuleTileAdmitted(s,w,shape,tile)){if(!lane)w.counts[blockIdx.x]=0;return;}
  size_t i=size_t(tile)*128+lane,per=size_t(s.faces)+s.edges;
- count[lane]=i<per?capsuleQuery(s,U(size_t(shape)*per+i),nullptr,w.primitives):0;__syncthreads();
+ U n=i<per?capsuleQuery(s,U(size_t(shape)*per+i),nullptr,w.primitives):0;
+ if(w.blocks<=w.capacity/8){
+   U first=__ballot_sync(0xffffffffu,n>0),second=__ballot_sync(0xffffffffu,n==2);
+   if(lane%32==0){U* mask=w.levelOrder+8*blockIdx.x;mask[lane/32]=first;mask[lane/32+4]=second;}
+ }
+ count[lane]=n;__syncthreads();
  for(U k=64;k;k/=2){if(lane<k)count[lane]+=count[lane+k];__syncthreads();}
  if(!lane)w.counts[blockIdx.x]=count[0];
 }
@@ -115,9 +127,11 @@ __global__ void kCapsuleEmit(CapsuleScene s,CapsuleWorkspace w){
  if(w.plan->overflow||!w.counts[blockIdx.x])return;
  __shared__ U scan[128];U lane=threadIdx.x,shape=blockIdx.x/w.tiles,tile=blockIdx.x%w.tiles;
  size_t i=size_t(tile)*128+lane,per=size_t(s.faces)+s.edges;
- U count=i<per?capsuleQuery(s,U(size_t(shape)*per+i),nullptr,w.primitives):0;scan[lane]=count;__syncthreads();
+ U count=w.blocks<=w.capacity/8?capsuleCachedCount(w.levelOrder+8*blockIdx.x,lane):
+   i<per?capsuleQuery(s,U(size_t(shape)*per+i),nullptr,w.primitives):0;
+ scan[lane]=count;__syncthreads();
  for(U d=1;d<128;d*=2){U prior=lane>=d?scan[lane-d]:0;__syncthreads();scan[lane]+=prior;__syncthreads();}
- if(count)capsuleQuery(s,U(size_t(shape)*per+i),w.rows+w.offsets[blockIdx.x]+scan[lane]-count,w.primitives);
+ if(count)capsuleEmit(s.faces,shape,U(i),count,w.rows+w.offsets[blockIdx.x]+scan[lane]-count);
 }
 __global__ void kCapsuleLayers(CapsuleScene s,CapsuleWorkspace w){
  capsuleLayers(s,w);

@@ -1,0 +1,1030 @@
+{
+  "scope": "Linux x86-64 Xeon Platinum 8573C authored quilt controls only. Each cell starts with a cold interval. Exclude sample zero for warm statistics. No enrolled host measurements.",
+  "command": "python3 benchmarks/room-textile-lod.py --authored-supports --count 4 --spacing .06 --cases passive release --binary <binary>",
+  "sha256": {
+    "base": "c8a82faee1daef976ccd7891a2f58871d10f16e8831cf9cc6cf1a593e8ed85cc",
+    "candidate": "5f512730f84d32f3c30f4fe0fae31853ff3200a8adfb266d1b8cc56b7ceb02c3"
+  },
+  "runs": [
+    {
+      "binary": "candidate",
+      "cells": [
+        {
+          "case": "passive",
+          "policy": {
+            "mode": "full"
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 758.14994,
+              "copies": 116,
+              "copyBytes": 1214576,
+              "exclusiveMs": {
+                "descend": 291.74733,
+                "external": 170.83869,
+                "input": 25.79782,
+                "solveContact": 47.49462,
+                "output": 7.85165
+              },
+              "allScopesExclusiveMs": 566.73362
+            },
+            {
+              "wallMs": 266.80584,
+              "copies": 37,
+              "copyBytes": 377504,
+              "exclusiveMs": {
+                "descend": 44.62092,
+                "external": 45.73035,
+                "input": 24.53544,
+                "solveContact": 20.02545,
+                "output": 6.58495
+              },
+              "allScopesExclusiveMs": 144.44674
+            },
+            {
+              "wallMs": 201.26263,
+              "copies": 23,
+              "copyBytes": 232544,
+              "exclusiveMs": {
+                "descend": 18.63107,
+                "external": 33.87608,
+                "input": 28.28077,
+                "solveContact": 12.27341,
+                "output": 13.31928
+              },
+              "allScopesExclusiveMs": 119.21337
+            },
+            {
+              "wallMs": 198.60422,
+              "copies": 34,
+              "copyBytes": 348176,
+              "exclusiveMs": {
+                "descend": 38.7411,
+                "external": 51.44614,
+                "input": 13.14595,
+                "solveContact": 21.4595,
+                "output": 6.51881
+              },
+              "allScopesExclusiveMs": 141.70381
+            }
+          ]
+        },
+        {
+          "case": "passive",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.06
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 417.59487,
+              "copies": 116,
+              "copyBytes": 1214576,
+              "exclusiveMs": {
+                "descend": 147.72885,
+                "external": 122.04747,
+                "input": 28.40282,
+                "solveContact": 16.84828,
+                "output": 9.42046
+              },
+              "allScopesExclusiveMs": 336.33867
+            },
+            {
+              "wallMs": 127.64296,
+              "copies": 37,
+              "copyBytes": 377504,
+              "exclusiveMs": {
+                "descend": 24.24606,
+                "external": 22.33307,
+                "input": 11.89822,
+                "solveContact": 7.66366,
+                "output": 1.05451
+              },
+              "allScopesExclusiveMs": 71.82507
+            },
+            {
+              "wallMs": 180.23563,
+              "copies": 23,
+              "copyBytes": 232544,
+              "exclusiveMs": {
+                "descend": 19.80016,
+                "external": 18.29364,
+                "input": 20.9603,
+                "solveContact": 11.90341,
+                "output": 20.05807
+              },
+              "allScopesExclusiveMs": 97.15665
+            },
+            {
+              "wallMs": 277.46099,
+              "copies": 34,
+              "copyBytes": 348176,
+              "exclusiveMs": {
+                "descend": 34.01898,
+                "external": 41.98756,
+                "input": 22.70238,
+                "solveContact": 16.87006,
+                "output": 15.53596
+              },
+              "allScopesExclusiveMs": 140.44966
+            }
+          ]
+        },
+        {
+          "case": "release",
+          "policy": {
+            "mode": "full"
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 546.44633,
+              "copies": 139,
+              "copyBytes": 1218256,
+              "exclusiveMs": {
+                "descend": 244.83185,
+                "external": 151.54439,
+                "input": 33.49833,
+                "solveContact": 16.32058,
+                "output": 4.23658
+              },
+              "allScopesExclusiveMs": 475.49121
+            },
+            {
+              "wallMs": 183.88901,
+              "copies": 37,
+              "copyBytes": 377504,
+              "exclusiveMs": {
+                "descend": 45.75991,
+                "external": 30.8707,
+                "input": 18.30893,
+                "solveContact": 16.36595,
+                "output": 10.03233
+              },
+              "allScopesExclusiveMs": 139.61043
+            },
+            {
+              "wallMs": 123.80825,
+              "copies": 23,
+              "copyBytes": 232544,
+              "exclusiveMs": {
+                "descend": 47.91995,
+                "external": 14.44498,
+                "input": 15.04518,
+                "solveContact": 7.70118,
+                "output": 5.21151
+              },
+              "allScopesExclusiveMs": 92.72735
+            },
+            {
+              "wallMs": 202.16176,
+              "copies": 34,
+              "copyBytes": 348176,
+              "exclusiveMs": {
+                "descend": 25.83378,
+                "external": 26.41371,
+                "input": 27.25606,
+                "solveContact": 35.75312,
+                "output": 18.70508
+              },
+              "allScopesExclusiveMs": 158.52816
+            }
+          ]
+        },
+        {
+          "case": "release",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.06
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 510.53067,
+              "copies": 139,
+              "copyBytes": 1218256,
+              "exclusiveMs": {
+                "descend": 161.18575,
+                "external": 106.34574,
+                "input": 32.94844,
+                "solveContact": 15.36866,
+                "output": 4.93576
+              },
+              "allScopesExclusiveMs": 333.90852
+            },
+            {
+              "wallMs": 106.58403,
+              "copies": 37,
+              "copyBytes": 377504,
+              "exclusiveMs": {
+                "descend": 24.60092,
+                "external": 17.00227,
+                "input": 9.73761,
+                "solveContact": 2.38691,
+                "output": 2.92678
+              },
+              "allScopesExclusiveMs": 69.75477
+            },
+            {
+              "wallMs": 98.24352,
+              "copies": 23,
+              "copyBytes": 232544,
+              "exclusiveMs": {
+                "descend": 15.92604,
+                "external": 14.13231,
+                "input": 9.81907,
+                "solveContact": 7.8466,
+                "output": 7.09821
+              },
+              "allScopesExclusiveMs": 56.36723
+            },
+            {
+              "wallMs": 104.44838,
+              "copies": 34,
+              "copyBytes": 348176,
+              "exclusiveMs": {
+                "descend": 21.54421,
+                "external": 13.19055,
+                "input": 13.02727,
+                "solveContact": 9.90652,
+                "output": 2.11492
+              },
+              "allScopesExclusiveMs": 66.71661
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "binary": "base",
+      "cells": [
+        {
+          "case": "passive",
+          "policy": {
+            "mode": "full"
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 702.27159,
+              "copies": 160,
+              "copyBytes": 1555664,
+              "exclusiveMs": {
+                "descend": 207.23605,
+                "external": 100.01945,
+                "input": 34.7966,
+                "solveContact": 86.00344,
+                "output": 9.83026
+              },
+              "allScopesExclusiveMs": 469.99259
+            },
+            {
+              "wallMs": 236.21996,
+              "copies": 49,
+              "copyBytes": 470528,
+              "exclusiveMs": {
+                "descend": 14.41614,
+                "external": 32.52332,
+                "input": 22.03464,
+                "solveContact": 37.24917,
+                "output": 7.8136
+              },
+              "allScopesExclusiveMs": 125.64547
+            },
+            {
+              "wallMs": 282.26635,
+              "copies": 31,
+              "copyBytes": 294560,
+              "exclusiveMs": {
+                "descend": 24.44659,
+                "external": 30.66021,
+                "input": 44.24157,
+                "solveContact": 23.55195,
+                "output": 12.4555
+              },
+              "allScopesExclusiveMs": 141.52826
+            },
+            {
+              "wallMs": 346.53452,
+              "copies": 46,
+              "copyBytes": 441200,
+              "exclusiveMs": {
+                "descend": 61.89503,
+                "external": 52.41218,
+                "input": 26.79203,
+                "solveContact": 40.49144,
+                "output": 9.49518
+              },
+              "allScopesExclusiveMs": 215.42852
+            }
+          ]
+        },
+        {
+          "case": "passive",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.06
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 907.10834,
+              "copies": 160,
+              "copyBytes": 1555664,
+              "exclusiveMs": {
+                "descend": 225.51077,
+                "external": 188.64019,
+                "input": 110.89873,
+                "solveContact": 117.61259,
+                "output": 5.0163
+              },
+              "allScopesExclusiveMs": 699.38289
+            },
+            {
+              "wallMs": 149.94073,
+              "copies": 49,
+              "copyBytes": 470528,
+              "exclusiveMs": {
+                "descend": 23.45117,
+                "external": 31.23598,
+                "input": 7.5373,
+                "solveContact": 29.54346,
+                "output": 6.38484
+              },
+              "allScopesExclusiveMs": 104.91435
+            },
+            {
+              "wallMs": 186.68265,
+              "copies": 31,
+              "copyBytes": 294560,
+              "exclusiveMs": {
+                "descend": 15.98282,
+                "external": 14.97341,
+                "input": 16.25375,
+                "solveContact": 22.65103,
+                "output": 16.83304
+              },
+              "allScopesExclusiveMs": 94.19676
+            },
+            {
+              "wallMs": 268.194,
+              "copies": 46,
+              "copyBytes": 441200,
+              "exclusiveMs": {
+                "descend": 44.79465,
+                "external": 38.1754,
+                "input": 24.51439,
+                "solveContact": 20.63776,
+                "output": 10.21254
+              },
+              "allScopesExclusiveMs": 145.96991
+            }
+          ]
+        },
+        {
+          "case": "release",
+          "policy": {
+            "mode": "full"
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 855.18765,
+              "copies": 183,
+              "copyBytes": 1559344,
+              "exclusiveMs": {
+                "descend": 243.75234,
+                "external": 147.5379,
+                "input": 45.95712,
+                "solveContact": 153.65442,
+                "output": 9.68833
+              },
+              "allScopesExclusiveMs": 650.51465
+            },
+            {
+              "wallMs": 213.93015,
+              "copies": 49,
+              "copyBytes": 470528,
+              "exclusiveMs": {
+                "descend": 34.24399,
+                "external": 11.69175,
+                "input": 24.79315,
+                "solveContact": 41.80853,
+                "output": 0.79482
+              },
+              "allScopesExclusiveMs": 117.99178
+            },
+            {
+              "wallMs": 114.59596,
+              "copies": 31,
+              "copyBytes": 294560,
+              "exclusiveMs": {
+                "descend": 7.0206,
+                "external": 33.2103,
+                "input": 11.04996,
+                "solveContact": 16.20613,
+                "output": 3.49276
+              },
+              "allScopesExclusiveMs": 72.88383
+            },
+            {
+              "wallMs": 318.27159,
+              "copies": 46,
+              "copyBytes": 441200,
+              "exclusiveMs": {
+                "descend": 40.16458,
+                "external": 55.76745,
+                "input": 25.26113,
+                "solveContact": 75.04783,
+                "output": 1.6883
+              },
+              "allScopesExclusiveMs": 212.71599
+            }
+          ]
+        },
+        {
+          "case": "release",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.06
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 1121.81537,
+              "copies": 183,
+              "copyBytes": 1559344,
+              "exclusiveMs": {
+                "descend": 333.55681,
+                "external": 225.67315,
+                "input": 42.74095,
+                "solveContact": 199.65804,
+                "output": 0.63353
+              },
+              "allScopesExclusiveMs": 893.68693
+            },
+            {
+              "wallMs": 316.21909,
+              "copies": 49,
+              "copyBytes": 470528,
+              "exclusiveMs": {
+                "descend": 63.01087,
+                "external": 58.19369,
+                "input": 19.05489,
+                "solveContact": 31.38022,
+                "output": 9.25207
+              },
+              "allScopesExclusiveMs": 195.87128
+            },
+            {
+              "wallMs": 292.18473,
+              "copies": 31,
+              "copyBytes": 294560,
+              "exclusiveMs": {
+                "descend": 55.78079,
+                "external": 34.41443,
+                "input": 17.34269,
+                "solveContact": 29.46241,
+                "output": 19.9109
+              },
+              "allScopesExclusiveMs": 167.15104
+            },
+            {
+              "wallMs": 348.53576,
+              "copies": 46,
+              "copyBytes": 441200,
+              "exclusiveMs": {
+                "descend": 51.74496,
+                "external": 73.87716,
+                "input": 26.63339,
+                "solveContact": 53.87849,
+                "output": 1.39056
+              },
+              "allScopesExclusiveMs": 231.45809
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "binary": "base",
+      "cells": [
+        {
+          "case": "passive",
+          "policy": {
+            "mode": "full"
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 1167.8322,
+              "copies": 160,
+              "copyBytes": 1555664,
+              "exclusiveMs": {
+                "descend": 243.99426,
+                "external": 233.47558,
+                "input": 54.87476,
+                "solveContact": 176.7444,
+                "output": 28.52935
+              },
+              "allScopesExclusiveMs": 778.77321
+            },
+            {
+              "wallMs": 287.2804,
+              "copies": 49,
+              "copyBytes": 470528,
+              "exclusiveMs": {
+                "descend": 27.53224,
+                "external": 29.94226,
+                "input": 28.00415,
+                "solveContact": 73.18358,
+                "output": 4.7041
+              },
+              "allScopesExclusiveMs": 179.87192
+            },
+            {
+              "wallMs": 303.6667,
+              "copies": 31,
+              "copyBytes": 294560,
+              "exclusiveMs": {
+                "descend": 33.1223,
+                "external": 20.83533,
+                "input": 39.34012,
+                "solveContact": 11.63806,
+                "output": 14.25537
+              },
+              "allScopesExclusiveMs": 132.49332
+            },
+            {
+              "wallMs": 293.82515,
+              "copies": 46,
+              "copyBytes": 441200,
+              "exclusiveMs": {
+                "descend": 29.30181,
+                "external": 40.2118,
+                "input": 15.94472,
+                "solveContact": 40.10858,
+                "output": 7.23693
+              },
+              "allScopesExclusiveMs": 163.71998
+            }
+          ]
+        },
+        {
+          "case": "passive",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.06
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 1493.17005,
+              "copies": 160,
+              "copyBytes": 1555664,
+              "exclusiveMs": {
+                "descend": 618.75412,
+                "external": 376.2546,
+                "input": 14.72425,
+                "solveContact": 270.43665,
+                "output": 30.86018
+              },
+              "allScopesExclusiveMs": 1383.51563
+            },
+            {
+              "wallMs": 315.89409,
+              "copies": 49,
+              "copyBytes": 470528,
+              "exclusiveMs": {
+                "descend": 75.59078,
+                "external": 47.25518,
+                "input": 12.94055,
+                "solveContact": 46.5687,
+                "output": 6.47675
+              },
+              "allScopesExclusiveMs": 243.20348
+            },
+            {
+              "wallMs": 467.30161,
+              "copies": 31,
+              "copyBytes": 294560,
+              "exclusiveMs": {
+                "descend": 42.03104,
+                "external": 115.1204,
+                "input": 25.58362,
+                "solveContact": 55.82109,
+                "output": 29.89361
+              },
+              "allScopesExclusiveMs": 274.26043
+            },
+            {
+              "wallMs": 398.73342,
+              "copies": 46,
+              "copyBytes": 441200,
+              "exclusiveMs": {
+                "descend": 52.43223,
+                "external": 61.15596,
+                "input": 9.27482,
+                "solveContact": 49.68997,
+                "output": 18.33283
+              },
+              "allScopesExclusiveMs": 200.30768
+            }
+          ]
+        },
+        {
+          "case": "release",
+          "policy": {
+            "mode": "full"
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 1091.78829,
+              "copies": 183,
+              "copyBytes": 1559344,
+              "exclusiveMs": {
+                "descend": 297.40327,
+                "external": 219.86319,
+                "input": 62.94412,
+                "solveContact": 155.60367,
+                "output": 16.7608
+              },
+              "allScopesExclusiveMs": 848.81442
+            },
+            {
+              "wallMs": 235.00784,
+              "copies": 49,
+              "copyBytes": 470528,
+              "exclusiveMs": {
+                "descend": 33.74908,
+                "external": 38.68717,
+                "input": 14.03173,
+                "solveContact": 44.42315,
+                "output": 5.50704
+              },
+              "allScopesExclusiveMs": 161.27411
+            },
+            {
+              "wallMs": 167.53768,
+              "copies": 31,
+              "copyBytes": 294560,
+              "exclusiveMs": {
+                "descend": 28.93727,
+                "external": 19.99326,
+                "input": 13.20651,
+                "solveContact": 26.74744,
+                "output": 6.10058
+              },
+              "allScopesExclusiveMs": 102.72471
+            },
+            {
+              "wallMs": 229.03633,
+              "copies": 46,
+              "copyBytes": 441200,
+              "exclusiveMs": {
+                "descend": 50.96203,
+                "external": 33.15725,
+                "input": 27.38869,
+                "solveContact": 40.16511,
+                "output": 1.86228
+              },
+              "allScopesExclusiveMs": 160.07006
+            }
+          ]
+        },
+        {
+          "case": "release",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.06
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 813.22823,
+              "copies": 183,
+              "copyBytes": 1559344,
+              "exclusiveMs": {
+                "descend": 235.85472,
+                "external": 242.84619,
+                "input": 14.8476,
+                "solveContact": 165.37089,
+                "output": 17.59555
+              },
+              "allScopesExclusiveMs": 710.78195
+            },
+            {
+              "wallMs": 194.09898,
+              "copies": 49,
+              "copyBytes": 470528,
+              "exclusiveMs": {
+                "descend": 31.89819,
+                "external": 38.08299,
+                "input": 9.8926,
+                "solveContact": 45.42296,
+                "output": 12.28429
+              },
+              "allScopesExclusiveMs": 142.10471
+            },
+            {
+              "wallMs": 401.56215,
+              "copies": 31,
+              "copyBytes": 294560,
+              "exclusiveMs": {
+                "descend": 37.07223,
+                "external": 124.05016,
+                "input": 24.467,
+                "solveContact": 24.88107,
+                "output": 11.54143
+              },
+              "allScopesExclusiveMs": 243.17884
+            },
+            {
+              "wallMs": 280.2562,
+              "copies": 46,
+              "copyBytes": 441200,
+              "exclusiveMs": {
+                "descend": 28.12458,
+                "external": 32.49085,
+                "input": 30.74792,
+                "solveContact": 38.64382,
+                "output": 10.32895
+              },
+              "allScopesExclusiveMs": 144.93649
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "binary": "candidate",
+      "cells": [
+        {
+          "case": "passive",
+          "policy": {
+            "mode": "full"
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 550.27776,
+              "copies": 116,
+              "copyBytes": 1214576,
+              "exclusiveMs": {
+                "descend": 174.84677,
+                "external": 108.13235,
+                "input": 16.62438,
+                "solveContact": 30.01282,
+                "output": 3.47595
+              },
+              "allScopesExclusiveMs": 362.23061
+            },
+            {
+              "wallMs": 255.25357,
+              "copies": 37,
+              "copyBytes": 377504,
+              "exclusiveMs": {
+                "descend": 37.67945,
+                "external": 31.38152,
+                "input": 7.40246,
+                "solveContact": 27.03636,
+                "output": 31.23642
+              },
+              "allScopesExclusiveMs": 149.59851
+            },
+            {
+              "wallMs": 156.91792,
+              "copies": 23,
+              "copyBytes": 232544,
+              "exclusiveMs": {
+                "descend": 21.59279,
+                "external": 16.1062,
+                "input": 22.49821,
+                "solveContact": 7.49034,
+                "output": 5.85975
+              },
+              "allScopesExclusiveMs": 81.382
+            },
+            {
+              "wallMs": 209.29794,
+              "copies": 34,
+              "copyBytes": 348176,
+              "exclusiveMs": {
+                "descend": 23.59877,
+                "external": 30.33248,
+                "input": 25.08154,
+                "solveContact": 23.56105,
+                "output": 5.37355
+              },
+              "allScopesExclusiveMs": 114.18937
+            }
+          ]
+        },
+        {
+          "case": "passive",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.06
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 446.47144,
+              "copies": 116,
+              "copyBytes": 1214576,
+              "exclusiveMs": {
+                "descend": 150.75938,
+                "external": 131.4056,
+                "input": 26.21556,
+                "solveContact": 24.09091,
+                "output": 8.2489
+              },
+              "allScopesExclusiveMs": 365.30707
+            },
+            {
+              "wallMs": 165.09079,
+              "copies": 37,
+              "copyBytes": 377504,
+              "exclusiveMs": {
+                "descend": 17.2213,
+                "external": 33.20246,
+                "input": 23.0688,
+                "solveContact": 2.84094,
+                "output": 9.64153
+              },
+              "allScopesExclusiveMs": 95.43097
+            },
+            {
+              "wallMs": 186.2882,
+              "copies": 23,
+              "copyBytes": 232544,
+              "exclusiveMs": {
+                "descend": 12.73503,
+                "external": 20.11111,
+                "input": 28.92772,
+                "solveContact": 10.72753,
+                "output": 8.73735
+              },
+              "allScopesExclusiveMs": 88.91156
+            },
+            {
+              "wallMs": 203.51518,
+              "copies": 34,
+              "copyBytes": 348176,
+              "exclusiveMs": {
+                "descend": 38.57046,
+                "external": 13.41292,
+                "input": 22.60257,
+                "solveContact": 12.87314,
+                "output": 5.72582
+              },
+              "allScopesExclusiveMs": 95.43252
+            }
+          ]
+        },
+        {
+          "case": "release",
+          "policy": {
+            "mode": "full"
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 469.64309,
+              "copies": 139,
+              "copyBytes": 1218256,
+              "exclusiveMs": {
+                "descend": 130.90525,
+                "external": 133.14818,
+                "input": 17.0191,
+                "solveContact": 39.00823,
+                "output": 6.28256
+              },
+              "allScopesExclusiveMs": 348.10196
+            },
+            {
+              "wallMs": 178.14459,
+              "copies": 37,
+              "copyBytes": 377504,
+              "exclusiveMs": {
+                "descend": 24.62436,
+                "external": 31.59216,
+                "input": 22.67707,
+                "solveContact": 8.40657,
+                "output": 10.45729
+              },
+              "allScopesExclusiveMs": 101.80893
+            },
+            {
+              "wallMs": 105.81461,
+              "copies": 23,
+              "copyBytes": 232544,
+              "exclusiveMs": {
+                "descend": 22.38221,
+                "external": 9.04349,
+                "input": 12.23064,
+                "solveContact": 9.39555,
+                "output": 3.53093
+              },
+              "allScopesExclusiveMs": 58.32557
+            },
+            {
+              "wallMs": 355.13383,
+              "copies": 34,
+              "copyBytes": 348176,
+              "exclusiveMs": {
+                "descend": 48.21087,
+                "external": 52.08822,
+                "input": 126.48985,
+                "solveContact": 32.65251,
+                "output": 12.12574
+              },
+              "allScopesExclusiveMs": 281.43576
+            }
+          ]
+        },
+        {
+          "case": "release",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.06
+          },
+          "advancedS": 0.08888888888888889,
+          "accepted": 4,
+          "samples": [
+            {
+              "wallMs": 527.69374,
+              "copies": 139,
+              "copyBytes": 1218256,
+              "exclusiveMs": {
+                "descend": 193.89442,
+                "external": 146.44714,
+                "input": 31.65455,
+                "solveContact": 30.02483,
+                "output": 8.12058
+              },
+              "allScopesExclusiveMs": 439.22443
+            },
+            {
+              "wallMs": 290.78448,
+              "copies": 37,
+              "copyBytes": 377504,
+              "exclusiveMs": {
+                "descend": 47.79546,
+                "external": 30.00688,
+                "input": 96.70826,
+                "solveContact": 14.45249,
+                "output": 4.92856
+              },
+              "allScopesExclusiveMs": 206.32405
+            },
+            {
+              "wallMs": 111.07724,
+              "copies": 23,
+              "copyBytes": 232544,
+              "exclusiveMs": {
+                "descend": 14.50854,
+                "external": 30.5508,
+                "input": 12.68356,
+                "solveContact": 15.11562,
+                "output": 2.03837
+              },
+              "allScopesExclusiveMs": 79.90391
+            },
+            {
+              "wallMs": 150.16083,
+              "copies": 34,
+              "copyBytes": 348176,
+              "exclusiveMs": {
+                "descend": 24.25429,
+                "external": 43.54901,
+                "input": 26.64916,
+                "solveContact": 7.16249,
+                "output": 3.39589
+              },
+              "allScopesExclusiveMs": 111.58316
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

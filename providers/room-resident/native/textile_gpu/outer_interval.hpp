@@ -206,7 +206,10 @@ struct NativeOuter {
    auto& owner=coupled?coupled->shared:w;
    const DrivenWork* d=owner.drivenInputs.n?owner.drivenResult.data:nullptr;
    if(!prefix){
-     if(coupled){owner.links.copy(owner.initialLinks);coupled->gather(true);}
+     if(coupled){
+       owner.links.copy(owner.initialLinks);
+       if(owner.drivenInputs.n)coupled->gather(true);
+     }
      d=owner.queueDriven(from,to,coupled?coupled->joinedP.data:nullptr);
    }
    std::vector<Reply> x;
@@ -242,7 +245,12 @@ struct NativeOuter {
 #endif
    }
    const double* potential=nullptr;
-   if(coupled){coupled->gather(false);potential=coupled->shared.queueLinkPotential(seconds,coupled->joinedP.data);}
+   if(coupled){
+     if(coupled->shared.links.n){
+       coupled->gather(false);
+       potential=coupled->shared.queueLinkPotential(seconds,coupled->joinedP.data);
+     }
+   }
    else potential=w.queueLinkPotential(seconds);
    OuterWorkFinish finish{d,potential,start,trialWork.data};
 #ifdef __CUDACC__

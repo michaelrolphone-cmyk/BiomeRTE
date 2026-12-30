@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {contactOrderIdentity,exportContactOrder,importContactOrder} from '../web/textile_contact.js';
 import {panel,V} from '../web/textile_mesh.js';
 import {PRESETS} from '../web/textile_presets.js';
 import {stepClothAsync,constraints} from '../web/textile_physics.js';
@@ -65,6 +66,15 @@ test('local references follow committed pose across rejection, replay and negoti
    assert.equal(other.stateHash,r.stateHash);assert.equal(pending.toString('base64'),r.checkpoint.stateBytes);
    assert.deepEqual(other.sensory,r.sensory);
    if(!advertise)delete r.localReferences;
+   if(parent.seq&&advertise){
+     const renderState=JSON.parse(pending),prior=JSON.parse(base);
+     for(const [i,row] of renderState.meshes.entries()){
+       assert.deepEqual(row.contactOrder,prior.meshes[i].contactOrder);
+       delete row.contactOrder;row.orderParent=true;
+     }
+     return {mode:'local-physical-candidate',session:q.session,receipt:r,
+       rendererCodec:q.rendererCodec,renderState,checkpoint:{seq:r.seq,stateHash:r.stateHash}};
+   }
    return {mode:'local-physical-candidate',session:q.session,receipt:r,checkpoint:r.checkpoint};
  },r=>{if(r.mode==='local')faults.push(r.reason);});
  const run=(reject=false)=>stepClothAsync([m],[],[],[],{...opts,
@@ -73,9 +83,12 @@ test('local references follow committed pose across rejection, replay and negoti
  const full=localPhysicalInput([m],[],[],opts,'cold').localPhysical.skin;
  await run();
  assert.equal(JSON.stringify(packets[0]),JSON.stringify(full));
- const accepted=parent.stateHash;
+ const accepted=parent.stateHash,order=contactOrderIdentity(m);
+ assert.ok(order);
  p[0].x=-0;body.sweepRevision={};
  await assert.rejects(run(true),/independent endpoint rejected/);
+ assert.equal(profile.localClient.orderReuseCount,1);
+ assert.equal(contactOrderIdentity(m),order);
  assert.equal(profile.endpointMs,endpointTimes[1]);
  for(const name of ['prepareMs','encodeMs','proposalRoundTripMs','decodeMs','adoptMs','rollbackOrderMs','finishRoundTripMs'])
    assert.ok(Number.isFinite(profile.localClient[name])&&profile.localClient[name]>=0,name);
@@ -84,6 +97,8 @@ test('local references follow committed pose across rejection, replay and negoti
  assert.ok(Object.is(physicalValues(packets[1].p,9)[0],-0));
  await run();
  assert.deepEqual(packets[2],packets[1]);
+ assert.equal(profile.localClient.orderReuseCount,1);
+ assert.equal(contactOrderIdentity(m),order);
  body.prev[0].x=-0;body.sweepRevision={};advertise=false;
  await run();
  assert.deepEqual(packets[3],{});
@@ -93,6 +108,15 @@ test('local references follow committed pose across rejection, replay and negoti
  assert.equal(checks,5);
  assert.equal(profile.endpointMs,endpointTimes[4]);
  assert.equal(parent.seq,4);
+ advertise=true;
+ const replaced=contactOrderIdentity(m);
+ importContactOrder(m,constraints,exportContactOrder(m));
+ assert.notEqual(contactOrderIdentity(m),replaced);
+ await run();
+ assert.equal(profile.localClient.orderReuseCount,0); // new local owner
+ await run();
+ assert.equal(profile.localClient.orderReuseCount,1);
+ assert.deepEqual(faults,[]);
  driver.invalidate();
 });
 

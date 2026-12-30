@@ -231,14 +231,17 @@ export class LocalPhysicalDriver {
      end('decodeMs',tick);
      // Caller must run original validateEndpoint after provisional
      // numerical adoption and before requesting actual host acceptance.
-     let adopted=false,settled=false,prior;
+     // adopt() runs on the returned candidate. Capture the accepted rows
+     // belonging to this proposal, never a later driver's mutable head.
+     const acceptedRows=this.hash===r.previousHash?this.last:null;
+     let adopted=false,settled=false,prior,retain;
      return {
        adopt(){
          const t=start();
          try{
            const tokens=meshes.map((m,i)=>parent?.meshes[i]?.orderIdentity===contactOrderIdentity(m)?parent?.meshes[i]?.orderIdentity:null);
-           prior=meshes.map((m,i)=>tokens[i]&&this.last?.[i]?this.last[i].contactOrder:exportContactOrder(m));adopted=true;
-           const retain=tokens.map((token,i)=>token&&d[i].row.contactOrder===prior[i]?token:null);
+           prior=meshes.map((m,i)=>tokens[i]&&acceptedRows?.[i]?acceptedRows[i].contactOrder:exportContactOrder(m));adopted=true;
+           retain=tokens.map((token,i)=>token&&d[i].row.contactOrder===prior[i]?token:null);
            end('orderPrepareMs',t);
            if(input.localPhysical.crossClock!=null)adoptCrossClock(d,retain);
            else adoptTextileSession(d,handles,seams,r,prior,retain,profile);
@@ -248,7 +251,9 @@ export class LocalPhysicalDriver {
        rollback(){
          const t=start();
          try{
-           if(adopted)for(const [i,m] of meshes.entries())importContactOrder(m,constraints,prior[i]);
+           if(adopted)for(const [i,m] of meshes.entries()){
+             if(!retain?.[i]||!retainContactOrder(m,retain[i]))importContactOrder(m,constraints,prior[i]);
+           }
            adopted=false;
          }finally{end('rollbackOrderMs',t);}
        },

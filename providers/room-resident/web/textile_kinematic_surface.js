@@ -137,19 +137,47 @@ export function posedSkinWinding(body,q,t=1){
 // Declarative equivalent of the native moving surface callback. Only
 // callbacks constructed here have an exact device representation.
 const deviceProjectors=new WeakMap(),signedSkin=new WeakSet(),preparedOrders=new WeakMap();
-export function bindOrientedClosedSkin(body){
- // The orientation and closure are the caller's physical evidence,
- // not inferred from an arbitrary callback or single surface normal.
- // Verify closed consistently oriented authored boundary.
- const edges=new Map();
- for(const face of body.faces)for(let j=0;j<3;j++){
-   const a=face[j],b=face[(j+1)%3],key=a<b?a+','+b:b+','+a;
-   const row=edges.get(key)??[0,0];row[a<b?0:1]++;edges.set(key,row);
+// Moving poses and interpolated retry intervals share the authored faces.
+// A mutable face array alone cannot prove closure. Keep both the exact
+// addresses and the face objects used by the incident-normal lists.
+const closedSurfaces=new WeakMap(),incidentSurfaces=new WeakMap();
+function closedSurface(faces,vertices){
+ const old=closedSurfaces.get(faces);
+ if(old&&old.vertices===vertices&&old.rows.length===faces.length){
+   let i=0;
+   for(;i<faces.length;i++){
+     const f=faces[i],k=3*i;
+     if(f!==old.rows[i]||f.length!==3||f[0]!==old.ids[k]||f[1]!==old.ids[k+1]||f[2]!==old.ids[k+2])break;
+   }
+   if(i===faces.length)return old;
  }
- if([...edges.values()].some(([a,b])=>a!==1||b!==1))throw Error('Signed skin is not a consistently oriented closed surface');
- const volume=body.faces.reduce((v,[a,b,c])=>v+body.p[a].dot(V().crossVectors(body.p[b],body.p[c])),0);
+ const ids=new Uint32Array(3*faces.length);
+ const edges=new Map();
+ for(let i=0;i<faces.length;i++){
+   const face=faces[i];
+   if(face.length!==3)throw Error('Invalid signed skin face');
+   for(let j=0;j<3;j++){
+     const a=face[j],b=face[(j+1)%3];
+     if(!Number.isInteger(a)||a<0||a>=vertices)throw Error('Invalid signed skin vertex');
+     ids[3*i+j]=a;
+     const key=a<b?a+','+b:b+','+a;
+     const row=edges.get(key)??[0,0];row[a<b?0:1]++;edges.set(key,row);
+   }
+ }
+ for(const [a,b] of edges.values())if(a!==1||b!==1)throw Error('Signed skin is not a consistently oriented closed surface');
+ const proof={vertices,ids,rows:faces.slice()};
+ closedSurfaces.set(faces,proof);
+ return proof;
+}
+export function bindOrientedClosedSkin(body){
+ // Closure is topological. Outward orientation depends on the current
+ // geometry and must be measured even when all addresses still match.
+ const proof=closedSurface(body.faces,body.p.length),cross=V();
+ const volume=body.faces.reduce((v,[a,b,c])=>v+body.p[a].dot(cross.crossVectors(body.p[b],body.p[c])),0);
  if(!(volume>0))throw Error('Signed skin has no measured outward orientation');
+ if(incidentSurfaces.get(body.contactIncident)!==proof)body.contactIncident=null;
  bindExteriorContact(body,(_,n)=>n,(q,t)=>posedSkinWinding(body,q,t)>.5);
+ incidentSurfaces.set(body.contactIncident,proof);
  signedSkin.add(body);return body;
 }
 // A complete colocated packet already carries the immutable primitive

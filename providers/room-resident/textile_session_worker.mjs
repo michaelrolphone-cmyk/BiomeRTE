@@ -233,6 +233,10 @@ function restoreFine(saved){
  if(!localFine)return;
  if(!Array.isArray(saved.fine)||saved.fine.length!==localFine.length)fail('Missing accepted fine checkpoint');
  for(const [i,d] of localFine.entries())if(d){
+   // The private dense chart is read-only between commits. Equal binary64
+   // histories retain the exact input object, including after a rejection.
+   // prepareFine can then reuse its resident initial buffer (mode 2).
+   if(accepted&&saved.fine[i]===accepted.fine[i]){add('counts','fineParentReuses');continue;}
    d.initial=Array.from(decode(saved.fine[i],d.dense.faces.length*3));d.dense.relaxedStrain=d.initial;
    const sh=constraints(d.dense);for(let j=0;j<sh.tris.length;j++)for(let k=0;k<3;k++)sh.tris[j].q[k]=d.initial[j*3+k];
  }else if(saved.fine[i]!==null)fail('Wrong accepted fine topology');
@@ -262,8 +266,19 @@ function localOptions(input){
      equalOrder(order.triangles,prior.order.triangles)&&equalOrder(order.edges,prior.order.edges);
    if(!sameOrder||prior.p!==skin.p||prior.prev!==skin.prev){
      preparedSkin=null;
-     const n=localSkin.p.length,a=decode(skin.p,n*3),b=skin.p===skin.prev?a:decode(skin.prev,n*3);
-     for(let i=0;i<n;i++){localSkin.p[i].fromArray(a,i*3);localSkin.prev[i].fromArray(b,i*3);}
+     // The previous endpoint of a moving sweep is usually the exact
+     // current endpoint of the prepared sweep. Copy it before overwriting
+     // p, including when an earlier proposal was discarded.
+     const n=localSkin.p.length,keepCurrent=prior?.p===skin.p;
+     const keepPrevious=prior?.prev===skin.prev,shift=!keepPrevious&&prior?.p===skin.prev;
+     const a=keepCurrent?null:decode(skin.p,n*3);
+     const b=keepPrevious||shift?null:skin.p===skin.prev?a:decode(skin.prev,n*3);
+     if(shift)add('counts','skinEndpointShifts');
+     for(let i=0;i<n;i++){
+       if(shift)localSkin.prev[i].copy(localSkin.p[i]);
+       else if(b)localSkin.prev[i].fromArray(b,i*3);
+       if(a)localSkin.p[i].fromArray(a,i*3);
+     }
      localSkin.sweepRevision={};
      let identity=prior?.identity;
      if(!sameOrder){
@@ -271,9 +286,9 @@ function localOptions(input){
          {version:1,topology:localSkin.orderTopology,triangles:order.triangles,edges:order.edges}));
      }else add('counts','skinOrderReuses');
      if(localSkin.signed)measure('orientation',()=>bindOrientedClosedSkin(localSkin));
-     preparedSkin={p:skin.p,prev:skin.prev,order,identity};
+     preparedSkin={p:skin.p,prev:skin.prev,order,identity,project:kinematicSurfaceProjector(localSkin,constraints)};
    }else add('counts','skinSweepReuses');
-   contact=kinematicSurfaceProjector(localSkin,constraints);
+   contact=preparedSkin.project;
  }
  return {captureMaterialSubsteps:capture,deviceFineHistory:fines,compactDeviceFineHistory:!!d.compact,
          physicalContact:contact,physicalContactEachSweep:!!d.physicalContactEachSweep};
@@ -348,11 +363,24 @@ function losslessDelta(b){
 // Keep the same canonical bytes, including JSON escaping and UTF-8 offsets.
 // Only commit may change the range usable by the next proposal.
 let acceptedSeed;
+// savedOrder owns an immutable export for exactly one material order.
+// Serialize its large nested index lists once. Dynamic mesh fields still
+// use the original sorted JSON encoding, including numeric object keys.
+const canonicalOrders=new WeakMap();
+function canonicalMesh(row){
+ const {contactOrder,contactEstimate,contactNodes,...rest}=row;
+ if(!contactOrder)return stable(row);
+ let packed=canonicalOrders.get(contactOrder);
+ if(packed===undefined){packed=stable(contactOrder);canonicalOrders.set(contactOrder,packed);}
+ else add('counts','canonicalOrderReuses');
+ // Alphabetical field boundaries are fixed by snapshot().
+ return stable({contactEstimate,contactNodes}).slice(0,-1)+',"contactOrder":'+packed+','+stable(rest).slice(1);
+}
 function localCheckpoint(state){
  const reusable=acceptedSeed&&accepted.seedInput===state.seedInput?acceptedSeed:null;
- const {seedInput,shapes,...before}=state;
+ const {seedInput,shapes,meshes,...before}=state;
  // Sorted state keys are fine, handles, meshes, seedInput, shapes.
- const prefix=Buffer.from(stable(before).slice(0,-1)+',"seedInput":');
+ const prefix=Buffer.from(stable(before).slice(0,-1)+',"meshes":['+meshes.map(canonicalMesh).join(',')+'],"seedInput":');
  const tail=Buffer.from(',"shapes":'+stable(shapes)+'}');
  const seed=reusable?acceptedBytes.subarray(reusable.at,reusable.at+reusable.count):Buffer.from(stable(seedInput));
  const bytes=Buffer.concat([prefix,seed,tail]);
