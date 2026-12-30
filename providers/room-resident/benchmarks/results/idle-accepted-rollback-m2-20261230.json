@@ -1,0 +1,19 @@
+{
+  "actualEnrolledMacM2": true,
+  "pausedParent": true,
+  "uncommittedMovingCandidateMs": 1145.4,
+  "restoreMs": 6014.6,
+  "digestMatched": true,
+  "materialEntriesExact": true,
+  "nativeExact": true,
+  "poseExact": true,
+  "controllerExactWithDocumentedMonotonicTimeRebind": true,
+  "clockRebindEqual": true,
+  "bodyCrossings": 0,
+  "selfCrossings": 0,
+  "interarticleCrossings": 0,
+  "accepted": true,
+  "checked": true,
+  "neutralTests": 3,
+  "nativeCatalogClosureChanged": false
+}
