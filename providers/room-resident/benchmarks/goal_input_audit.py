@@ -19,10 +19,12 @@ else:
 from benchmarks.grounding_replay import observation
 import brain
 import quinn_config
+import resident_prompt
+import thought_budget
 
 
-def audit(case):
-    config = quinn_config.default()
+def audit(case, config=None):
+    config = config or quinn_config.default()
     lane = next(l for l in config['lanes'] if l['id'] == 'critical')
     with cases.session('independent-' + case) as s:
         board, setup, bundle = cases.prepare(s, case, config, lane)
@@ -34,6 +36,10 @@ def audit(case):
         settings = dict(model=config['model'], slot=False, vision=True, personality='')
         body, guide, ctx, parts = brain.resident_payload(settings, obs, None, None,
             bundle['screen'], config['model'], SimpleNamespace(data=s.world.media_data))
+        # Apply the same initial selection as a single, explicit waking
+        # lane. Further tokenizer-driven reductions require a loaded model.
+        reserve=lane['outputTokens'] or lane['reasoningTokens']+thought_budget.FINAL_RESERVE
+        ctx=resident_prompt.project(ctx,max(0,lane['contextTokens']-reserve)*3)
         packet, _ = brain.resident_wire(body, guide, ctx, parts)
         view, _ = observation(packet)  # Parses JSON and expands resident_wire_compact tables.
         images = [sha256(base64.b64decode(p['image_url']['url'].split(',',1)[1], validate=True)).hexdigest()
@@ -110,6 +116,10 @@ def compare(before, after):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compare', nargs=2, type=Path)
-    paths = parser.parse_args().compare
-    result = compare(*(json.loads(path.read_text()) for path in paths)) if paths else [audit(c) for c in cases.CASES]
+    parser.add_argument('--config', type=Path, help='Exported Quinn configuration or desired.json')
+    args=parser.parse_args()
+    paths=args.compare
+    source=json.loads(args.config.read_text()) if args.config else quinn_config.default()
+    config=quinn_config.validate(source.get('config', source))
+    result = compare(*(json.loads(path.read_text()) for path in paths)) if paths else [audit(c,config) for c in cases.CASES]
     print(json.dumps(result, indent=2))

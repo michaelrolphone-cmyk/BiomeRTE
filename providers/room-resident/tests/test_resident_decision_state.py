@@ -158,3 +158,36 @@ class DecisionState(unittest.TestCase):
         self.assertIn(packages[-1],page['android']['apps'])
         comp=read(page)['decisionEvidence']['android']['goalComparison']
         self.assertEqual(comp['focusComparison'],{packages[-1]:'not focused'})
+
+    def test_unquoted_matched_display_does_not_backfill_the_requested_app(self):
+        # Preserve the observed incident's important structure without copying
+        # private exchanges. Only the system and observation roles are present.
+        import sqlite3
+        import resident_grounding
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE messages(id,sender,body)')
+        rows=[(1,'owner','Inspect the Atlas collection'),(2,'resident','Collection is open'),
+              (3,'resident','Already filed the card')]
+        db.executemany('INSERT INTO messages VALUES(?,?,?)',rows)
+        stamps=[dict(bounds=[5,i*100,800,i*100+60],sha256=hashlib.sha256(t.encode()).hexdigest())
+                for i,_,t in rows]
+        name='sample.destination'
+        ui=phone_control.observation(dict(self.ui,view='e'*64,device='play',captureState='current',
+            roomVisibleTextFingerprints=stamps,apps=[name],appIdentities=[dict(
+                package=name,label='Atlas',source=phone_control.APP_IDENTITY_SOURCE)],
+            focusWindow=dict(package=phone_control.ROOM,kind='resumed-activity',
+                             resumedPackage=phone_control.ROOM,windowId=4)))
+        ctx=dict(android=ui,roomScreenEvidence=resident_grounding.room_screen_evidence(db,ui),
+                 novaGoal=dict(id='x',state='yielded',revision=1,goal=rows[0][2]),
+                 sensorimotorRouting=dict(mode='sensenova',delegatedAffordances=dict(androidActions=['open'])))
+        body,_=brain.resident_wire({}, 'editable', ctx, [])
+        self.assertEqual([m['role'] for m in body['messages']],['system','user'])
+        wire=expand(json.loads(cd.observation_content(body['messages'])))
+        self.assertNotIn('reportedRoomSpeech',wire)
+        self.assertEqual(len(wire['roomScreenEvidence']['matches']),3)
+        phone=wire['decisionEvidence']['android']
+        self.assertEqual(phone['knownInteractiveNodeIndices'],[])
+        self.assertEqual(phone['goalComparison']['focusComparison'],{name:'not focused'})
+        self.assertEqual(phone['goalComparison']['availableToSenseNova'],['open'])
+        self.assertNotIn('delivery',wire['decisionEvidence']['delegation'])
