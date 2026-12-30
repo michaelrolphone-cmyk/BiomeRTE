@@ -18,7 +18,7 @@ import brain
 import phone_control as pc
 import resident_nova
 import sensenova_android as nova
-from android import handset
+from android import handset, interaction_proof
 from resident_action_evidence import Evidence
 from world import World
 
@@ -196,11 +196,34 @@ class Continuity(unittest.TestCase):
     def test_normal_runtime_permissions_are_user_interface_choices(self):
         package = "com.android.permissioncontroller"
         focus = dict(FOCUS, package=package, resumedPackage=package, windowType=1, kind="resumed-activity")
+        tap=dict(x=300,y=520)
         for label in ("While using the app","Only this time","Don't allow"):
-            ui = pc.observation(sample(self.at, focus, nodes=[dict(OPTIONS[1],label=label)]))
-            self.assertTrue(nova.authorize_measured_operation(ui,"tap",dict(x=300, y=520)))
-            self.assertFalse(pc.resident_effect_safe(dict(ui,physical=True),"tap",dict(x=300, y=520)))
-            self.assertFalse(pc.resident_effect_safe(dict(ui,sensitive=True),"tap",dict(x=300, y=520)))
+            with self.subTest(label=label):
+                nodes=[dict(OPTIONS[1],label=label)]
+                play=pc.observation(sample(self.at,focus,nodes=nodes))
+                physical=pc.observation(sample(self.at,focus,nodes=nodes,device="physical",physical=True))
+                self.assertTrue(nova.authorize_measured_operation(play,"tap",tap))
+                self.assertIsNotNone(interaction_proof.public_mapping(play,[720,1280]))
+                self.assertIsNotNone(interaction_proof.public_mapping(physical,[720,1280]))
+                if label=="Don't allow":
+                    self.assertTrue(nova.authorize_measured_operation(physical,"tap",tap))
+                else:
+                    self.assertFalse(pc.resident_effect_safe(physical,"tap",tap))
+                    with self.assertRaisesRegex(ValueError,"protected device"):
+                        nova.authorize_measured_operation(physical,"tap",tap)
+                for ui in (play,physical):
+                    self.assertFalse(pc.resident_effect_safe(dict(ui,sensitive=True),"tap",tap))
+
+    def test_contradictory_device_pair_never_grants_native_mapping(self):
+        for device,physical in (("play",True),("physical",False)):
+            with self.subTest(device=device,physical=physical):
+                packet=sample(self.at,device=device,physical=physical)
+                ui=pc.observation(packet)
+                # Device consistency is measured at the actual native proof
+                # and readiness boundary, not inferred from a permission label.
+                self.assertIsNone(interaction_proof.public_mapping(ui,[720,1280]))
+                self.pair(packet,self.at)
+                self.assertFalse(nova.readiness(self.service,self.at)["matched"])
 
     def test_both_launcher_projections_are_distinct_from_actual_receipts(self):
         for y, pixel in ((495, [613,633]), (772, [613,987])):

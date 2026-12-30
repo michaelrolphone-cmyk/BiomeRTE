@@ -7,6 +7,7 @@ import hashlib
 import json
 import time
 import uuid
+from unittest.mock import patch
 
 import handset
 import live_capture
@@ -63,7 +64,25 @@ def qualify_fields(args, phone):
                 return info
             (node,) = [n for n in ui["nodes"] if n["editable"] and n.get("hint") == hint]
             tap = dict(action="phone", target="tap", view=ui["view"], input=dict(x=node["x"], y=node["y"]))
-            handset.verify_window(phone.adb, state, state["nativeComponent"], command=tap)
+            # Inspect the exact fresh state already constructed by the
+            # production pre-tap check; never capture a second, different
+            # frame to diagnose a rejected comparison. Only field names are
+            # retained (no labels, text, frame pixels or field values).
+            fresh_seen=[]
+            native_observation=handset.observation
+            def measured_observation(*args,**kwargs):
+                fresh=native_observation(*args,**kwargs)
+                fresh_seen.append(fresh)
+                return fresh
+            try:
+                with patch.object(handset,"observation",side_effect=measured_observation):
+                    handset.verify_window(phone.adb, state, state["nativeComponent"], command=tap)
+            except handset.Declined:
+                report.setdefault("preTapWindowMismatch",[]).append(dict(
+                    freshCompared=bool(fresh_seen),
+                    fields=[field for field in ("surface","view","focusWindow","sensitive","blocked")
+                            if fresh_seen and fresh_seen[-1].get(field)!=state.get(field)]))
+                raise
             handset.perform(phone.adb, tap, state)
             try:
                 return observe(hint, 18 if attempt else 6)
