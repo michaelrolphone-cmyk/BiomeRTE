@@ -1,3 +1,4 @@
+import {Vector3} from 'three';
 // Distances are metres. Resolution hints never grant contact or acceptance.
 // Keep consumer requests scoped to one simulation and nestable across awaits.
 const requests=new WeakMap(), diagnostics=new WeakMap(), topology=new WeakMap();
@@ -9,9 +10,9 @@ export function requestFullResolution(owner){
 }
 export function lodPolicy(attention={},owner){
   const p=attention?.policy??{};
-  const mode=requests.get(owner)||p.mode==='full'?'full':p.mode==='legacy'?'legacy':'adaptive';
+  const mode=requests.get(owner)||p.mode==='full'?'full':p.mode==='legacy'?'legacy':p.mode==='interactive'?'interactive':'adaptive';
   const spacingM=Number.isFinite(p.spacingM)&&p.spacingM>0?p.spacingM:.06;
-  return {mode,spacingM};
+  return {mode,spacingM,...(mode==='interactive'?{skinSpacingM:Number.isFinite(p.skinSpacingM)&&p.skinSpacingM>0?p.skinSpacingM:.035,passes:Number.isSafeInteger(p.passes)&&p.passes>0?p.passes:3}:{})};
 }
 // The enrolled 177323 replay exhausted both the new chart and its dense
 // retry. Preserve the previous selection for worn articles until the
@@ -34,7 +35,7 @@ export function inspectPhysicalLOD(owner){
   // never satisfy a new full-resolution request using the previous proof.
   const rows=owner.articles?sizes(owner.articles):report.resolution;
   return structuredClone({...report.lod,articles:rows,accepted:current&&report.accepted===true&&!report.rejected,
-    sequence:last?.sequence??0,elapsedMs:report.elapsedMs,full:!!rows?.length&&rows.every(r=>r.visualFaces===r.physicalFaces&&r.visualNodes===r.physicalNodes),
+    sequence:last?.sequence??0,elapsedMs:report.elapsedMs,quality:report.quality??'full-work',fullWorkChecked:report.result?.fullWorkChecked!==false,full:report.result?.fullWorkChecked!==false&&!!rows?.length&&rows.every(r=>r.visualFaces===r.physicalFaces&&r.visualNodes===r.physicalNodes),
     changes:(report.adaptive??[]).map(({id,reason,faces})=>({id,reason,faces}))});
 }
 export function recordLOD(owner,report,articles){
@@ -195,4 +196,60 @@ export function protectedNodes(m,attention={},extra=[],audit){
     Object.assign(audit,{required:out.size,unprotected:counts[0],sites,extensions,compressions});
   }
   return out;
+}
+
+// Coarse body-contact proxy for interactive material work. Its vertices are
+// actual posed-skin cluster means, not substituted anatomy. Contract only
+// connected vertices in a spatial cell, retaining the original triangle
+// orientation and re-evaluating both temporal endpoints on each frame.
+const interactiveSkinCache=new WeakMap();
+export function interactiveSkin(skin,spacing){
+ if(!(spacing>0&&Number.isFinite(spacing)))return skin;
+ let plan=interactiveSkinCache.get(skin.faces);
+ if(!plan||plan.spacing!==spacing){
+  const n=skin.p.length,parents=Int32Array.from({length:n},(_,i)=>i),cell=skin.p.map(p=>[p.x,p.y,p.z].map(v=>Math.floor(v/spacing)).join(':'));
+  function root(i){while(parents[i]!==i){parents[i]=parents[parents[i]];i=parents[i];}return i;}
+  for(const f of skin.faces)for(let j=0;j<3;j++){
+   const a=f[j],b=f[(j+1)%3];if(cell[a]===cell[b]){const x=root(a),y=root(b);if(x!==y)parents[y]=x;}
+  }
+  const byRoot=new Map(),indices=new Int32Array(n),groups=[];
+  for(let i=0;i<n;i++){const k=root(i);if(!byRoot.has(k)){byRoot.set(k,groups.length);groups.push([]);}indices[i]=byRoot.get(k);groups[indices[i]].push(i);}
+  const faces=[],seen=new Set();
+  for(const f of skin.faces){const mapped=f.map(i=>indices[i]);if(new Set(mapped).size!==3)continue;
+   const key=[...mapped].sort((a,b)=>a-b).join(':');if(!seen.has(key)){seen.add(key);faces.push(mapped);}
+  }
+  if(!faces.length)return skin;
+  plan={spacing,groups,proxy:{id:skin.id,material:skin.material,p:groups.map(()=>new Vector3()),prev:groups.map(()=>new Vector3()),faces,kinematicSurface:true,fixedSweptGeometry:true}};
+  interactiveSkinCache.set(skin.faces,plan);
+ }
+ const {groups,proxy}=plan;
+ for(const [i,group] of groups.entries()){
+  const p=proxy.p[i].set(0,0,0),q=proxy.prev[i].set(0,0,0);
+  for(const k of group){p.add(skin.p[k]);q.add(skin.prev[k]);}p.divideScalar(group.length);q.divideScalar(group.length);
+ }
+ proxy.sweepRevision={};
+ proxy.resolutionM=spacing;
+ return proxy;
+}
+
+export function interactiveContactReceipt(meshes,skin,shapes,dt,{constraints,kinematicSurfaceContacts,softContacts,projectCapsules},resolutionM){
+ const previous=meshes.map(m=>m.prev),saved=skin?.prev;
+ let body=0,cloth=0,rigid=0,hand=0;
+ try{
+   for(const m of meshes)m.prev=m.p;
+   if(skin){skin.prev=skin.p;skin.sweepRevision={};
+     body=kinematicSurfaceContacts(meshes,constraints,skin,dt,{collectOnly:true}).witnesses.reduce((v,w)=>Math.max(v,w.depth),0);}
+   cloth=softContacts(meshes,constraints,dt,null,{},null,true).witnesses.reduce((v,w)=>Math.max(v,w.depth),0);
+   for(const m of meshes){
+     const inv=constraints(m).inv;
+     hand=projectCapsules(m,shapes??[],inv,dt,null,true).witnesses.reduce((v,w)=>Math.max(v,w.depth),hand);
+     for(const point of m.p){
+       rigid=Math.max(rigid,m.material.thickness*.5-point.y);
+       for(const shape of shapes??[]){if(shape.segment)continue;if(shape.bounds&&!shape.bounds.containsPoint(point))continue;
+         const next=point.clone();if(shape.project(next,point))rigid=Math.max(rigid,next.distanceTo(point));}
+     }
+   }
+ }finally{for(const [i,m] of meshes.entries())m.prev=previous[i];if(skin){skin.prev=saved;skin.sweepRevision={};}}
+ const maximumM=Math.max(body,cloth,rigid,hand),accepted=Number.isFinite(maximumM)&&maximumM<=resolutionM;
+ return {accepted,resolutionM,bodyM:body,clothM:cloth,rigidM:rigid,handM:hand,maximumM};
 }
