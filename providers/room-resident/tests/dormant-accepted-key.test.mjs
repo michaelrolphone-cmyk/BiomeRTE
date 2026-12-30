@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {dormantAcceptedKey} from '../web/physical_recovery.js';
+const base={sleep:{asleep:true},moving:false,actionId:'',outfitPatternVersion:'pattern',physicalEpoch:'epoch',roomRevision:'rev',
+  outfit:'example',wardrobeFitScales:{top:1},_wardrobeCheckpoint:{physicalEpoch:'epoch',sha256:'actual',frameClock:5},
+  silk:true,quiltSurface:{settled:true,seq:8},_materialCheckpoint:{digest:'quilt'},clock:5,x:0,posture:'standing'};
+test('retained material key ignores presentation clock and independent demand, but wake and every physical change releases',()=>{
+ const k=dormantAcceptedKey(base);assert.ok(k);
+ for(const change of [{clock:500,observer:{id:'view'}},{handset:{view:'app'},brain:{status:'thinking'}},{viewCapture:{id:'capture'}},{paused:true}])assert.equal(dormantAcceptedKey({...base,...change}),k);
+ for(const change of [{sleep:{asleep:false}},{moving:true},{actionId:'new'},{grip:{}},{fabricOperation:{}},{textileOperation:{}},{fitDelta:{}},{directArticulation:{}},{directExpression:{}},{toolContact:{}},{recording:{}},{shutter:true},{quiltSurface:{settled:false,seq:8}},{textiles:{holds:{a:true},settled:true}}])assert.equal(dormantAcceptedKey({...base,...change}),null);
+ for(const change of [{x:1},{posture:'lying'},{wardrobeFitScales:{top:.8}},{objects:{moved:true}},{quiltSurface:{settled:true,seq:9}},{_wardrobeCheckpoint:{...base._wardrobeCheckpoint,sha256:'new'}},{expression:'smile'}])assert.notEqual(dormantAcceptedKey({...base,...change}),k);
+});

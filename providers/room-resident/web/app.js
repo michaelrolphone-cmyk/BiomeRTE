@@ -3,7 +3,7 @@ import {nativeContactSolver} from './native_contact_client.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
 import {LocalPhysicalDriver} from './textile_local_trial.js';
 import {sceneVersion} from './textile_async.js';
-import {PhysicalRecovery,canRestoreWardrobe,retainedIdleMaterialKey,terminalPhysicalRejection} from './physical_recovery.js';
+import {PhysicalRecovery,canRestoreWardrobe,retainedIdleMaterialKey,terminalPhysicalRejection,dormantAcceptedKey} from './physical_recovery.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
 import {residentEyeExposure,installEyeBasis,observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,presentationSchedule,publishAcceptedFrames,captureDemand} from './observer_scene.js';
 import {mountSenseNovaRoom} from "./sensenova-ui.js";
@@ -2514,7 +2514,7 @@ async function mount(){
     if(!canRestoreWardrobe(state,drawn))return state;
     const readStart=performance.now(),reply=await api('/api/wardrobe-checkpoint').then(r=>r.json()),restoreReadMs=performance.now()-readStart;
     if(!reply.available){
-      if(rejectedIdle&&retainedIdleMaterialKey(state)===rejectedIdle.key)throw new DOMException('Accepted wardrobe source unavailable; retain custody','AbortError');
+      if((rejectedIdle&&retainedIdleMaterialKey(state)===rejectedIdle.key)||(dormantRequest&&dormantAcceptedKey(state)===dormantRequest.key))throw new DOMException('Accepted wardrobe source unavailable; retain custody','AbortError');
       return state;
     }
     const row=reply.checkpoint,decodeStart=performance.now();
@@ -3273,12 +3273,28 @@ async function mount(){
     exposures.set(requestId,{frame,receipt});
     return receipt;
   }
-  let rejectedIdle=null;
+  let rejectedIdle=null,dormantRequest=null,dormantAccepted=null;
   while(true){
     const start=performance.now();frameTiming={};
     try{
       await nextState();frameTiming.stateMs=performance.now()-start;
       if(source&&!presentation){
+        const dormant=body.fabricHeld||body.dermisAwake?null:dormantAcceptedKey(s);
+        if(dormantAccepted?.key!==dormant)dormantAccepted=null;
+        if(dormantRequest?.key!==dormant)dormantRequest=null;
+        if(dormantAccepted){
+          // Exact accepted body/wardrobe and settled room materials are
+          // retained; the independent camera/eye child remains available.
+          // No clock, material interval, new contact or action is asserted.
+          await renderWork('publishing','Accepted sleeping scene retained; no active physical input');
+          await wait(180);continue;
+        }
+        if(dormant&&!dormantRequest){
+          dormantRequest={key:dormant,digest:s._wardrobeCheckpoint.sha256};
+          // Rebind the admitted material and pose, never accept a possibly
+          // partial prior trial or re-propose procedural idle sway.
+          drawn=null;invalidateLocalPhysical();
+        }
         const current=retainedIdleMaterialKey(s);
         if(rejectedIdle&&current!==rejectedIdle.key)rejectedIdle=null;
         if(rejectedIdle?.restored){
@@ -3301,6 +3317,9 @@ async function mount(){
       else drawn=s;
       if(source&&!presentation)physicalRecovery.accepted(s);
       if(s.physicalRecoveryReconstructed){
+        if(dormantRequest&&s.physicalRecoveryRestored&&s.wardrobeCheckpointDigest===dormantRequest.digest){
+          dormantAccepted=dormantRequest;dormantRequest=null;
+        }
         if(rejectedIdle&&s.physicalRecoveryRestored&&s.wardrobeCheckpointDigest===rejectedIdle.digest)
           rejectedIdle.restored=true;
         await wait(1);continue;

@@ -47,3 +47,39 @@ export class PhysicalRecovery {
    }
  }
 }
+
+// A paused scene still owns its actual material checkpoint. A failed
+// numerical proposal is neither a new pose nor a new accepted clock.
+export const canRestoreWardrobe=(state,drawn)=>!drawn&&!!state.outfitPatternVersion&&
+  !(state.actionId&&Number.isFinite(state.physicalElapsed)&&!state.physicalRecoveryReconstructed);
+export function retainedIdleMaterialKey(s){
+ const q=s?._wardrobeCheckpoint;
+ if(!s?.paused||s.actionId||!s.outfitPatternVersion||!q?.sha256||q.physicalEpoch!==s.physicalEpoch||q.frameClock!==s.clock||
+    s.fitMotion||s.fitDelta||s.fabricHold||s.fabricOperation||s.textileOperation||s.directArticulation||s.directExpression||
+    s.toolContact||s.shutter||s.recording||s.videoFrame!=null||(Array.isArray(s.fabric)?s.fabric.length:!!s.fabric))return null;
+ return JSON.stringify([recoveryOwner(s),q.sha256,s.clock,s.portraitDigest,s.silk,s.physicalLOD,s.physicsDevice?.mode,
+   s._materialCheckpoint?.digest,s.quiltSurface?.seq,s.textiles?.seq,s.x,s.z,s.yaw,s.posture,s.nativeBodyPose,
+   s.nativeBodyPosture,s.jointOffsets,s.phoneHeld,s.hair,s.outfitPatternVersion,s.objects,s.textiles?.epoch]);
+}
+export function terminalPhysicalRejection(error){
+ return error?.physicalNumericalRejected===true||error?.convergenceExhausted===true||
+   (error?.name==='RangeError'&&Number.isFinite(error.detail?.unresolvedJ)&&error.detail.unresolvedJ>0);
+}
+
+// A scheduled sleeping body with no actual physical input can retain its
+// exact accepted geometry. Wall/presentation clock and camera demand are
+// intentionally not physical input. Real pose, contact, fit, actions or
+// material custody changes release this state; no new interval is claimed.
+export function dormantAcceptedKey(s){
+ const q=s?._wardrobeCheckpoint;
+ if(!s?.sleep?.asleep||s.moving||s.actionId||!s.outfitPatternVersion||!q?.sha256||
+    q.physicalEpoch!==s.physicalEpoch||!Number.isFinite(q.frameClock)||
+    s.fitMotion||s.fitDelta||s.fabricHold||s.fabricOperation||s.textileOperation||s.directArticulation||s.directExpression||
+    s.toolContact||s.grip||s.shutter||s.recording||s.videoFrame!=null||(Array.isArray(s.fabric)?s.fabric.length:!!s.fabric)||
+    (s.silk&&(!s.quiltSurface?.settled||s.quiltSurface.grip))||
+    (s.textiles&&(!s.textiles.settled||Object.keys(s.textiles.holds??{}).length)))return null;
+ return JSON.stringify([recoveryOwner(s),q.sha256,q.frameClock,s.portraitDigest,s.silk,s.physicalLOD,s.physicsDevice?.mode,
+   s._materialCheckpoint?.digest,s.quiltSurface?.seq,s.textiles?.seq,s.x,s.z,s.yaw,s.posture,s.nativeBodyPose,
+   s.nativeBodyPosture,s.jointOffsets,s.phoneHeld,s.hair,s.hairSet,s.outfitPatternVersion,s.objects,s.textiles?.epoch,
+   s.closetOpen,s.closetSlide,s.lamp,s.ringLight,s.expression,s.expressionStrength,s.faceChannels,s.makeup,s.makeupLayers,s.makeupStrokes]);
+}
