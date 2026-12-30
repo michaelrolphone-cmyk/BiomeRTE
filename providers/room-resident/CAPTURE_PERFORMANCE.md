@@ -20,6 +20,17 @@ Timing starts at owner request admission with the accepted source already stored
 
 The first two shots shared canonical digest `b8594569…`. Each request bound a distinct camera and shutter digest. The third changed one pose component and retained clock 13.8. It produced canonical digest `fa8662e3…` and ran the solve again. The harness compared the complete physical payload, requested camera matrix, request ID, captured time, clock, original source hash and published master hash with their records. All three geometry and image digests were distinct. These checks establish source continuity. They do not measure the quality of fitted shorts, the Ivory top, folded bedding, skin or hair.
 
+### Owner default of 32 samples
+
+[Two further shutters](benchmarks/results/capture-owner-32-20261229.json) used the same geometry, resolution and camera bindings at the existing owner queue sample count. Both resolved. Source and geometry digests matched the corresponding eight-sample exposures. Each run used a separate Blender process.
+
+| Shutter | Wall (s) | Prepare (s) | Restore (s) | Solve (s) | Cycles packet to controls (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Cold process and rig | 49.713 | 5.436 | 2.466 | 0.344 | 34.673 |
+| Same source, camera moved 12 mm | 23.868 | 0.744 | 0.000 | 0.000 | 16.712 |
+
+Reproduce with `python3 benchmarks/capture-owner.py --panel --shots 2 --samples 32`. This pair is a single cold and warm observation on the neutral panel and cannot establish the enrolled deadline or a latency percentile.
+
 ## Where time goes
 
 1. `view_capture.py` keeps the ordered, durable request and selected source. Preparation runs off the live owner path. It mounts the accepted source before binding the individual request, so the immutable payload only needs one decode. The cache is digest-bound. Clocks alone cannot identify exposures.
