@@ -39,6 +39,7 @@ async function exercise(code,check){
     const requests=[];
     const fetch=async(path,req)=>{
       if(path==='/api/state')return Response.json(fixture);
+      if(path==='/api/observer'&&JSON.parse(req.body).snapshot)return poll;
       if(path==='/api/screen.png')return poll;
       if(path!=='/api/phone-control')throw Error('Unexpected request');
       requests.push(JSON.parse(req.body));
@@ -54,14 +55,17 @@ async function exercise(code,check){
       return Uint8Array.from(atob(c.toDataURL('image/jpeg').split(',')[1]),x=>x.charCodeAt(0));
     }
     const red=jpeg(720,1280,'red'),green=jpeg(1280,720,'lime');
-    function send(extra={},pixels=red){
+    function packet(extra={},pixels=red){
       ++seq;
       const meta={android:true,view:view(seq),at:seq,capturedAt:seq-.05,validFor:5,
         package:'test.app',width:720,height:1280,rotation:0,...extra};
       const head=new TextEncoder().encode(JSON.stringify(meta)),body=new Uint8Array(8+head.length+pixels.length);
       const wire=new DataView(body.buffer);wire.setUint32(0,body.length-4);wire.setUint32(4,head.length);
       body.set(head,8);body.set(pixels,8+head.length);
-      transport.onmessage({data:body.buffer});return meta.view;
+      return {data:body.buffer,view:meta.view};
+    }
+    function send(extra={},pixels=red){
+      const next=packet(extra,pixels);transport.onmessage(next);return next.view;
     }
     const gap=()=>send({view:null,waiting:true,stale:true,blocked:'unavailable'},[]);
     function shown(v){return screenView===v&&!img.hidden&&img.complete&&img.naturalWidth&&stale.hidden}
@@ -103,6 +107,15 @@ async function exercise(code,check){
   const taps=await page.evaluate(()=>requests.flatMap(r=>r.events).filter(e=>e.phase==='down'));
   assert.deepEqual(taps.map(e=>[Math.round(e.x),Math.round(e.y)]),[[852,495],[852,772]]);
   await page.mouse.move(rect.x+100,rect.y+150);await page.mouse.down();
+  await page.evaluate(async()=>{
+    fixture={...s,snapshotAt:seq+.01,handset:{...s.handset,view:view(seq+100)}};
+    await nextState();
+  });
+  await page.mouse.up();
+  await until(()=>requests.at(-1).events.at(-1).phase==='up');
+  await page.evaluate(()=>send());
+  await until(()=>shown(view(seq)));
+  await page.mouse.down();
   await page.evaluate(()=>{
     for(let i=0;i<30;i++)send({width:1280,height:720,rotation:1},green);
   });
@@ -140,18 +153,17 @@ async function exercise(code,check){
   await page.evaluate(async()=>{
     transport.onclose();
     s.snapshotAt=++seq;
-    const headers={'X-View':view(seq),'X-Captured-At':seq,'X-Android-Valid-For':4,'X-Rotation':1,
-      'X-Display-Width':1280,'X-Display-Height':720,'Content-Type':'image/jpeg'};
-    poll=new Response(red,{headers});
+    const rotated={width:1280,height:720,rotation:1};
+    poll=new Response(packet(rotated,red).data);
     await pollPhoneScreen();
     if(screenView||stale.hidden)throw Error('Rotated metadata accepted over portrait JPEG');
-    poll=new Response(green,{headers});
+    poll=new Response(packet(rotated,green).data);
     await pollPhoneScreen();
     if(screenView!==view(seq)||!stale.hidden)throw Error('Missing fallback frame');
-    poll=new Response(null,{status:404,headers:{'X-Android-Blocked':'unavailable'}});
+    poll=new Response(packet({stale:true,view:null,blocked:'unavailable'},[]).data);
     await pollPhoneScreen();
     if(screenView||stale.hidden||img.hidden)throw Error('Fallback gap lost stale label');
-    poll=new Response(null,{status:404,headers:{'X-Android-Blocked':'authentication'}});
+    poll=new Response(packet({sensitive:true,view:null,blocked:'authentication'},[]).data);
     await pollPhoneScreen();
     if(screenView||!stale.hidden||!img.hidden||img.hasAttribute('src'))throw Error('Private fallback retained pixels');
   });

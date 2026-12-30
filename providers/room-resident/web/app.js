@@ -1963,7 +1963,7 @@ function showScreen(img,url,meta,arrival){
     const deadline=arrival+1000*(meta.validFor-transit);
     if(kind===screenSource&&capturedAt===lastCapture)screenDeadline=Math.min(screenDeadline||deadline,deadline);
     else screenDeadline=deadline;
-    if(performance.now()>=screenDeadline)return;
+    if(performance.now()>=screenDeadline)return staleScreen();
     clearTimeout(screenTimer);
     screenTimer=setTimeout(()=>staleScreen(),screenDeadline-performance.now());
     if(changedDisplay(size,screenDisplay)||independent!==screenUnpaired)cancelOwnerContact?.();
@@ -2000,7 +2000,7 @@ async function phoneStream(websocket){
   function stop(){
     if(closed)return;
     closed=true;clearInterval(timer);abort.abort();socket?.close();finish();
-    if(phoneVisible()&&received&&performance.now()>=screenDeadline)staleScreen('Reconnecting');
+    if(phoneVisible()&&received&&screenView)staleScreen('Reconnecting');
   }
   let expires=performance.now()+4000;
   timer=setInterval(()=>{if(!phoneVisible()||performance.now()>expires)stop();
@@ -2030,7 +2030,7 @@ async function phoneStream(websocket){
       if(meta.stale||meta.sensitive||(!meta.view&&meta.unpaired!==true)){
         serial++;queued=null;pushedAt=meta.at;
         if(protectedPhone(meta)||protectedAfter(meta))clearScreen();
-        else if(performance.now()>=screenDeadline)staleScreen(meta.captureState==='transition'?'Switching windows':undefined);
+        else if(meta.stale||performance.now()>=screenDeadline)staleScreen(meta.captureState==='transition'?'Switching windows':undefined);
         else if(screenView){screenView=undefined;updateTexture?.(null);refreshPhone();}
         return;
       }
@@ -2078,7 +2078,7 @@ async function pollPhoneScreen(){
         if(meta.at<pushedAt||!phoneVisible())return;
         if(protectedPhone(meta)||protectedAfter(meta)){pushedAt=meta.at;clearScreen();return;}
         if(!bytes.length||meta.stale||meta.waiting){
-          if(performance.now()>=screenDeadline)staleScreen();
+          if(meta.stale||performance.now()>=screenDeadline)staleScreen();
           else if(screenView&&!meta.view){screenView=undefined;updateTexture?.(null);refreshPhone();}
           return;
         }
@@ -2098,7 +2098,7 @@ async function pollPhoneScreen(){
       if(canShow()&&(!s.handset||id===s.handset.view))showScreen(img,u,{...meta,package:s.handset?.package},arrival);
     }catch(e){
       if(protectedPhone(s.handset)||(e.blocked&&e.blocked!=='unavailable')||/^HTTP 40[13]$/.test(e.message))clearScreen();
-      else if(source||performance.now()>=screenDeadline)staleScreen('Reconnecting');
+      else if(source||/^HTTP 404$/.test(e.message)||performance.now()>=screenDeadline)staleScreen('Reconnecting');
     }
     finally{if(u&&u!==screenUrl)URL.revokeObjectURL(u)}
   })();
