@@ -12,7 +12,7 @@ import threading
 
 def supports(body):
     import quinn_config
-    return body.get('model')==quinn_config.MODEL_ALIAS and type(body.get('thinking_budget_tokens')) is int and type(body.get('max_tokens')) is int
+    return body.get('model') in quinn_config.SUPPORTED_MODELS and type(body.get('thinking_budget_tokens')) is int and type(body.get('max_tokens')) is int
 
 def request(req,ticket):
     """Return the existing model-log response envelope, from one native call."""

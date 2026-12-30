@@ -67,6 +67,9 @@ class Controller:
         with self.lock:
             try:
                 desired=self.store.read()
+                # A desired model is applied only at the drained cohort
+                # boundary; never relabel already admitted work.
+                if self.desired is not None and self.model in q.SUPPORTED_MODELS and desired["config"]["model"]!=self.model:return False
                 if not force and self.desired and desired["sha256"]==self.desired["sha256"] and desired["generation"]==self.desired["generation"]:return False
                 config=desired["config"]
                 self.lanes.reconcile(desired,backend="local",actual_slots=self.native["slots"],actual_context=self.native["contextPerSlot"],native_config=self.native["known"] or None,implicit_native_context=desired["generation"]==0)
@@ -94,6 +97,18 @@ class Controller:
                         row=self.rows[ident];self.slots[ident]=dict(slot=i,laneId=ident,resourceKey="quinn:"+ident,status="idle",role=row["role"],depth=(resolve(row,desired["config"]) or {}).get("base",row["promptRef"]),reasoning=row["reasoningEffort"]!="none")
                     self.publish()
                 return False
+    def switch_model(self,model,slots_hint):
+        with self.lock:
+            if self.lanes.running or self.lanes.native_active:return False
+            desired=self.store.read()
+            if desired["config"]["model"]!=model:return False
+            prior=(self.model,self.native)
+            self.model=model
+            self.native=configured_native(model,slots_hint)
+            if not self.refresh(force=True):
+                self.model,self.native=prior
+                return False
+            return True
     def attest(self,instance):
         with self.lock:
             # Read only once per loaded cohort unless actual capacity becomes

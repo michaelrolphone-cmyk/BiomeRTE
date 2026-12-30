@@ -320,6 +320,13 @@
 <section id="training" aria-label="Local MFLUX training dataset" hidden>
   <div class="training-head"><h2>Training dataset</h2><div class="training-head-actions"><button id="training-groups-jump" type="button" aria-controls="training-groups">Training groups</button><button id="training-refresh">Refresh</button></div></div>
   <div class="model-work-priority"><button type="button" data-model-priority aria-pressed="false">Prioritize queued model work</button><p data-model-priority-status role="status"></p></div>
+  <section class="training-run-panel" aria-labelledby="training-quinn-model-title">
+    <h2 id="training-quinn-model-title">Quinn reasoning model</h2>
+    <label>Local model <select id="training-quinn-model" disabled></select></label>
+    <button type="button" id="training-quinn-model-apply" disabled>Apply model</button>
+    <p id="training-quinn-model-status" role="status" aria-live="polite">Loading model status…</p>
+    <p>Switching waits for admitted thoughts to finish. The next ordinary inference loads the selected checkpoint. Thinking lane settings, budgets and memories are unchanged.</p>
+  </section>
   <section id="training-prompts" aria-labelledby="training-prompts-title">
     <h2 id="training-prompts-title">Prompt settings</h2>
     <p>These are three separate saved prompts. Edit and save the one you want.</p>

@@ -11,6 +11,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 MODEL_ALIAS="huihui-qwen3.5-9b-abliterated"
+STANDARD_MODEL_ALIAS="qwen3.5-9b"
+SUPPORTED_MODELS=(MODEL_ALIAS,STANDARD_MODEL_ALIAS)
 MODEL_CONTEXT=262144
 MODEL_BYTES=5627045248
 PROJECTOR_BYTES=918166016
@@ -77,7 +79,7 @@ def validate(value):
     """Validate the entire candidate atomically; preserve arbitrary lane IDs and roles.
     The only context limit comes from the actual pinned model metadata."""
     if not isinstance(value,dict) or value.get("schema")!=1:raise ValueError("Unsupported Quinn config schema")
-    if value.get("model")!=MODEL_ALIAS:raise ValueError("Model artifact does not match pinned Quinn release")
+    if value.get("model") not in SUPPORTED_MODELS:raise ValueError("Choose a supported installed Qwen3.5-9B release")
     if value.get("backend") not in ("local","rented"):raise ValueError("Invalid backend")
     rows=value.get("lanes")
     if not isinstance(rows,list):raise ValueError("Enumerate logical thinking lanes")
@@ -136,7 +138,10 @@ def validate(value):
     return deepcopy(value)
 
 def server_args(config,backend,model_path,projector_path,*,port=18778):
-    c=validate(config);s=c["servers"][backend];total=s["slots"]*s["contextPerSlot"]
+    c=validate(config)
+    if backend=="rented" and c["model"]!=MODEL_ALIAS:
+        raise ValueError("The standard checkpoint is installed locally; rented artifacts remain attested only for Huihui")
+    s=c["servers"][backend];total=s["slots"]*s["contextPerSlot"]
     args=["--model",str(model_path),"--alias",c["model"],"--host","127.0.0.1","--port",str(port),
           "--parallel",str(s["slots"]),"--ctx-size",str(total),"--no-kv-unified","--fit","off",
           "--batch-size",str(s["batch"]),"--ubatch-size",str(s["ubatch"]),
@@ -156,7 +161,8 @@ def memory_estimate(config,backend):
         elems,bytes_=CACHE_TYPES[kind];return math.ceil(width/elems)*bytes_
     kv_per_token=attn*(row_bytes(g["kvHeads"]*g["keyLength"],s["cacheK"])+row_bytes(g["kvHeads"]*g["valueLength"],s["cacheV"]))
     kv=kv_per_token*s["contextPerSlot"]*s["slots"]
-    full_weights=MODEL_BYTES+(PROJECTOR_BYTES if s["vision"] else 0)
+    weight_bytes,projector_bytes=(5627044256,921704480) if c["model"]==STANDARD_MODEL_ALIAS else (MODEL_BYTES,PROJECTOR_BYTES)
+    full_weights=weight_bytes+(projector_bytes if s["vision"] else 0)
     return dict(contextPerSlot=s["contextPerSlot"],slots=s["slots"],totalContext=s["slots"]*s["contextPerSlot"],
                 kvBytesPerToken=kv_per_token,kvBytes=kv,fullWeightFileBytes=full_weights,
                 fullOffloadLowerBoundBytes=full_weights+kv,
