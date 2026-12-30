@@ -200,10 +200,13 @@ def _complete(body,headers,*,retry=True):
         return parse(choice['message']['content'])
     try:
         import quinn_native_decision
-        # Only resident decisions on the qualified, already-loaded local
-        # Quinn use the SDK reasoning budget. Ordinary language, field
-        # authorship and any other backend retain their existing transport.
-        if model_log.context.get()[1]=='resident_decision' and quinn_native_decision.supports(body):
+        # Structured resident decisions and field authorship use the same
+        # qualified local native reasoning budget. The field lane may have
+        # no owner-selected total output cap; never add a decision reserve
+        # as an authorship output limit. Other language paths stay unchanged.
+        kind=model_log.context.get()[1]
+        if kind in ('resident_decision','field_author') and quinn_native_decision.supports(
+                body,allow_no_output_limit=kind=='field_author'):
             return model_log.complete(LOCAL,req,body['model'],decode,transport=quinn_native_decision.request)
         return model_log.complete(LOCAL,req,body['model'],decode)
     except HTTPError as exc:

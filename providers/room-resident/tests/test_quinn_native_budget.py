@@ -10,7 +10,7 @@ def body(n=4096):
     return dict(model=MODEL,temperature=1.,top_p=.95,top_k=20,min_p=0.,presence_penalty=1.5,repeat_penalty=1.,reasoning_effort='high',thinking_budget_tokens=n,stream=False,messages=[{'role':'user','content':'Neutral decision'}],response_format={'type':'json_schema','json_schema':{'name':'decision','schema':{'type':'object'}}})
 
 def receipt(b,stop='eosFound',content='{"operation":{"action":"think"}}'):
-    native=dict(transport='lmstudio-sdk',stopReason=stop,appliedReasoningBudget=b['thinking_budget_tokens'],appliedOutputLimit=b['max_tokens'],reasoningTokens=12,reasoningSource='tokenized returned field')
+    native=dict(transport='lmstudio-sdk',stopReason=stop,appliedReasoningBudget=b['thinking_budget_tokens'],appliedOutputLimit=b.get('max_tokens'),reasoningTokens=12,reasoningSource='tokenized returned field')
     return json.dumps(dict(model=MODEL,choices=[dict(finish_reason='length' if stop=='maxPredictedTokensReached' else 'stop',message=dict(content=content,reasoning_content='neutral'))],usage=dict(prompt_tokens=20,completion_tokens=24,total_tokens=44),nativePrediction=native)).encode()
 
 class NativeBudget(unittest.TestCase):
@@ -57,6 +57,49 @@ class NativeBudget(unittest.TestCase):
                 self.assertEqual([r[3] for r in rows],[None,'TruncatedResponse','JSONDecodeError'])
                 self.assertEqual(model_log.usage(rows[0][2],MODEL)['reasoningSource'],'tokenized returned field')
                 self.assertEqual(model_log.usage(rows[0][2],MODEL)['appliedReasoningBudget'],4096)
+    def test_field_native_budget_preserves_optional_total_limit_and_schema(self):
+        from resident_field_author import schema,decode
+        exact_id="neutral-field"
+        expected=dict(operationId=exact_id,status="authored",text="lemon tea",reason="")
+        with tempfile.TemporaryDirectory() as folder:
+            token=model_log.context.set((Path(folder),'field_author'))
+            try:
+                for configured in (None,7000):
+                    b=body()
+                    b["response_format"]={"type":"json_schema","json_schema":{"name":"field_author","schema":schema(exact_id)}}
+                    if configured is not None:b["max_tokens"]=configured
+                    def native(req,ticket):
+                        wire=json.loads(req.data)
+                        self.assertEqual(wire,b)
+                        self.assertEqual(wire.get("max_tokens"),configured)
+                        return 200,receipt(wire,content=json.dumps(expected))
+                    with patch.object(quinn_native_decision,"request",side_effect=native) as call:
+                        actual=brain.complete_deliberation(b,{},'field_author')
+                    self.assertEqual(call.call_count,1)
+                    self.assertEqual(decode(actual,exact_id),dict(status="authored",text="lemon tea",reason=""))
+                with sqlite3.connect(Path(folder)/"room.sqlite") as db:
+                    rows=db.execute("SELECT kind,response FROM model_calls ORDER BY id").fetchall()
+                self.assertEqual([r[0] for r in rows],["field_author","field_author"])
+                self.assertEqual([model_log.usage(r[1],MODEL)["appliedOutputLimit"] for r in rows],[None,7000])
+            finally:model_log.context.reset(token)
+
+    def test_native_unbounded_field_receipt_must_attest_disabled_limit(self):
+        import urllib.request
+        from types import SimpleNamespace
+        b=body();b["response_format"]["json_schema"]["name"]="field_author"
+        self.assertFalse(quinn_native_decision.supports(b))
+        self.assertTrue(quinn_native_decision.supports(b,allow_no_output_limit=True))
+        req=urllib.request.Request('http://127.0.0.1:1234/v1/chat/completions',data=json.dumps(b).encode())
+        for mutation,valid in ((None,True),(7000,False),("absent",False)):
+            r=json.loads(receipt(b))
+            if mutation=="absent":r["nativePrediction"].pop("appliedOutputLimit")
+            else:r["nativePrediction"]["appliedOutputLimit"]=mutation
+            child=SimpleNamespace(returncode=0,communicate=lambda *a,**k:(json.dumps(r).encode(),b""))
+            with patch.object(quinn_native_decision.subprocess,"Popen",return_value=child),patch.object(quinn_native_decision.shutil,"which",return_value="/node"):
+                if valid:self.assertEqual(quinn_native_decision.request(req,None)[0],200)
+                else:
+                    with self.assertRaises(ValueError):quinn_native_decision.request(req,None)
+
     def test_native_transport_exact_receipt_rejects_mismatched_or_abnormal(self):
         import urllib.request
         from types import SimpleNamespace

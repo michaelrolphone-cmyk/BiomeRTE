@@ -168,6 +168,23 @@ class FieldAuthor(unittest.TestCase):
                              [("field:editor-search", "chosen", 1, "authored")])
             self.assertNotIn("🍋", json.dumps(svc.brain, ensure_ascii=False))
 
+    def test_general_reasoning_sampling_in_actual_field_payload(self):
+        with isolated() as svc:
+            req=example()
+            ctl=svc.quinn_controller
+            for depth,budget,output in (("critical",4096,None),("deep",8192,10000)):
+                lane=quinn_config.lane("chosen","editor",depth,budget,effort="high",context=32768)
+                lane["outputTokens"]=output
+                execution={"row":lane,"profile":{"base":depth,"instruction":""},"explicit":True}
+                cfg=brain.read_config(svc.data)
+                b=author.payload(svc,req,cfg,quinn_config.MODEL_ALIAS,execution)
+                for key,value in dict(temperature=1.0,top_p=.95,top_k=20,min_p=0.0,presence_penalty=1.5,repeat_penalty=1.0).items():
+                    self.assertEqual(b[key],value)
+                self.assertEqual(b["thinking_budget_tokens"],budget)
+                self.assertEqual(b.get("max_tokens"),output)
+                self.assertEqual(json.loads(b["messages"][-1]["content"])["fieldRequest"],req)
+                self.assertEqual(b["response_format"]["json_schema"]["schema"],author.schema(req["operationId"]))
+
     def test_lane_wait_cancel_and_disabled_configuration(self):
         with isolated() as svc, ThreadPoolExecutor(max_workers=1) as worker:
             svc.field_authors = queue.Queue()

@@ -1,4 +1,4 @@
-"""Qualified local LM Studio native budget transport for resident decisions only.
+"""Qualified local LM Studio native budget transport for structured resident calls.
 
 The OpenAI-compatible endpoint ignored independent token budgets on the enrolled
 model. The installed native SDK exposes and attests both controls. No model
@@ -10,16 +10,20 @@ import shutil
 import subprocess
 import threading
 
-def supports(body):
+def supports(body, *, allow_no_output_limit=False):
     import quinn_config
-    return body.get('model') in quinn_config.SUPPORTED_MODELS and type(body.get('thinking_budget_tokens')) is int and type(body.get('max_tokens')) is int
+    return (body.get('model') in quinn_config.SUPPORTED_MODELS
+            and type(body.get('thinking_budget_tokens')) is int
+            and (type(body.get('max_tokens')) is int
+                 or (allow_no_output_limit and 'max_tokens' not in body)))
 
 def request(req,ticket):
     """Return the existing model-log response envelope, from one native call."""
     if ticket is not None:ticket.check()
     body=json.loads(req.data)
-    if not supports(body):raise ValueError('Invalid native Quinn decision budget')
-    if body['thinking_budget_tokens']<0 or body['max_tokens']<=body['thinking_budget_tokens']:
+    if not supports(body,allow_no_output_limit=True):raise ValueError('Invalid native Quinn budget')
+    limit=body.get('max_tokens')
+    if body['thinking_budget_tokens']<0 or (limit is not None and limit<=body['thinking_budget_tokens']):
         raise ValueError('Native Quinn allocation leaves no final-response space')
     node=shutil.which('node') or next((str(p) for p in (Path('/opt/homebrew/bin/node'),Path('/usr/local/bin/node'),Path.home()/'.lmstudio/.internal/utils/node') if p.is_file()),None)
     if not node:raise ValueError('Local LM Studio native SDK Node runtime unavailable')
@@ -67,7 +71,7 @@ def request(req,ticket):
     native=result.get('nativePrediction') or {}
     if (result.get('model')!=body['model'] or native.get('transport')!='lmstudio-sdk'
         or native.get('appliedReasoningBudget')!=body['thinking_budget_tokens']
-        or native.get('appliedOutputLimit')!=body['max_tokens']):
+        or 'appliedOutputLimit' not in native or native.get('appliedOutputLimit')!=limit):
         raise ValueError('Native Quinn budget receipt does not match the admitted decision')
     # The existing decoder refuses explicit length stops, including valid
     # prefixes. All other abnormal stops also remain non-dispatchable.

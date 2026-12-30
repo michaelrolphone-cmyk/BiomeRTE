@@ -44,8 +44,12 @@ try{
     chat.append(msg);
   }
   check();
+  // A missing total limit means the lane has no configured output cap.
+  // LM Studio SDK documents false as the disabled maxPredictedTokens
+  // checkbox. The independent reasoning budget remains checked.
+  const outputLimit=body.max_tokens===undefined?false:body.max_tokens;
   const opts={enableThinking:!['none','off'].includes(body.reasoning_effort),
-    reasoningBudget:body.thinking_budget_tokens,maxTokens:body.max_tokens,
+    reasoningBudget:body.thinking_budget_tokens,maxTokens:outputLimit,
     contextOverflowPolicy:'stopAtLimit'};
   for(const [wire,native] of Object.entries({temperature:'temperature',top_k:'topKSampling',top_p:'topPSampling',min_p:'minPSampling',presence_penalty:'presencePenalty',repeat_penalty:'repeatPenalty'}))
     if(body[wire]!==undefined)opts[native]=body[wire];
@@ -58,7 +62,9 @@ try{
   const cfg=new Map(result.predictionConfig.fields.map(x=>[x.key,x.value]));
   const budget=cfg.get('llm.prediction.reasoning.budgetTokens');
   const cap=cfg.get('llm.prediction.maxPredictedTokens');
-  if(!budget?.checked||budget.value!==opts.reasoningBudget||!cap?.checked||cap.value!==opts.maxTokens)
+  const totalApplied=outputLimit===false?cap?.checked===false:
+    cap?.checked===true&&cap.value===outputLimit;
+  if(!budget?.checked||budget.value!==opts.reasoningBudget||!totalApplied)
     throw Error('Native independent budget was not applied');
   const stop=result.stats.stopReason;
   const finish=['maxPredictedTokensReached','contextLengthReached'].includes(stop)?'length':
@@ -71,6 +77,6 @@ try{
   console.log(JSON.stringify({model:result.modelInfo.identifier,
     choices:[{finish_reason:finish,message:{role:'assistant',content:result.nonReasoningContent||'',reasoning_content:reason}}],
     usage,nativePrediction:{transport:'lmstudio-sdk',stopReason:stop,contextLength:context,imageCount,
-      appliedReasoningBudget:budget.value,appliedOutputLimit:cap.value,reasoningTokens,reasoningSource:'tokenized returned field',
+      appliedReasoningBudget:budget.value,appliedOutputLimit:cap.checked?cap.value:null,reasoningTokens,reasoningSource:'tokenized returned field',
       sampling:Object.fromEntries(['temperature','topKSampling','topPSampling','minPSampling','llama.presencePenalty','repeatPenalty','reasoning.enableThinking'].map(k=>[k,cfg.get('llm.prediction.'+k)]))}}));
 }finally{await client[Symbol.asyncDispose]();}

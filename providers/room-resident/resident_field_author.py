@@ -105,7 +105,7 @@ def _knowledge(world, request, capacity):
 
 
 def payload(service, request, config, instance, execution):
-    import resident_interface
+    import brain, resident_interface
     field, row = request["field"], execution["row"]
     app = resident_interface.read_owner_app_instructions(service.data).get(field["package"])
     voice = [config.get("personality"), resident_interface.read_personality_instructions(service.data),
@@ -124,10 +124,11 @@ def payload(service, request, config, instance, execution):
         context.pop("novaGoal", None)
     text = json.dumps(context, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     response = dict(name="field_author", schema=schema(request["operationId"]))
-    return quinn_config.lane_wire(dict(
+    body = quinn_config.lane_wire(dict(
         model=instance, stream=False, temperature=.69,
         messages=[dict(role="system", content=guide), dict(role="user", content=text)],
         response_format=dict(type="json_schema", json_schema=response)), row)
+    return brain.qwen_general_reasoning(body, execution["profile"].get("base"))
 
 
 def admit_next(service):
@@ -177,6 +178,7 @@ def _generate(service, request, config, execution, ticket, interrupted):
                 if execution["explicit"]:
                     body = quinn_config.lane_wire(body, row, prompt_tokens=prompt, actual_context=capacity)
                 body["thinking_budget_tokens"] = allowed
+                body = brain.qwen_general_reasoning(body, execution["profile"].get("base"))
                 if interrupted():
                     raise resident_priority.Yielded()
                 metrics = dict(lane=lane, laneId=execution["id"], configGeneration=execution["generation"],
