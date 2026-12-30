@@ -85,3 +85,60 @@ Do not deploy this source until the complete actual qualification requested
 by the owner is authorized and passes. Canonical runtime remains unchanged.
 
 Exact mixed side: 143f2c7024deb8dd7321eb23cdbfa4b921d09b3b. Canonical runtime is not switched.
+
+## Actual bounded local end-to-end attempt (exact side 143f2c70)
+
+Receipt host-full-private-single-end-to-end-qualification-1798659048160,
+exit 1; exact 197-file source bb60fdcbb14bdb1acdbd8c68c6d9e3a89639ec6421982e15969be7244afdb6cc.
+Actual retained physical origin SHA
+2b9e519406ce2cda8486d4e03a57526eb16fcad9f5dadaae0e761d1099c5d8a2,
+source-rebound digest cff0c2afe8cc36e2523f5c7a0f4e84a32b9d9adc4c7f792316b761257d6a0029;
+physical payload compared exactly equal. This is a private retained accepted
+native archive, not an operational production migration origin.
+
+**Verified**: exact same-origin first native host restore ready in28.415s,
+actual owner JPEG185,302 bytes SHA
+46dc72fd83acaf67fe976f6e267fe2c97ac651660500fd9a4dfe61bc60dee5f4;
+owner frame sequence1, original immutable source cfc90bae4baf40b7862a9a36354380e1,
+clock637452.3827976399 (initial accepted origin), durable source pin confirmed
+by actual local authority. An actual Channel.eye call returned a packet
+that passed its epoch/host, nonpending, pixel hash, freshness and authority
+admission checks.
+
+**Not verified**: exact returned eye source metadata or advancing eye clock.
+The private qualification script then raised its own combined condition
+"Actual eye lacks advancing accepted source" if sourceId missing OR
+sourceDigest missing OR bodyClock <= origin. It logged none of these returned
+fields before raising. Since the first hosted physical interval purposely
+retains the restore clock, a correctly identified initial-boundary eye may
+have met this condition; this is not proven and not a proven runtime bug.
+Source readback confirms hosted renderer passes source ID and archive session
+when exposing eyes, and the host validates existing resident_eye receipt.
+The disposable browser logs are redirected to DEVNULL, and both private
+fixture DBs were cleaned by their context managers. Read-only retention
+audit host-private-eye-existing-retention-readonly-audit-1798659149130
+found only an older unrelated empty fixture directory, and the attempt's
+stdout/stderr/PID files; no exact eye metadata are recoverable from this run.
+
+The test stopped at that condition. Advanced authority snapshot, advancing
+BRP1 marker, shutter adoption and graceful drain/second host restore were
+not reached or demonstrated. Actual private Chrome process list empty at
+exit and all live service PIDs unchanged. Cleanup thread received an EPERM
+process-group probe; independently verified no owned private Chrome remained.
+No production mutation, rental, manual input, or gallery capture.
+
+Next complete qualification unit: tests/qualify_hosted_continuation.py is
+a generalized, source-only correction of the private harness. It logs actual
+eye sourceId/digest/sequence/bodyClock/pixel hash/age/pending BEFORE judging,
+distinguishes a legitimate initial-clock exposure from missing source
+provenance, and waits within the one authorized run for advanced authority
+snapshot with exact matching BRP1 marker. Both real owner and resident-eye
+sources used for the shutter must be at or after that advanced accepted
+boundary. Exact original owner source is adopted into a private capture DB
+and request idempotently queued; then drain and sequentially restore the
+same exact final authority snapshot on the second private host. Prepare with
+the already retained original digest and explicit exact source side/catalog.
+This corrected harness has syntax verification only. No additional replay
+authorized or performed. Remaining owner/eye independent cold publication,
+resident media/sleep continuity, source-loss recovery and throughput
+limitations remain in the preceding report.

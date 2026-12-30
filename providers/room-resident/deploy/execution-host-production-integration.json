@@ -21,5 +21,29 @@
   },
   "focusedNeutralTests": 6,
   "actualEnrolledQualification": false,
-  "recoverableSide": "143f2c7024deb8dd7321eb23cdbfa4b921d09b3b"
+  "recoverableSide": "143f2c7024deb8dd7321eb23cdbfa4b921d09b3b",
+  "actualPrivateQualification": {
+    "receipt": "host-full-private-single-end-to-end-qualification-1798659048160",
+    "exitCode": 1,
+    "firstRestoreSeconds": 28.414774833014235,
+    "ownerSource": "cfc90bae4baf40b7862a9a36354380e1",
+    "ownerSourceClock": 637452.3827976399,
+    "ownerJpegBytes": 185302,
+    "ownerJpegSha256": "46dc72fd83acaf67fe976f6e267fe2c97ac651660500fd9a4dfe61bc60dee5f4",
+    "ownerSourcePinVerified": true,
+    "eyePacketReturnedAndChannelChecksPassed": true,
+    "eyeSourceAndAdvancedClockVerified": false,
+    "eyeCheckAmbiguous": true,
+    "advancedReplicaVerified": false,
+    "shutterCustodyVerified": false,
+    "secondHostRestoreVerified": false,
+    "privateChromeProcesses": 0,
+    "livePIDsUnchanged": true
+  },
+  "nextHarness": {
+    "path": "tests/qualify_hosted_continuation.py",
+    "sha256": "64000b54762ecfe02e4894365889b84a74241fa65f8690045848938331c85bb2",
+    "syntaxOnly": true,
+    "rerunAuthorized": false
+  }
 }
