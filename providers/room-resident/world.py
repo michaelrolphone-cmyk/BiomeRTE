@@ -851,7 +851,8 @@ class World:
     def persist(self):
         import resident_experience
         resident_experience.flush(self.db,self.s)
-        # Local append-only data collection is independent of action/learning.
+        # Local append-only motion episodes are independent of planning or
+        # model learning. A collector failure cannot gate a native action.
         import motion_dataset
         motion_dataset.collect_safely(self.db,self.s)
         self.db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(json.dumps(motor_catalog.state_for_storage(self.db,self.s),allow_nan=False),))
@@ -1256,13 +1257,6 @@ class World:
             resident_sleep.require_awake(self,now)
             if hasattr(self,'sleep_service'):resident_sleep.sync(self,now)
             s=self.s
-            if hasattr(self,'execution'):
-                import sensenova_manual
-                if sensenova_manual.is_room_action(d.get('action')):
-                    if manual_room_command is not None:
-                        if resident:raise ValueError('Owner manual dispatch required')
-                        sensenova_manual.validate_dispatch(self,manual_room_command,d)
-                    return self.execution.begin(self,d,now,resident,nova_origin,manual_room_command)
             if manual_room_command is not None:
                 import sensenova_manual
                 if resident or not sensenova_manual.is_room_action(d.get('action')):raise ValueError('Owner manual command requires a physical room action')
@@ -1854,13 +1848,8 @@ class World:
 
     def tick(self,now):
         with self.lock,self.db:
-            if hasattr(self,'execution') and not self.s.get('activity'):
-                # A call from local observation or sleep must never integrate
-                # the read replica against the Mac wall clock.
-                return
             s=self.s
-            replica=hasattr(self,'execution')
-            if not replica and hasattr(self,'sleep_service') and resident_sleep.sync(self,now):
+            if hasattr(self,'sleep_service') and resident_sleep.sync(self,now):
                 elapsed=max(0,now-s['time'])
                 s['time']=max(now,s['time'])
                 s['energy']=min(1.,s['energy']+elapsed*comfort.energy_rate(s['posture'],'sleep'))
@@ -1887,9 +1876,8 @@ class World:
             # body operation admitted against an owner dispatch receipt owns ticks.
             manual=bool(a and a.get('manualRoomCommand'))
             if s['paused'] and not manual: return
-            if not replica:
-                s['clock']+=dt
-                if s.get('releasedObjects'):rigid_contact.advance(s,dt)
+            s['clock']+=dt
+            if s.get('releasedObjects'):rigid_contact.advance(s,dt)
             if a and a.get('rigidContact'):
                 error=rigid_contact.tick(a,now)
                 if error:
@@ -1897,7 +1885,7 @@ class World:
                     return
                 if a['rigidContact'].get('until',-1)>=a['duration']-1e-6 and now>=a['start']+a['duration']-1e-6:
                     return
-            if not replica:self.fit.tick(s,now)
+            self.fit.tick(s,now)
             t=None if s['paused'] else s.get('phoneTask')
             if t and not t.get('residentAutonomous') and t.get('proof') and now-t['proof']['at']>25:
                 tasks.block(t,now,'Waiting for a fresh screen after input.')
@@ -1911,9 +1899,8 @@ class World:
                 tasks.block(t,now,'Replanning after no progress.')
                 tasks.learn(t,self.vault,now)
                 self.persist()
-            if not replica:
-                rate=comfort.energy_rate(s['posture'],a['action'] if a else None)
-                s['energy']=min(1,max(0,s['energy']+dt*rate))
+            rate=comfort.energy_rate(s['posture'],a['action'] if a else None)
+            s['energy']=min(1,max(0,s['energy']+dt*rate))
             if a and motor.active(a,now):
                 m=a['motor']
                 if m['dress']:
@@ -2464,8 +2451,6 @@ class World:
     def snapshot(self,now,*,room_only=False):
         with self.lock:
             s=self.s
-            if hasattr(self,'execution') and not s.get('activity'):
-                now=s['time']
             manual=(s.get('activity') or {}).get('manualRoomCommand')
             p=sample(s,s['pauseTime'] if s['paused'] and not manual else now)
             if s['portrait']:
