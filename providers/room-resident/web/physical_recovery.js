@@ -47,3 +47,16 @@ export class PhysicalRecovery {
    }
  }
 }
+
+export function heldSleepingPresentation(state,receipt,source,viewerRevision=source?.roomRevision){
+ const q=state?._wardrobeCheckpoint,work=state?.physicalWork;
+ return !!(state?.sleep?.asleep&&!state.actionId&&!state.moving&&
+   state.rendererWork?.stage==='Accepted sleeping scene retained; no active physical input'&&
+   work?.pending===false&&source?.id&&!source.archiving&&viewerRevision===state.roomRevision&&(source.roomRevision===undefined||source.roomRevision===viewerRevision)&&
+   Number.isFinite(receipt?.bodyClock)&&receipt.bodyClock===source.clock&&
+   receipt.bodyClock===q?.frameClock&&receipt.bodyClock===work.lastAccepted?.bodyClock&&
+   (!state.silk||state.quiltSurface?.settled)&&!state.quiltSurface?.grip);
+}
+
+export const pendingPhysicalWork=state=>state?.physicalWork?.pending===undefined?
+  ['physical','preparing','loading'].includes(state?.rendererWork?.phase):state.physicalWork.pending===true;
