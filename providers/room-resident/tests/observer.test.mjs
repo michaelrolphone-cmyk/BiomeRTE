@@ -1,3 +1,4 @@
+import {heldSleepingPresentation,pendingPhysicalWork} from '../web/physical_recovery.js';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,7 +18,7 @@ function player(){
     getBoundingClientRect(){return {width:this.clientWidth,height:this.clientHeight};}});
   let listener,request,timer,seq=0;
   const revoked=[],gaps=[];
-  const ctx={key:'paired-owner',observerOrbitDrag,crypto:webcrypto,captureQueue:new Map(),source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
+  const ctx={heldSleepingPresentation,pendingPhysicalWork,key:'paired-owner',observerOrbitDrag,crypto:webcrypto,captureQueue:new Map(),source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
     document:{hidden:false,querySelectorAll:()=>[camera],addEventListener:(_,fn)=>{listener=fn}},
     $:id=>({'#observer':img,'#world-status':status,'#view':view,'#world':world,'#view-capture':capture})[id],
     fit:{frameGap:()=>gaps.push(true),stream(){}},canShow:()=>ctx.s.screen&&!ctx.s.handset.sensitive,
@@ -330,4 +331,19 @@ test('a pending operation cannot extend screen exposure or keep the wrong camera
   assert.equal(p.img.hidden,true);
   await p.feed('jpg');p.camera.onclick();
   assert.equal(p.img.hidden,true);
+});
+
+test('a moving camera follows completed frames and requests the exact final angle',async()=>{
+  const p=player();
+  assert.equal(p.controls().exactPose,true);
+  await p.feed('jpg');
+  p.img.onwheel({deltaY:-70,preventDefault(){}});
+  await p.feed('jpg');
+  assert.equal(p.controls().exactPose,false);
+  const zoom=p.controls().zoom;
+  assert.ok(zoom>1);
+  await p.feed('jpg');
+  assert.equal(p.controls().zoom,zoom);
+  assert.equal(p.controls().exactPose,true);
+  assert.equal(p.img.hidden,false);
 });

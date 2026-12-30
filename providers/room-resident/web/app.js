@@ -1822,6 +1822,10 @@ async function observeRoom(){
       else if(frame)fit.frameGap();
     }
   }
+  // While the pointer is moving, an upload for the previous angle can
+  // arrive first. Keep its actual camera metadata and displayed shutter
+  // source. As soon as controls settle, request the precise final angle.
+  let previousCamera;
   // Keep one request in flight. Switching cameras discards late frames.
   while(true){
     if(viewHidden()){await wait(300);continue}
@@ -1834,10 +1838,13 @@ async function observeRoom(){
     }
     const ticket=epoch,start=performance.now(),requestedRevision=s.roomRevision;
     const aspect=displayAspect(),framed=key==='signed-in-site';
+    const camera=JSON.stringify(requestedPose());
+    const steering=movable()&&previousCamera!==undefined&&camera!==previousCamera;
+    previousCamera=camera;
     let next;
     try{
       const r=await api('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({...controls(),after,aspect,waitForFrame:true,exactPose:true,...(framed?{frameEnvelope:true}:{})})});
+        body:JSON.stringify({...controls(),after,aspect,waitForFrame:true,exactPose:!steering,...(framed?{frameEnvelope:true}:{})})});
       if(ticket!==epoch)continue;
       // Signed reverse HTTP proxies may omit custom response headers.
       // The binary record binds actual accepted metadata and pixels together.
@@ -2100,6 +2107,14 @@ async function pollPhoneScreen(){
 async function screen(){
   let retry=0,retryWS=0;
   while(true){
+    // The signed relay's socket speaks camera controls, not Android.
+    // Its short snapshot response carries both pixels and display metadata.
+    if(phoneVisible()&&key==='signed-in-site'){
+      const began=performance.now();
+      await pollPhoneScreen();
+      await wait(Math.max(10,125-(performance.now()-began)));
+      continue;
+    }
     if(phoneVisible()&&performance.now()>=retry){
       if(typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=retryWS){
         if(await phoneStream(true))continue;
@@ -2185,17 +2200,28 @@ if(!source&&$('#workshop')){
   $('#workshop').ontoggle=()=>refreshTextiles();$('#tx-inspect').onchange=()=>refreshTextiles(true);
 }
 async function nextState(){
+  const previousHandset=s?.handset;
   s=await (await api('/api/state')).json();
   if(source){
     if(!canShow()||(s.handset&&screenView!==s.handset.view))clearScreen();
   }else if(!(s.snapshotAt<pushedAt)){
+    if(previousHandset?.rawTouch&&(!s.paused||!s.handset?.rawTouch||s.handset.sensitive||
+       previousHandset.bridgeInstance!==s.handset.bridgeInstance||
+       changedDisplay(displaySize(s.handset),screenDisplay)))cancelOwnerContact?.();
     if(protectedPhone(s.handset)&&((s.handset?.capturedAt||0)>=lastCapture||!s.handset?.capturedAt)){
       pushedAt=s.snapshotAt||pushedAt;clearScreen();
     }else if(performance.now()>=screenDeadline)staleScreen();
     else if(!canShow()||screenView!==s.handset?.view){
       // A state poll may withdraw input authority without invalidating real
       // current owner display pixels from the independent source.
-      if(screenView){screenView=undefined;cancelOwnerContact?.();}
+      // A raw down owns its contact through the resulting UI transition.
+      // Withdraw authority for a new press. Retain cancellation on lock,
+      // control release, device change, resize and hidden displays.
+      if(screenView){
+        screenView=undefined;
+        if(!s.paused||!s.handset?.rawTouch||s.handset.sensitive||
+           changedDisplay(displaySize(s.handset),screenDisplay))cancelOwnerContact?.();
+      }
       updateTexture?.(null);
     }
   }
@@ -2569,6 +2595,12 @@ async function mount(){
     }
     return ok;
   }
+  function checkpointBytes(text){
+    if(typeof Uint8Array.fromBase64==='function')return Uint8Array.fromBase64(text);
+    const raw=atob(text),bytes=new Uint8Array(raw.length);
+    for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+    return bytes;
+  }
   async function restoreWardrobe(state){
     if(!canRestoreWardrobe(state,drawn))return state;
     const readStart=performance.now(),reply=await api('/api/wardrobe-checkpoint').then(r=>r.json()),restoreReadMs=performance.now()-readStart;
@@ -2579,9 +2611,9 @@ async function mount(){
     const row=reply.checkpoint,decodeStart=performance.now();
     if(row.interactive){
       const {anchorBlob,patchBlob,anchorDigest,patchDigest,patchEncoding,patchBinary,baseDigest,baseBinary}=row.interactive;
-      if(patchEncoding==='binary/1')row.binaryBytes=Uint8Array.from(atob(patchBinary),c=>c.charCodeAt(0));
+      if(patchEncoding==='binary/1')row.binaryBytes=checkpointBytes(patchBinary);
       if(baseDigest){
-        const baseBytes=Uint8Array.from(atob(baseBinary),c=>c.charCodeAt(0));
+        const baseBytes=checkpointBytes(baseBinary);
         if(await byteDigest(baseBytes)!==baseDigest)throw Error('Durable wardrobe base bytes changed');
         row.binaryBase=physicalDeltaBase(baseDigest,baseBytes);
       }
