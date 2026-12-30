@@ -806,6 +806,44 @@ def _link_input(snapshot, current, results):
         last["scope"] = "Device history. No link to the shown delegation reports."
 
 
+def _observation_wait_key(g, snapshot, rows, *, explicitly_waiting=False):
+    """Identify an actual missing native observation, not a task or time limit.
+
+    An accepted input can have a late correlated observation. A model's
+    no-action/done report while the post-input surface is unavailable does
+    not establish a substantive yield. A paired current surface releases
+    the wait; the model remains free to choose its next operation or yield.
+    """
+    meta = snapshot.get("meta") or {}
+    availability = snapshot.get("androidAvailability") or {}
+    if meta.get("protected") or availability.get("protected") or snapshot.get("ui"):
+        return None
+    receipt = snapshot.get("lastInput") or {}
+    operation = receipt.get("operation")
+    linked = next((row for row in rows if operation and row.get("operation")==operation
+                   and row.get("goalId")==g.get("id") and row.get("goalRevision")==g.get("revision")
+                   and row.get("action")=="phone" and row.get("executed") is True
+                   and row.get("status")=="input-accepted"), None)
+    pending = bool(linked and receipt.get("status")=="input accepted; effect pending")
+    if not pending and not explicitly_waiting:
+        return None
+    # A missing paired surface (including a post-receipt frame that has not
+    # arrived) is a measurement dependency. Separate observation-only pixels
+    # cannot confer native target authority.
+    return (g.get("id"), g.get("revision"), g.get("editVersion"), g.get("evidenceVersion"),
+            operation if pending else None, receipt.get("receiptAt") if pending else None,
+            meta.get("bridgeInstance"))
+
+
+def _current_android_snapshot(service, now, hybrid):
+    meta = hybrid.readiness(service,now)
+    receipt = hybrid._input_feedback(service.world)
+    post_ready = hybrid._post_input_ready(meta,receipt)
+    return dict(meta=meta,lastInput=receipt,
+                ui=bool(meta.get("matched") and post_ready),
+                androidAvailability=dict(protected=bool(meta.get("protected")),postInputReady=post_ready))
+
+
 def step(service, provider=None):
     """One fresh perception/selection cycle. Only the native world executes it."""
     import resident_atlas
@@ -856,6 +894,12 @@ def step(service, provider=None):
         mind = w.s["residentMind"]
         device = w.device.action_evidence.context(w.s.get("residentPendingAndroid") or w.s.get("activity"))
         results = _results(mind, device)
+        deferred_observation = getattr(service,"_deferred_nova_observation",None)
+        if deferred_observation:
+            key = _observation_wait_key(g,mixed,results,explicitly_waiting=deferred_observation["explicit"])
+            if key==deferred_observation["key"]:
+                return "awaiting current Android observation"
+            service._deferred_nova_observation = None
         evidence = resident_progress.view(mind, device)
         episode = mixed["goalEpisode"] = _episode(g, results, evidence)
         _link_input(mixed, w.device.action_evidence.current, results)
@@ -909,7 +953,7 @@ def step(service, provider=None):
             operation = selected
         elif selected.get("domain") == "room":
             operation = selected.get("operation")
-        elif selected.get("target") in ("none", "done", "unavailable"):
+        elif selected.get("target") in ("none", "done", "unavailable", "await-observation"):
             operation = None
         else:
             operation = dict(action="phone", target=selected["target"], input=selected["input"], view=selected.get("view"))
@@ -947,6 +991,33 @@ def step(service, provider=None):
                 # delegation and receipt owner intact while it is still running.
                 service._deferred_android = deferred
                 return "body pending; no independent input selected"
+            explicitly_waiting = selected.get("target") == "await-observation"
+            waiting = _observation_wait_key(g,mixed,results,explicitly_waiting=explicitly_waiting)
+            if waiting:
+                current_snapshot = _current_android_snapshot(service,now,hybrid)
+                current_device = w.device.action_evidence.context(w.s.get("residentPendingAndroid") or w.s.get("activity"))
+                current_results = _results(w.s["residentMind"],current_device)
+                current_key = _observation_wait_key(g,current_snapshot,current_results,explicitly_waiting=explicitly_waiting)
+                if current_key!=waiting:
+                    return "Android observation changed; reobserve"
+                service._deferred_nova_observation = dict(key=waiting,explicit=explicitly_waiting)
+                # Retain that the selector declined while the observation was
+                # missing. It is neither a motor outcome nor a goal completion.
+                history.put(w.db,dict(kind="physical observation pending",source="resident SenseNova",
+                    at=now,goalId=g["id"],goalRevision=g["revision"],thoughtId=g["thoughtId"],
+                    status="awaiting-observation",executed=False,selectionReport=selected["target"],
+                    pendingOperationId=(mixed.get("lastInput") or {}).get("operation"),
+                    observationSource="native observation availability",
+                    observation="Awaiting current paired handset observation; no new operation selected.",
+                    modelReceipts=origin.get("modelReceipts",[])))
+                w.persist()
+                return "awaiting current Android observation"
+            if explicitly_waiting:
+                # A requested observation became available, or the native
+                # surface is protected. Do not manufacture a completion.
+                if _current_android_snapshot(service,now,hybrid).get("ui"):
+                    return "Android observation changed; reobserve"
+                selected=dict(selected,target="unavailable")
             g["state"] = "yielded"
             status, observation = {
                 "none": ("no-action-selected", "No physical operation selected. Outcome unverified."),
