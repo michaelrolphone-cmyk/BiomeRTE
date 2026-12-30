@@ -38,7 +38,7 @@ def schema():
             "fieldPurpose": {"type": "string", "description": "Optional local context for text SenseNova may ask you to draft. No navigation or submission."},
             "audience": {"type": "string", "description": "Intended reader or destination for a requested draft, if known. Local only."},
             "change": {"type": "string", "enum": ["revise", "replace"],
-                       "description": "Revise: retain the same undertaking and its source links even if goal wording changes. Replace: choose a genuinely distinct undertaking. An objective/guidance-only edit normally needs neither."},
+                       "description": "Revise: retain the same undertaking and its source links even if goal wording changes. Replace: explicitly choose a different undertaking, including cancelling an unresolved field handoff. While a field request awaits its receipt, a non-explicit new direction is retained as an unapplied proposal; reconsider with the actual result. An objective/guidance-only edit normally needs neither."},
             "reason": {"type": "string", "description": "Local rationale for changing course, such as new evidence."},
             "expectedEffect": {"type": "string", "description": "Your prediction for comparison locally."},
             "state": {"type": "string", "enum": ["active", "paused", "ended"],
@@ -77,6 +77,93 @@ def _set_pending(owner, rows, *, prior=False):
             owner["inFlight"] = rows[0]["operation"]
         else:
             owner.pop("inFlight", None)
+
+
+FIELD_DIRECTION_DEFERRED = "Physical direction deferred until the existing field operation has a receipt."
+
+
+def _field_dependency(world, goal):
+    """Only an actual current pending editor operation owns this dependency."""
+    if goal.get("state")!="active" or not goal.get("id"):
+        return None
+    rows={r.get("operation"):r for r in _pending(goal)
+          if r.get("operation") and r.get("goalId")==goal["id"]
+          and r.get("goalRevision")==goal["revision"]}
+    if not rows:
+        return None
+    mind=world.s.get("residentMind") or {}
+    author=mind.get("fieldAuthor") or {}
+    candidates=[(author,"awaiting authorship")]
+    for key in ("activity","residentPendingAndroid"):
+        candidate=world.s.get(key) or {}
+        if (candidate.get("novaOrigin") or {}).get("fieldEdit"):
+            candidates.append((candidate,"awaiting native field readback"))
+    for pending,phase in candidates:
+        ident=pending.get("id")
+        origin=pending.get("novaOrigin") or {}
+        if (ident in rows and origin.get("goalId")==goal["id"]
+                and origin.get("goalRevision")==goal["revision"]
+                and origin.get("editVersion",0)==goal.get("editVersion",0)):
+            if phase=="awaiting authorship":
+                if pending.get("action")!="author_field" or rows[ident].get("action")!="author_field":
+                    continue
+            elif (origin.get("fieldEdit") or {}).get("operation")!=ident:
+                continue
+            return dict(operation=ident, phase=phase)
+    return None
+
+
+def field_direction_dependency(world, update, intention=None):
+    """A proposal is not a cancellation of an admitted editor transaction.
+
+    Do not infer whether two sentences describe the same undertaking. An
+    explicit replace or stop remains a real direction change. The ordinary
+    goal/edit CAS and actual editor verification remain authoritative.
+    """
+    if (not isinstance(update,dict) or update.get("change")=="replace"
+            or update.get("state") in ("paused","ended")):
+        return None
+    goal=_goal(world)
+    if update.get("goalId") and update["goalId"]!=goal.get("id"):
+        return None
+    changed=False
+    for key in ("goal","objective","guidance","fieldPurpose","audience",
+                "targetPackage","milestoneId","proceduralGuidance","expectedEffect","state"):
+        supplied=update.get(key)
+        if isinstance(supplied,str):
+            value=supplied if key=="expectedEffect" else supplied.strip()
+            if value!=(goal.get(key) or ""):
+                changed=True
+    for key in ("sourceMessageIds","knowledgeRefs"):
+        if isinstance(update.get(key),list) and update[key]!=(goal.get(key) or []):
+            changed=True
+    for key in ("reviewEvery","reviewSeconds"):
+        if type(update.get(key)) is int and update[key]>0 and update[key]!=goal.get(key):
+            changed=True
+    if (intention and goal.get("intentionId") and intention!=goal["intentionId"]
+            and ("goal" in update or update.get("milestoneId"))):
+        # An explicitly selected different existing intention already defines
+        # a new undertaking in the ordinary goal identity semantics.
+        return None
+    return _field_dependency(world, goal) if changed else None
+
+
+def _defer_field_direction(world, goal, update, observed, ticket, now, dependency):
+    import resident_reconcile
+    # Only a local alternative; the native worker's actual goal/edit version
+    # and exact request stay unchanged. Older proposals remain in history.
+    proposal=resident_reconcile.proposal_view(update)
+    for key in ("fieldPurpose","audience","sourceMessageIds","knowledgeRefs","reviewEvery","reviewSeconds"):
+        if key in update:
+            proposal[key]=deepcopy(update[key])
+    record=dict(thoughtId=ticket,at=now,currentGoal=resident_reconcile.goal_identity(goal),
+                observedGoal=resident_reconcile.goal_identity(observed),dependencyOperation=dependency["operation"],
+                phase=dependency["phase"],status="pending field outcome",proposal=proposal,executed=False,
+                meaning="Unapplied direction. The admitted field operation continues unchanged. Reconsider this proposal alongside its actual terminal receipt; nothing is automatically applied.")
+    goal["deferredFieldDirection"]=record
+    history.put(world.db,dict(kind="physical goal proposal deferred",eventId=ticket+":field-deferred",
+        goalId=goal["id"],goalRevision=goal["revision"],**record))
+    return FIELD_DIRECTION_DEFERRED
 
 
 def _results(mind, device=None):
@@ -201,9 +288,14 @@ def view(mind, now, availability=None, device=None):
     for k in ("id", "goal", "state", "expectedEffect", "reviewEvery", "reviewSeconds", "outcomes", "measurements",
               "updated", "intentionId", "inFlight", "pendingOperation", "concurrentOperations", "attentionEventId", "mapStatus",
               "originalIntent", "intentSource", "sourceMessageIds", "priorWork", "statusCounts", "fieldPurpose", "audience",
-              "guidance", "reason", "editVersion", "evidenceVersion", *delegation.VIEW_FIELDS):
+              "guidance", "reason", "editVersion", "evidenceVersion", "deferredFieldDirection", *delegation.VIEW_FIELDS):
         if k in g:
             result[k] = deepcopy(g[k])
+    deferred=result.get("deferredFieldDirection") or {}
+    if deferred.get("status")=="pending field outcome":
+        pending_row=next((p for p in _pending(g) if p.get("operation")==deferred.get("dependencyOperation")),None)
+        if pending_row and pending_row.get("status")=="awaiting field readback":
+            deferred["phase"]="awaiting native field readback"
     aggregate,_,_,_,_=_coverage(g)
     pending = g["outcomes"] - aggregate
     if g.get("outcomes"):result["reviewCoverage"]=review_coverage(g)
@@ -342,6 +434,9 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     if g and update.get("state") not in ("paused", "ended"):
         if observed.get("editVersion", 0) != g.get("editVersion", 0):
             return "Newer guidance is in effect. This proposal was superseded."
+        dependency=field_direction_dependency(world,update,intention)
+        if dependency:
+            return _defer_field_direction(world,g,update,observed,ticket,now,dependency)
         # A slow lane reasoning from an obsolete outcome cannot silently
         # redirect work. Explicit switches of undertaking remain possible.
         if (changed or any(k in update for k in ("guidance","fieldPurpose","audience","sourceMessageIds",*delegation.FIELDS)) or update.get("state") == "active") and (
@@ -459,6 +554,9 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
             new[key] = update[key]
     if new == g:
         return "Physical goal unchanged"
+    # A subsequent accepted direction is authoritative; the previous unapplied
+    # alternative and exact field outcome remain in the experience journal.
+    new.pop("deferredFieldDirection",None)
     if isinstance(update.get("reason"), str) and update["reason"].strip():
         new["reason"] = update["reason"].strip()
     else:
@@ -583,6 +681,11 @@ def completed(world, activity, event):
     row.update(effect=effect.get("status", "unknown"), changes=effect.get("changes", {}))
     if row.get("fieldResult"):
         row["effect"] = "field " + row["fieldResult"]["status"]
+        deferred=g.get("deferredFieldDirection") or {}
+        if (g.get("id")==origin.get("goalId") and deferred.get("dependencyOperation")==activity["id"]):
+            deferred.update(status="field settled; reconsider with actual outcome",phase="terminal",
+                            fieldOutcome=dict(operation=activity["id"],status=row["fieldResult"]["status"],at=event.get("at")),
+                            meaning="The prior direction remains unapplied. The actual field result is available; choose whether it still makes sense or move on.")
     if "energy" in effect:
         row["energy"] = effect["energy"]
     if origin.get("visualMapping"):

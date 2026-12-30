@@ -44,9 +44,10 @@ class Coordination(unittest.TestCase):
             worker.join(5)
             self.assertFalse(worker.is_alive())
 
-    def choose(self, name="search", *, delayed=False, limit=None, physical=False):
+    def choose(self, name="search", *, delayed=False, limit=None, physical=False, goal=None):
         f = self.f
-        snapshot, goal, self.mode = field_selection.fixture(name)
+        snapshot, fixture_goal, self.mode = field_selection.fixture(name)
+        goal=goal or fixture_goal
         self.ui = dict(snapshot["ui"], bridgeInstance="isolated-handset")
         if physical:
             self.ui.update(device="physical",physical=True,canReplace=True,captureState="current")
@@ -206,7 +207,9 @@ class Coordination(unittest.TestCase):
 
     def test_revision_during_inference(self):
         self.choose(delayed=True)
-        self.f.delegate("A new goal")
+        with self.w.lock,self.w.db:
+            self.assertEqual(nova.apply(self.w,{"goal":"A new goal","change":"replace"},
+                {"novaGoal":self.f.view()},"explicit-replacement",self.f.now),"Physical goal active")
         self.wait()
         self.assertIsNone(self.w.s.get("activity"))
         self.assertNotIn("earlierOperationInFlight", self.f.view())
@@ -215,9 +218,101 @@ class Coordination(unittest.TestCase):
 
     def test_changed_after_admission(self):
         self.choose()
-        self.f.delegate("Do something else now")
+        with self.w.lock,self.w.db:
+            self.assertEqual(nova.apply(self.w,{"goal":"Do something else now","change":"replace"},
+                {"novaGoal":self.f.view()},"explicit-native-replacement",self.f.now),"Physical goal active")
         self.assertIsNone(self.f.pair(self.ui))
         self.assertIsNone(self.w.s.get("activity"))
+
+    def test_historical_rev7_field_dependency_retains_rephrased_rev8_proposal(self):
+        import resident_reconcile
+        # Actual 5883/5884/5886 source evidence. The later proposal referred to
+        # the same broader task but changed the string without an explicit
+        # replacement. Replay identities/phase, not any external operation.
+        prior="Browse TikTok's Explore feed for creators posting about beauty, fashion, makeup, dance, gymnastics, cheer, or swim."
+        later="Navigate to TikTok's main home feed from the search results to browse for creators posting about beauty, fashion, makeup, dance, gymnastics, cheer, or swim."
+        self.choose(delayed=True,physical=True,goal=prior)
+        g=self.f.view()
+        observed={"novaGoal":deepcopy(g)}
+        # A slower thought that was dispatched before the field dependency
+        # acquired its exact identity should also retain its next proposal.
+        observed["novaGoal"].pop("inFlight",None)
+        observed["novaGoal"].pop("pendingOperation",None)
+        edit={"goal":later,"targetPackage":"","state":"active",
+              "expectedEffect":"The feed will display recommended content."}
+        wrapped={"operation":{"action":"delegate","delegation":edit}}
+        self.assertIsNone(resident_reconcile.changed(observed,wrapped,self.w))
+        with self.w.lock,self.w.db:
+            result=nova.apply(self.w,edit,observed,"actual-6965",self.f.now)
+            self.assertEqual(result,nova.FIELD_DIRECTION_DEFERRED)
+            record=self.f.view()["deferredFieldDirection"]
+            self.assertEqual(record["dependencyOperation"],self.operation)
+            self.assertEqual(record["status"],"pending field outcome")
+            self.assertEqual(record["proposal"]["goal"],later)
+            self.assertFalse(record["executed"])
+            alt=resident_reconcile.unapplied(edit,observed,self.f.mind["novaGoal"],result,"actual-6965")
+            self.assertEqual(alt["dependencyOperation"],self.operation)
+            self.assertEqual(alt["conflict"],"field operation unresolved")
+            self.assertEqual(self.f.view()["goal"],prior)
+            self.assertEqual(self.f.view()["id"],g["id"])
+            self.assertEqual(self.f.view()["revision"],g["revision"])
+            self.assertEqual(self.f.view()["editVersion"],g["editVersion"])
+            self.assertEqual(self.f.view()["inFlight"],self.operation)
+            self.assertNotIn("earlierOperationInFlight",self.f.view())
+            self.assertTrue(self.f.mind["fieldAuthor"])
+            self.assertEqual(self.f.view()["outcomes"],0)
+        # Existing local author/verified native wrapper completes exactly once
+        # on the original undertaking. The proposal does not auto-execute.
+        self.wait()
+        self.assertEqual(self.f.view()["deferredFieldDirection"]["phase"],"awaiting native field readback")
+        cmd=self.send();self.ack(cmd);self.check("inserted")
+        deferred=self.f.view()["deferredFieldDirection"]
+        self.assertEqual(deferred["fieldOutcome"]["operation"],self.operation)
+        self.assertEqual(deferred["fieldOutcome"]["status"],"inserted")
+        self.assertEqual(deferred["phase"],"terminal")
+        self.assertEqual(self.f.view()["goal"],prior)
+        with self.w.lock,self.w.db:
+            self.assertEqual(nova.apply(self.w,{"goalId":g["id"],"objective":"Inspect the resulting field and choose the next action"},
+                {"novaGoal":self.f.view()},"fresh-next-objective",self.f.now),"Physical goal active")
+        self.assertEqual(self.f.view()["id"],g["id"])
+        self.assertNotIn("deferredFieldDirection",self.f.view())
+
+    def test_defer_goal_edit_after_local_authoring_before_native_readback(self):
+        self.choose(physical=True)
+        observed={"novaGoal":self.f.view()}
+        with self.w.lock,self.w.db:
+            self.assertEqual(nova.apply(self.w,{"objective":"Consider another relevant next step"},
+                observed,"new-direction",self.f.now),nova.FIELD_DIRECTION_DEFERRED)
+        self.assertEqual(self.f.view()["inFlight"],self.operation)
+        self.assertEqual(self.f.view()["deferredFieldDirection"]["phase"],"awaiting native field readback")
+        self.ack(self.send())
+        self.check("inserted")
+        self.assertEqual(self.f.view()["deferredFieldDirection"]["fieldOutcome"]["status"],"inserted")
+
+    def test_real_editor_invalidation_still_settles_deferred_proposal(self):
+        self.choose(delayed=True,physical=True)
+        with self.w.lock,self.w.db:
+            self.assertEqual(nova.apply(self.w,{"goal":"Consider another approach"},
+                {"novaGoal":self.f.view()},"direction",self.f.now),nova.FIELD_DIRECTION_DEFERRED)
+        changed=deepcopy(self.ui)
+        changed["nodes"][1]["editorId"]="d"*64
+        self.f.pair(changed)
+        self.wait();self.check("field_changed")
+        self.assertEqual(self.f.view()["deferredFieldDirection"]["fieldOutcome"]["status"],"field_changed")
+        self.assertIsNone(self.f.pair(changed))
+
+    def test_explicit_pause_leaves_no_unintended_field_write(self):
+        self.choose(delayed=True)
+        with self.w.lock,self.w.db:
+            self.assertEqual(nova.apply(self.w,{"state":"paused"},
+                {"novaGoal":self.f.view()},"explicit-stop",self.f.now),"Physical goal paused")
+        self.wait()
+        self.assertIsNone(self.w.s.get("activity"))
+        self.assertEqual(self.f.view()["state"],"paused")
+        rows=self.w.db.execute("SELECT body FROM resident_experience_events WHERE json_extract(body,'$.operation')=? ORDER BY seq",(self.operation,)).fetchall()
+        receipts=[json.loads(r[0]) for r in rows if json.loads(r[0]).get("fieldResult")]
+        self.assertEqual(receipts[-1]["fieldResult"]["status"],"cancelled")
+        self.assertFalse(receipts[-1]["executed"])
 
     def test_interrupted_worker_is_not_replayed(self):
         self.choose(delayed=True)

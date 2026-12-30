@@ -83,6 +83,13 @@ def delegation_conflict(observation, live, edit):
 def unapplied(edit, observation, live, reason, ticket):
     change=conflict(observation,live)
     proposal=proposal_view(edit)
+    # A current admitted field request can defer a new direction even if
+    # no evidence counter changed during this thought. Keep the exact local
+    # alternative, tied to the dependency, rather than mislabel it stale.
+    deferred=live.get("deferredFieldDirection") or {}
+    if (deferred.get("thoughtId")==ticket and deferred.get("executed") is False
+            and deferred.get("dependencyOperation")):
+        return dict(deferred,conflict="field operation unresolved",receipt=reason)
     if not change or not proposal:
         return None
     return dict(thoughtId=ticket,observedGoal=goal_identity(observation.get('novaGoal')),
@@ -152,6 +159,14 @@ def changed(observation, proposal, world):
     with world.lock:
         live = current_goal(world)
         if explicit:
+            # The current field operation has an actual unresolved receipt.
+            # Re-inference before that receipt cannot settle the dependency.
+            # Apply will retain this alternative only if the same goal/edit
+            # identity still owns the transaction; otherwise the CAS applies.
+            import resident_nova
+            if (goal_identity(before)==goal_identity(live)
+                    and resident_nova.field_direction_dependency(world,explicit)):
+                return None
             # A first-class delegate uses the same optional, single fresh
             # reconsideration path even across goal IDs. The old proposal is
             # never applied and the current goal remains authoritative.
