@@ -71,6 +71,63 @@ def flush(db,state):
     mind=state.get('residentMind') or {}
     for event in mind.pop('experiencePending',[]):put(db,event)
 
+def affordance_delta(receipt):
+    """Compact, local, historical accessibility evidence from a correlated pair.
+
+    These labels describe changed native descriptors, not a complete screen,
+    a classifier, clickable coordinates, or proof that a desired task worked.
+    Editable contents are never copied; a hint is not a value.
+    """
+    if not isinstance(receipt,dict) or not receipt.get('operation'):return None
+    before=receipt.get('before') or {};after=receipt.get('after') or {}
+    if not (before.get('package') and after.get('package') and before.get('bridgeInstance')
+            and before['bridgeInstance']==after.get('bridgeInstance')
+            and isinstance(before.get('frameSequence'),int) and isinstance(after.get('frameSequence'),int)
+            and after['frameSequence']>before['frameSequence']
+            and receipt.get('receiptAt') is not None and receipt.get('observedAt') is not None):
+        return None
+    source={'operation':receipt['operation'],'receiptAt':receipt['receiptAt'],'observedAt':receipt['observedAt'],
+            'bridgeInstance':before['bridgeInstance'],
+            'before':{k:before[k] for k in ('package','frameSequence','capturedAt','focusedEditors') if k in before},
+            'after':{k:after[k] for k in ('package','frameSequence','capturedAt','focusedEditors') if k in after}}
+    existing=receipt.get('affordanceChanges')
+    if isinstance(existing,dict) and existing.get('source')==source:
+        return deepcopy(existing)
+    changes=receipt.get('screenChanges') or {}
+    if (receipt.get('status')!='post-input change observed'
+            or changes.get('beforePackage')!=before['package'] or changes.get('afterPackage')!=after['package']
+            or not isinstance(changes.get('added'),list) or not isinstance(changes.get('removed'),list)):
+        return None
+    def labels(rows,flag=None):
+        return list(dict.fromkeys(n['label'] for n in rows
+            if isinstance(n,dict) and not n.get('editable') and isinstance(n.get('label'),str) and n['label']
+            and (n.get(flag) is True if flag else n.get('clickable') is True)))
+    def editors(rows):
+        found=[]
+        for n in rows:
+            if not isinstance(n,dict) or not n.get('editable'):continue
+            e={k:n[k] for k in ('focused','editorState','textUnits','showingHint','hint') if k in n}
+            if e and e not in found:found.append(e)
+        return found
+    old,new=changes['removed'],changes['added']
+    a,b=labels(new),labels(old)
+    result={'source':source,
+            'meaning':'Changed native accessibility descriptors at the recorded observation, not current target authority or proof of the intended outcome. Hints are placeholders, not entered text.'}
+    for key,values in (('addedClickableDescriptors',[x for x in a if x not in b]),
+                       ('removedClickableDescriptors',[x for x in b if x not in a]),
+                       ('changedDescriptorsWithSameLabel',[x for x in a if x in b])):
+        if values:result[key]=values
+    for flag,name in (('selected','Selected'),('checked','Checked')):
+        a,b=labels(new,flag),labels(old,flag)
+        if a!=b:
+            result['added'+name+'Descriptors']=[x for x in a if x not in b]
+            result['removed'+name+'Descriptors']=[x for x in b if x not in a]
+    a,b=editors(new),editors(old)
+    if a or b:result['editorDescriptors']={'removed':b,'added':a}
+    if len(result)==2:return None
+    return result
+
+
 def control_snapshot(ui):
     if not ui or ui.get('sensitive') or ui.get('blocked'):return None
     # Preserve actual visible control descriptors, not screenshots or typed
@@ -422,6 +479,8 @@ def _continuity_row(seq,obj):
     changes=obj.get('screenChanges') or {}
     if changes.get('beforePackage') or changes.get('afterPackage'):
         row['screenChange']={k:changes[k] for k in ('beforePackage','afterPackage') if k in changes}
+    affordances=affordance_delta(obj)
+    if affordances:row['affordanceChanges']=affordances
     before=obj.get('worldBefore') or {};after=obj.get('worldAfter') or {}
     changed={}
     for key in before.keys() & after.keys():

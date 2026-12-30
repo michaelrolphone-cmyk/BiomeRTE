@@ -189,6 +189,24 @@ def summary(context):
                 phone['knownInteractiveNodeIndices'] = [
                     i for i, node in enumerate(ui['nodes'] or []) if isinstance(node, dict)
                     and (node.get('clickable') is True or node.get('editable') is True)]
+            if isinstance(ui.get('nodesTotal'),int):
+                phone['totalObservedNodes']=ui['nodesTotal']
+            elif isinstance(ui.get('nodes'),list):
+                phone['totalObservedNodes']=len(ui['nodes'])
+            selected=list(dict.fromkeys(n['label'] for n in ui.get('nodes') or []
+                if isinstance(n,dict) and not n.get('editable') and n.get('selected') is True and isinstance(n.get('label'),str) and n['label']))
+            overview=ui.get('nodeLabelOverview') or {}
+            selected=list(dict.fromkeys([*selected,*[x for x in overview.get('selectedLabels',[]) if isinstance(x,str) and x]]))
+            if selected:
+                phone['observedSelectedLabels']=selected
+            editor=context.get('androidEditor') or {}
+            if editor.get('foregroundPackage')==ui.get('package') and ui.get('package') and 'focusedEditor' in editor:
+                focused=editor['focusedEditor']
+                if isinstance(focused,dict):
+                    phone['observedFocusedEditor']=_pick(focused,'state','hint','showingHint','textUnits','focused')
+                    phone['editorEvidence']='Measured editor state; a hint is not the entered value.'
+                elif focused is None:
+                    phone['observedFocusedEditor']=None
             phone['basis'] = ('Indices refer to android.nodes. Only explicit interactive flags are counted. A message about a control '
                               'is speech, not the control. Inventory lists installations only.')
             if ui.get('appIdentities') or ui.get('foregroundAppIdentity'):
@@ -197,7 +215,10 @@ def summary(context):
                 phone['imageAttached'] = (context.get('androidImageEvidence') or {}).get('attached') is True
             if (not phone.get('imageAttached') and not ui.get('nodes')
                     and not (context.get('fieldRequest') or {}).get('context')):
-                phone['controlEvidence'] = 'No current control details supplied. Appearance and coordinates are unknown.'
+                if phone.get('observedSelectedLabels') or isinstance(phone.get('observedFocusedEditor'),dict):
+                    phone['controlEvidence'] = 'Current measured selection/editor evidence is available; full appearance and target coordinates are unknown.'
+                else:
+                    phone['controlEvidence'] = 'No current control details supplied. Appearance and coordinates are unknown.'
             if context.get('displayedWording'):
                 phone['textOverlapReference'] = 'displayedWording'
             if context.get('roomScreenEvidence'):
@@ -710,7 +731,7 @@ def _index_exact_receipt_copies(data):
         if (receipt.get('operation') and row.get('operation')==receipt['operation']
                 and row.get('receiptAt')==receipt.get('receiptAt')
                 and row.get('observedAt')==receipt.get('observedAt')):
-            fields=[k for k in ('before','after','visualComparison') if k in row and row[k]==receipt.get(k)]
+            fields=[k for k in ('before','after','visualComparison','affordanceChanges') if k in row and row[k]==receipt.get(k)]
             if fields:
                 for k in fields:row.pop(k)
                 row['deviceReceiptReference']=dict(source='androidOperation.lastReceipt',fields=fields)
@@ -726,6 +747,29 @@ def _index_exact_receipt_copies(data):
             if fields:
                 for k in fields:row.pop(k)
                 row['conversationReceiptReference']=dict(source='lastRoomOutcome',fields=fields)
+    # The same compact cue can appear in a delegated receipt and the local
+    # history. Retain one full value, retaining exact historical identity.
+    known=[]
+    delegation=(data.get('decisionEvidence') or {}).get('delegation') or {}
+    for name in ('latestReport','lastOperation'):
+        device=(delegation.get(name) or {}).get('deviceEvidence') or {}
+        if device.get('affordanceChanges'):
+            known.append((device['affordanceChanges'],'decisionEvidence.delegation.'+name+'.deviceEvidence.affordanceChanges'))
+    cross=(data.get('crossDelegationHistory') or {}).get('lastOperation') or {}
+    device=cross.get('observedDeviceChange') or cross.get('deviceEvidence') or {}
+    if device.get('affordanceChanges'):
+        field='observedDeviceChange' if cross.get('observedDeviceChange') else 'deviceEvidence'
+        known.append((device['affordanceChanges'],'crossDelegationHistory.lastOperation.'+field+'.affordanceChanges'))
+    if receipt.get('affordanceChanges'):
+        known.append((receipt['affordanceChanges'],'androidOperation.lastReceipt.affordanceChanges'))
+    for row in rows:
+        if not isinstance(row,dict) or not row.get('affordanceChanges'):continue
+        cue=row['affordanceChanges']
+        for value,path in known:
+            if cue==value and row.get('operation')==(cue.get('source') or {}).get('operation'):
+                row.pop('affordanceChanges')
+                row['affordanceEvidenceReference']=path
+                break
     # Historical control additions already shown by the measured current
     # package need not be copied again. Keep distinct additions/removals and
     # the exact event/operation identity; missing controls are not inferred.
@@ -820,7 +864,7 @@ def compact_active(data):
                          'confidence','effect','goalOutcome','observationSource')
             device=last.get('deviceEvidence') or last.get('observedDeviceChange') or {}
             if device:
-                effect=_pick(device,'status','changed','receiptAt','observedAt')
+                effect=_pick(device,'status','changed','receiptAt','observedAt','affordanceChanges')
                 for key in ('before','after'):
                     view=device.get(key) or {}
                     if 'package' in view:effect[key]={'package':view['package']}

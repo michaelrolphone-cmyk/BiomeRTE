@@ -211,6 +211,10 @@ class Evidence:
                                 'dispatched; receipt pending' if activity.get('issued') else 'selected; not yet dispatched'))
         if not (active or self.current):return None
         compact={k:v for k,v in self.current.items() if k not in ('screenChanges','interactionValidation')} if self.current else None
+        if compact is not None:
+            from resident_experience import affordance_delta
+            affordances=affordance_delta(self.current)
+            if affordances:compact['affordanceChanges']=affordances
         if compact is not None and self.current.get('interactionValidation'):
             from android.interaction_proof import summary
             compact['interactionValidation']=summary(self.current['interactionValidation'])

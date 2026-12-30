@@ -10,6 +10,9 @@ def join(row, receipt):
     evidence.update({k: deepcopy(receipt[k]) for k in
                      ("receiptAt", "observedAt", "at", "before", "after", "changed", "status", "observation", "visualComparison")
                      if k in receipt})
+    from resident_experience import affordance_delta
+    affordances=affordance_delta(receipt)
+    if affordances:evidence["affordanceChanges"]=affordances
     # Old bridge logs can include a linked later screen despite an explicit
     # rejection or uncertainty. Retain the observation without crediting it.
     if (row.get("executed", True) is True and row.get("confidence") == "input accepted"
@@ -120,6 +123,10 @@ def view(mind, device=None):
     result = {}
     last = deepcopy(mind.get("lastMotorResult"))
     if last and mind.get("motorRun"):
+        # Recover surviving exact operation evidence, never use a different current display.
+        for receipt in mind.get("observations", []):
+            if receipt.get("kind")=="device observation" and receipt.get("operation")==last.get("operation"):
+                join(last, receipt)
         join(last, (device or {}).get("lastReceipt"))
         run = deepcopy(mind["motorRun"])
         _accumulate(run, last)
