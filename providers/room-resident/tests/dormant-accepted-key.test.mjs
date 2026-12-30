@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {dormantAcceptedKey,dormantBodyKey} from '../web/physical_recovery.js';
+import {dormantAcceptedKey,dormantBodyKey,passiveBodyProposal,PASSIVE_BODY_INTERVAL} from '../web/physical_recovery.js';
 const base={sleep:{asleep:true},moving:false,actionId:'',outfitPatternVersion:'pattern',physicalEpoch:'epoch',roomRevision:'rev',
   outfit:'example',wardrobeFitScales:{top:1},_wardrobeCheckpoint:{physicalEpoch:'epoch',sha256:'actual',frameClock:5},
   silk:true,quiltSurface:{settled:true,seq:8},_materialCheckpoint:{digest:'quilt'},clock:5,x:0,posture:'standing'};
@@ -17,4 +17,15 @@ test('independent unsettled quilt advances without changing accepted sleeping bo
  assert.equal(dormantAcceptedKey(current),null);
  assert.notEqual(dormantAcceptedKey({...current,quiltSurface:{settled:true,seq:9}}),dormantAcceptedKey(base));
  assert.equal(dormantBodyKey({...current,quiltSurface:{...current.quiltSurface,grip:{held:true}}}),null);
+});
+
+test('awake idle proposal integrates one actual interval; rejected parent and historic wall delays do not move target',()=>{
+ const awake={...base,sleep:{asleep:false},clock:5000};
+ assert.equal(passiveBodyProposal(awake).clock,5+PASSIVE_BODY_INTERVAL);
+ assert.equal(passiveBodyProposal({...awake,clock:9000}).clock,5+PASSIVE_BODY_INTERVAL);
+ const advanced={...awake,_wardrobeCheckpoint:{...base._wardrobeCheckpoint,frameClock:5+PASSIVE_BODY_INTERVAL,sha256:'accepted-next'}};
+ assert.ok(Math.abs(passiveBodyProposal(advanced).clock-(5+2*PASSIVE_BODY_INTERVAL))<1e-12);
+ for(const change of [{actionId:'real'},{paused:true},{sleep:{asleep:true}},{fitMotion:{}},{toolContact:{}},{physicalEpoch:'different'}]){
+   const s={...awake,...change};assert.equal(passiveBodyProposal(s),s);
+ }
 });

@@ -500,7 +500,7 @@ def sample(s,now,*,_bounded=False):
         p['motionDuration']=a['duration']
     return p
 
-def _accepted_sleep_clock(s):
+def _accepted_body_clock(s):
     clock=s['clock']
     checkpoint=s.get('_wardrobeCheckpoint') or {}
     accepted=checkpoint.get('frameClock')
@@ -549,7 +549,7 @@ def _sample(s,now):
     result.pop('sleepBeganAt', None)
     result.pop('sleepStart', None)
     dt=datetime.fromtimestamp(now).astimezone()
-    result.update(hour=dt.hour+dt.minute/60,clock=_accepted_sleep_clock(s) if s.get('sleepBeganAt') is not None and not a else s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
+    result.update(hour=dt.hour+dt.minute/60,clock=_accepted_body_clock(s) if not a and (s.get('sleepBeganAt') is not None or s.get('silk') and (s.get('_wardrobeCheckpoint') or {}).get('sha256')) else s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
                   action='wait',target='',progress=0.,actionId='',moving=False)
     result['phoneTask']=tasks.public(s.get('phoneTask'))
     if not a:
@@ -1859,7 +1859,7 @@ class World:
         with self.lock,self.db:
             s=self.s
             if hasattr(self,'sleep_service') and resident_sleep.sync(self,now):
-                if not s.get('activity'):s['clock']=_accepted_sleep_clock(s)
+                if not s.get('activity'):s['clock']=_accepted_body_clock(s)
                 elapsed=max(0,now-s['time'])
                 s['time']=max(now,s['time'])
                 s['energy']=min(1.,s['energy']+elapsed*comfort.energy_rate(s['posture'],'sleep'))
@@ -1886,7 +1886,11 @@ class World:
             # body operation admitted against an owner dispatch receipt owns ticks.
             manual=bool(a and a.get('manualRoomCommand'))
             if s['paused'] and not manual: return
-            s['clock']+=dt
+            # Passive body time is owned by accepted physical intervals;
+            # wall time still drives activity timers and the environment.
+            if not a and s.get('silk') and (s.get('_wardrobeCheckpoint') or {}).get('sha256') and not self.fit.motion:
+                s['clock']=_accepted_body_clock(s)
+            else:s['clock']+=dt
             if s.get('releasedObjects'):rigid_contact.advance(s,dt)
             if a and a.get('rigidContact'):
                 error=rigid_contact.tick(a,now)
@@ -2481,6 +2485,7 @@ class World:
                 p['adjustments']=performance.adjustments(p['outfit'])
                 if self.fit.motion:
                     p['fitMotion']=self.fit.sample(now)
+                    if not s['paused']:p['clock']=s['clock']+max(0.,now-s['time'])
             import resident_phone
             p['phoneAccess']=resident_phone.access(s)
             p['physicalWork']=self.physical_work()

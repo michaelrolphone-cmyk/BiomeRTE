@@ -88,3 +88,17 @@ export function dormantAcceptedKey(s){
  if(!body||(s.silk&&!s.quiltSurface?.settled)||(s.textiles&&!s.textiles.settled))return null;
  return JSON.stringify([body,s._materialCheckpoint?.digest,s.quiltSurface?.seq,s.textiles?.seq]);
 }
+
+// Interactive garments.stepTime integrates at most 1/30 s. The passive
+// target must use that actual interval, never wall time spent computing.
+export const PASSIVE_BODY_INTERVAL=1/30;
+export function passiveBodyProposal(state){
+ const q=state?._wardrobeCheckpoint;
+ if(!state||state.paused||state.sleep?.asleep||state.actionId||state.moving||
+    !state.outfitPatternVersion||!q?.sha256||q.physicalEpoch!==state.physicalEpoch||
+    !Number.isFinite(q.frameClock)||state.fitMotion||state.fitDelta||state.fabricHold||
+    state.fabricOperation||state.textileOperation||state.directArticulation||state.directExpression||
+    state.toolContact||state.grip||state.shutter||state.recording||state.videoFrame!=null||
+    (Array.isArray(state.fabric)?state.fabric.length:!!state.fabric))return state;
+ return {...state,clock:q.frameClock+PASSIVE_BODY_INTERVAL,passiveBodyInterval:PASSIVE_BODY_INTERVAL};
+}
