@@ -174,16 +174,44 @@ def admit_next(service):
         return False
 
 
-def _generate(service, request, config, execution, ticket, interrupted):
+# Internal telemetry only: these labels never gate authorship or native input.
+FAULT_STAGES=frozenset(("logical-admission","configuration","native-slot","native-lane",
+                       "request-preparation","token-measurement","shared-cache","wire-preparation",
+                       "native-inference","response-decoding","receipt-settlement"))
+
+
+def unavailable_result(stage, exc=None):
+    fault=type(exc).__name__ if exc is not None else None
+    if fault is not None and not fault.isidentifier():fault="Exception"
+    return dict(status="unavailable",text="",reason="Quinn authorship unavailable",
+                diagnostic=dict(stage=stage,faultClass=fault))
+
+
+def durable_diagnostic(result):
+    # Never persist a raw exception message, model draft or provider body.
+    diagnostic=result.get("diagnostic") or {}
+    stage=diagnostic.get("stage")
+    fault=diagnostic.get("faultClass")
+    if stage not in FAULT_STAGES:return {}
+    if fault is not None and (not isinstance(fault,str) or not fault.isidentifier()):fault="Exception"
+    return dict(faultStage=stage,faultClass=fault,diagnosticReason="Quinn authorship unavailable")
+
+
+def _generate(service, request, config, execution, ticket, interrupted, diagnostic=None):
+    diagnostic={} if diagnostic is None else diagnostic
+    diagnostic["stage"]="native-slot"
     import brain
     ctl = service.quinn_controller
     slot, headers = brain.model_access(config)
     with slot as instance:
+        diagnostic["stage"]="native-lane"
         ctl.native_enter(execution, ticket, instance,
                          attest=bool(config["slot"] or config["model"] == quinn_config.MODEL_ALIAS))
         try:
             resident_priority.check()
+            diagnostic["stage"]="request-preparation"
             body = payload(service, request, config, instance, execution)
+            diagnostic["stage"]="token-measurement"
             capacity, prompt = thought_budget.measure(body)
             row = execution["row"]
             wanted, output = row["reasoningTokens"], row.get("outputTokens")
@@ -191,8 +219,10 @@ def _generate(service, request, config, execution, ticket, interrupted):
             limits = dict(lane_context=row["contextTokens"] if execution["explicit"] else None,
                           answer_reserve=output-wanted if output is not None else None,
                           strict=execution["explicit"])
+            diagnostic["stage"]="shared-cache"
             with service.thought_budget.reserve(lane, capacity, prompt, wanted,
                                                protect_reasoning=True, **limits) as allowed:
+                diagnostic["stage"]="wire-preparation"
                 if execution["explicit"]:
                     body = quinn_config.lane_wire(body, row, prompt_tokens=prompt, actual_context=capacity)
                 body["thinking_budget_tokens"] = allowed
@@ -205,20 +235,26 @@ def _generate(service, request, config, execution, ticket, interrupted):
                 token = model_log.context.set((service.data, "field_author"))
                 marker = model_log.accounting.set(metrics)
                 try:
+                    diagnostic["stage"]="native-inference"
                     reply = brain.complete_deliberation(body, headers, "field_author")
+                    diagnostic["stage"]="response-decoding"
                     return decode(reply, request["operationId"], request["context"]["controls"])
                 finally:
                     model_log.accounting.reset(marker)
                     model_log.context.reset(token)
                     service.brain.setdefault("laneUsage", {})[lane] = metrics
         finally:
-            ctl.native_leave(execution, ticket)
+            try:
+                ctl.native_leave(execution, ticket)
+            except Exception:
+                diagnostic["stage"]="receipt-settlement"
+                raise
 
 
 def author(service, request, cancelled):
     """Run on a worker outside the world lock. Return only a scoped payload."""
     stopped = dict(status="cancelled", text="", reason="Field authorship interrupted")
-    unavailable = dict(status="unavailable", text="", reason="No available Quinn author lane")
+    unavailable = unavailable_result("logical-admission")
     ctl = getattr(service, "quinn_controller", None)
     if not ctl or not hasattr(service, "field_authors"):
         return unavailable
@@ -240,11 +276,12 @@ def author(service, request, cancelled):
             return stopped
     try:
         execution = ready.result()
-    except Exception:
-        return unavailable
+    except Exception as exc:
+        return unavailable_result("logical-admission",exc)
     if not execution:
         return unavailable
     result = unavailable
+    diagnostic=dict(stage="configuration")
     try:
         if interrupted():
             result = stopped
@@ -259,14 +296,14 @@ def author(service, request, cancelled):
                             priority.cancel()
                             return
                 threading.Thread(target=watch, name="field-author-interrupt", daemon=True).start()
-                result = _generate(service, request, config, execution, ticket, interrupted)
+                result = _generate(service, request, config, execution, ticket, interrupted, diagnostic)
                 priority.finish()
                 if interrupted():
                     result = stopped
     except resident_priority.Yielded:
         result = stopped
     except Exception as exc:
-        result = dict(unavailable, reason="Quinn authorship unavailable (" + type(exc).__name__ + ")")
+        result = unavailable_result(diagnostic["stage"],exc)
     finally:
         done.set()
         with service.world.lock, service.world.db:

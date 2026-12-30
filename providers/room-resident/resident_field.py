@@ -141,17 +141,21 @@ def _run(service, pending, req, meta):
             return (service.stop.is_set() or service.epoch != pending["epoch"] or
                     w.s.get("residentMind", {}).get("fieldAuthor") != pending or
                     not current(w, pending["novaOrigin"]))
+    stage="author-worker"
     try:
         import resident_field_author
         result = resident_field_author.author(service, req, cancelled)
+        stage="field-reconciliation"
         with w.lock, w.db:
             if cancelled():
                 return _end(w, pending, "cancelled", time.time())
             _finish_author(service, pending, req, meta, result, time.time())
     except Exception as exc:
-        # Log only the fault class, never a transport diagnostic containing a draft.
+        # Log only the internal stage and exception class, never a transport
+        # diagnostic containing a draft or incidental credentials.
+        fault=type(exc).__name__
         with w.lock, w.db:
-            _end(w, pending, "unavailable", time.time(), fault=type(exc).__name__)
+            _end(w, pending, "unavailable", time.time(), fault=fault if fault.isidentifier() else "Exception", faultStage=stage)
 
 
 # Direction marks are transport/display formatting, not the semantic content
@@ -224,7 +228,11 @@ def _finish_author(service, pending, req, meta, result, now):
     if status != "authored":
         if status not in ("insufficient_context", "changed", "cancelled", "unavailable"):
             status = "invalid_response"
-        return _end(w, pending, status, now)
+        detail={}
+        if status=="unavailable":
+            import resident_field_author
+            detail=resident_field_author.durable_diagnostic(result)
+        return _end(w, pending, status, now, **detail)
     text = result["text"]
     if not isinstance(text, str) or not text:
         return _end(w, pending, "invalid_response", now)

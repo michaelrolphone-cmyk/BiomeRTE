@@ -92,6 +92,19 @@ def response(text="a value", **extra):
 
 
 class FieldAuthor(unittest.TestCase):
+    def test_unavailable_diagnostic_is_sanitized_and_stage_exact(self):
+        with isolated() as svc:
+            req=example()
+            with patch.object(author, "payload", return_value={"messages": []}), \
+                 patch.object(thought_budget, "measure", side_effect=ValueError("PRIVATE DRAFT credential marker")):
+                result=author.author(svc, req, lambda: False)
+            self.assertEqual(result["status"],"unavailable")
+            self.assertEqual(result["diagnostic"],dict(stage="token-measurement",faultClass="ValueError"))
+            detail=author.durable_diagnostic(result)
+            self.assertEqual(detail,dict(faultStage="token-measurement",faultClass="ValueError",diagnosticReason="Quinn authorship unavailable"))
+            self.assertNotIn("PRIVATE DRAFT",json.dumps(result))
+            self.assertEqual(author.durable_diagnostic(dict(diagnostic={"stage":"unknown private text","faultClass":"ValueError"})),{})
+
     def test_strict_identity_content_and_no_commands(self):
         value = "  🐝\nالسلام عليكم! e\u0301"
         self.assertEqual(author.decode(response(value), "editor-search")["text"], value)

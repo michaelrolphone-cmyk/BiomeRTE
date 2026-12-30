@@ -112,6 +112,17 @@ class Coordination(unittest.TestCase):
         self.assertEqual(episode["goal"], self.g["goal"])
         self.assertEqual(episode["steps"][-1]["fieldResult"], dict(mode=self.mode,status="inserted",submitted=False))
 
+    def test_unavailable_stage_persists_on_exact_operation_without_payload(self):
+        self.result=resident_field_author.unavailable_result("token-measurement",ValueError("PRIVATE DRAFT credential marker"))
+        self.choose()
+        self.check("unavailable")
+        rows=self.w.db.execute("SELECT body FROM resident_experience_events WHERE body LIKE ?",("%"+self.operation+"%",)).fetchall()
+        result=[json.loads(raw) for (raw,) in rows if json.loads(raw).get("kind")=="action result"][-1]
+        self.assertEqual(result["fieldResult"]["faultStage"],"token-measurement")
+        self.assertEqual(result["fieldResult"]["faultClass"],"ValueError")
+        self.assertNotIn("PRIVATE DRAFT",json.dumps(result))
+        self.assertIsNone(self.w.db.execute("SELECT payload FROM resident_field_payloads WHERE operation=?",(self.operation,)).fetchone())
+
     def test_search_then_an_independent_selection(self):
         self.success("search", "北極光 🌌")
 
