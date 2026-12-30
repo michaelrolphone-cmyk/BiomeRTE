@@ -57,8 +57,17 @@ def cycle(model_data, initial, dispatch):
         case.delegate("Rewrite the focused reply draft as a new, friendly question asking what time works. Leave it unsubmitted.")
         goal = case.view()
         started = time.monotonic()
-        selection = (resident_nova.step(service, provider) if model_data else
-                     case.choose("Ask Quinn to compose text from context and rewrite the entire"))
+        if model_data:
+            selection = resident_nova.step(service, provider)
+        else:
+            # Select the actual typed operation and bound editor identity,
+            # not a prose prefix that can change independently of the schema.
+            editor = sensenova_android.pc.observed_editor(sensenova_android.pc.observation(initial[0]))
+            choices = [o["id"] for o in sensenova_android._author_options(editor)
+                       if o["operation"]["verb"] == "author_field" and o["operation"]["mode"] == "replace"]
+            if len(choices) != 1:
+                raise AssertionError("Expected exactly one typed replacement choice")
+            selection = case.choose(choice_id=choices[0])
         selected = time.monotonic()
         if selection != "authoring":
             raise AssertionError("No field operation selected. No command sent: " + selection)

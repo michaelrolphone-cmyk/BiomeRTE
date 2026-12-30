@@ -58,13 +58,15 @@ class Delegation(unittest.TestCase):
             nova.apply(self.w, {"goal":goal}, {"novaGoal":self.view()}, "thought", self.now, intention)
             self.w.persist()
 
-    def choose(self, prefix):
+    def choose(self, prefix=None, *, choice_id=None):
         def predict(payload):
             self.calls.append(payload)
             answers = {}
             for key, question in payload["questions"].items():
                 criteria = question["criteria"]
-                answers[key] = dict(choice=next(k for k,v in criteria.items() if v.startswith(prefix)))
+                choice = choice_id if choice_id is not None else next(k for k,v in criteria.items() if v.startswith(prefix))
+                self.assertIn(choice, criteria)
+                answers[key] = dict(choice=choice)
             return {"answers":answers}
         return nova.step(self.s, SimpleNamespace(predict=predict))
 

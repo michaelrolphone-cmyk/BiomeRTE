@@ -729,6 +729,24 @@ def action_input_options_schema(verbs):
     return unique[0] if len(unique)==1 else {'anyOf':unique}
 
 
+def _actionable_control(node):
+    # Native click/edit metadata (and the existing explicit effect labels)
+    # identify possible hit recipients. Layout/resource labels alone do not.
+    return bool(node.get('editable') or node.get('clickable') or CONFIRM.search(node.get('label','')))
+
+
+def _enclosing_actionable_layout(outer,inner):
+    # Existing measured nested-layout convention: a broad clickable ancestor
+    # with a distinct center is not a second local target of the inner control.
+    # Never infer extent or disambiguate equal/partially overlapping controls.
+    b=outer.get('bounds')
+    bounds=inner.get('bounds')
+    return (outer.get('clickable') and not outer.get('editable') and not CONFIRM.search(outer.get('label',''))
+            and isinstance(b,list) and len(b)==4 and isinstance(bounds,list) and len(bounds)==4
+            and b!=bounds and b[0]<=bounds[0] and b[1]<=bounds[1] and b[2]>=bounds[2] and b[3]>=bounds[3]
+            and not inside_control(inner,{k:outer[k] for k in COORDS[:2]}))
+
+
 def canonical_control_index(ui,index):
     """Resolve a measured nonclickable duplicate label to its unique clickable parent."""
     nodes=ui.get('nodes',[])
@@ -745,21 +763,11 @@ def canonical_control_index(ui,index):
              and inside_control(n,point,strict=True)]
     if len(parents)!=1:return index
     parent=parents[0]
-    bounds=nodes[parent]['bounds']
     for i,n in enumerate(nodes):
-        if i in (index,parent) or not (n.get('editable') or n.get('clickable') or CONFIRM.search(n.get('label',''))):
+        if i in (index,parent) or not _actionable_control(n):
             continue
         if not (inside_control(n,point) or all(n[k]==point[k] for k in COORDS[:2])):continue
-        # An enclosing clickable layout is not another local target. The
-        # smaller native clickable rectangle wins only when fully contained,
-        # the other center is outside it, and no editor/submit is involved.
-        # Equal-sized, partial overlaps, and nested buttons remain ambiguous.
-        b=n.get('bounds')
-        enclosing=(n.get('clickable') and not n.get('editable') and not CONFIRM.search(n.get('label',''))
-                   and isinstance(b,list) and len(b)==4 and b!=bounds
-                   and b[0]<=bounds[0] and b[1]<=bounds[1] and b[2]>=bounds[2] and b[3]>=bounds[3]
-                   and not inside_control(nodes[parent],{k:n[k] for k in COORDS[:2]}))
-        if not enclosing:return index
+        if not _enclosing_actionable_layout(n,nodes[parent]):return index
     return parent
 
 
@@ -892,26 +900,35 @@ def inside_control(node,data,strict=False):
 
 
 def control(ui,target,data):
-    """Identify a control without guessing its extent from a center point."""
+    """Identify native hit recipients without guessing their extent."""
     if target=='enter':
         hits=[n for n in ui['nodes'] if n.get('focused') and n.get('editable')]
     elif target in ('tap','hold'):
-        hits=[n for n in ui['nodes'] if n['x']==data['x'] and n['y']==data['y']]
-        # Exact-center controls remain supported for old bridges. For a tap
-        # anywhere inside a measured editable rectangle, admit only an
-        # unambiguous editor, excluding other actionable (especially Send)
-        # bounds and center hits. Do not broaden other action recipients.
+        nodes=ui['nodes']
+        hits=[n for n in nodes if n['x']==data['x'] and n['y']==data['y']]
+        # Native actionable controls may share their center with a passive
+        # resource/layout node. That node does not compete for a gesture.
+        # Actual interactive peers, including explicit effect labels, do.
+        peers=[n for n in nodes if _actionable_control(n) and (n in hits or inside_control(n,data))]
         if target=='tap':
-            editors=[n for n in ui['nodes'] if n.get('editable') and inside_control(n,data,strict=True)]
-            conflicts=[n for n in ui['nodes'] if not n.get('editable')
-                       and (n in hits or (n.get('clickable') or CONFIRM.search(n['label'])) and inside_control(n,data))]
+            editors=[n for n in nodes if n.get('editable') and inside_control(n,data,strict=True)]
+            conflicts=[n for n in peers if not n.get('editable')]
             # A labelled submit hit wins over the editor even on overlap.
             # Otherwise ambiguity is unknown, never authority to send.
             submissions=[n for n in conflicts if CONFIRM.search(n['label'])]
             if submissions:return submissions[0] if len(submissions)==1 else None
             if editors:
-                if len(editors)==1 and not conflicts and all(n is editors[0] for n in hits):return editors[0]
+                if len(editors)==1 and not conflicts and all(n is editors[0] for n in peers):return editors[0]
                 return None
+        candidates=[n for n in hits if _actionable_control(n)]
+        if candidates:
+            if len(candidates)!=1:return None
+            selected=candidates[0]
+            if any(n is not selected and not _enclosing_actionable_layout(n,selected) for n in peers):return None
+            return selected
+        # Legacy center-only controls and inert same-label child centers
+        # remain available to the existing canonical binding/approval path.
+        # Do not guess a native clickable extent for arbitrary visual input.
     else: return None
     return hits[0] if len(hits)==1 else None
 

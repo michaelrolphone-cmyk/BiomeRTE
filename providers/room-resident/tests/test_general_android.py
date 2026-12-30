@@ -498,6 +498,44 @@ class GeneralAndroid(unittest.TestCase):
             self.assertEqual(android.selected_plan_input("tap",{"x":700,"y":944},nested,0)[1],
                              {"x":700,"y":930})
 
+    def test_native_actionable_center_with_passive_layout_and_true_conflicts(self):
+        # Same native hierarchy structure as the retained measured omission:
+        # a clickable control and an inert resource node at its exact center.
+        for pkg,label in (('org.example.library','Find'),('org.example.planner','Today')):
+            item=dict(node(label,72,x=901),clickable=True,bounds=[801,48,1000,96])
+            inert=node('resource-node',72,x=901)
+            parent=dict(node('Content canvas',481,x=500),clickable=True,bounds=[0,0,1000,962])
+            u=screen(pkg,[item,inert,parent])
+            point=dict(x=901,y=72)
+            for verb in ('tap','hold'):
+                self.assertIs(android.reviewed_control(u,verb,point),item)
+                menu=android.direct_action_menu(u,[verb])
+                self.assertEqual(menu[f'{verb} #0: {label}']['input'],point)
+                result,binding=android.direct_action_input(u,menu[f'{verb} #0: {label}'],{})
+                self.assertEqual(result,point)
+                self.assertEqual(binding['label'],label)
+                for competitor in (dict(inert,clickable=True),
+                                   dict(node('Other',80,x=910),clickable=True,bounds=[890,60,930,100])):
+                    overlap=screen(pkg,[item,inert,parent,competitor])
+                    self.assertIsNone(android.reviewed_control(overlap,verb,point))
+                    self.assertNotIn(f'{verb} #0: {label}',android.direct_action_menu(overlap,[verb]))
+            submit=dict(node('Send',72,x=901),clickable=True,bounds=[801,48,1000,96])
+            self.assertIs(android.control(screen(pkg,[item,inert,submit]),'tap',point),submit)
+            self.assertNotIn(f'tap #0: {label}',android.direct_action_menu(screen(pkg,[item,inert,submit]),['tap']))
+            self.assertIsNone(android.control(screen(pkg,[item,inert,submit,dict(submit,label='Publish')]),'tap',point))
+            self.assertIs(android.control(screen(pkg,[inert]),'tap',point),inert)
+            self.assertIsNone(android.control(screen(pkg,[inert,dict(inert,label='other')]),'tap',point))
+
+    def test_focused_editor_center_ignores_passive_node_but_not_interactive_peer(self):
+        editor=dict(node('Draft',700,True,True,x=500),clickable=True,bounds=[300,650,700,750])
+        inert=node('layout',700,x=500)
+        point=dict(x=500,y=700)
+        u=screen('org.example.editor',[editor,inert])
+        self.assertIs(android.control(u,'tap',point),editor)
+        self.assertIsNone(android.control(screen(u['package'],[editor,dict(inert,clickable=True)]),'tap',point))
+        submit=dict(inert,label='Send',clickable=True)
+        self.assertIs(android.control(screen(u['package'],[editor,inert,submit]),'tap',point),submit)
+
     def test_empty_prose_list_uses_only_validated_structured_action(self):
         pkg="org.example.chat";goal="Reply to your friend"
         g=dict(purpose.fresh(),goal=goal,ids=[7],instructions=[goal],
