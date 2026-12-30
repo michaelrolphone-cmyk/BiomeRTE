@@ -31,15 +31,22 @@ def panel(phone,jar=None):
         port=int(phone.adb("forward","--no-rebind","tcp:0","localabstract:"+name).strip())
         cmd=["adb","-s",phone.serial,"shell","CLASSPATH="+remote,"app_process","/","com.genymobile.scrcpy.Server",VERSION,
              f"scid={scid:08x}","video=false","audio=false","control=true","tunnel_forward=true",
-             "send_device_meta=false","send_dummy_byte=false","clipboard_autosync=false",
+             "send_device_meta=false","send_dummy_byte=true","clipboard_autosync=false",
              "stay_awake=true","power_on=false","cleanup=true"]
         proc=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=None)
         deadline=time.monotonic()+12
         while conn is None:
             if proc.poll() is not None or time.monotonic()>deadline:
                 raise RuntimeError("USB panel control did not connect")
-            try:conn=socket.create_connection(("127.0.0.1",port),timeout=1)
-            except OSError:time.sleep(.15)
+            try:
+                candidate=socket.create_connection(("127.0.0.1",port),timeout=2)
+                # ADB forward can accept TCP before Android has opened its
+                # abstract socket. Only the server's dummy byte proves readiness.
+                if candidate.recv(1)==b"\x00":conn=candidate
+                else:candidate.close()
+            except OSError:
+                if "candidate" in locals():candidate.close()
+            if conn is None:time.sleep(.15)
         def off():
             if proc.poll() is not None:raise RuntimeError("USB panel control exited")
             conn.sendall(bytes((10,0)))
