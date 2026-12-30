@@ -21,6 +21,7 @@ import {replaceChart,localResolution,trialDense,transferRepresentation,updateAcc
 import {interactiveSkin,interactiveContactReceipt} from './physical_lod.js';
 import {fittedSupport} from './fitted_support.js';
 import {focusedSkin} from './focused_skin.js';
+import {fittedContactSites,fittedContactTrial,isFittedContactFailure} from './fitted_contact_sites.js';
 
 
 // During an interactive interval which actually required higher detail,
@@ -294,7 +295,7 @@ export function physicalReadings(meshes){
       opening=Math.max(opening,m.p[a].distanceTo(m.p[b])-join.slack);
     return {id:m.id,nodes:m.p.length,faces:m.faces.length,massKg:s.inv.reduce((v,w)=>v+1/w,0),
       ...energy,peakExtension:peak,peakPanel,peakShear,extensions,excessSeamGapM:opening,
-      skinNodes:m.contactNodes['resident-surface']?.size??0,forceEstimateN:m.contactEstimate?.forceN??0};
+      skinNodes:m.contactNodes['resident-surface']?.size??0,forceEstimateN:m.contactEstimate?.forceN??0,contactEstimate:m.contactEstimate};
   });
 }
 // Draft the sewn material from immutable enrolled source coordinates;
@@ -713,12 +714,31 @@ export function patternWear(sim){
             };
             let finalAuditReceipt=null;
             const repaired=new Map(ms.map(m=>[m,new Set()]));const velocityContacts=new Map();
+            const priorSupport=new Map(ms.map(m=>[m,new Set(m.contactNodes?.['resident-surface']??[])]));
+            let samplePass=false;
+            function sampledEvidence(m,h,r,selection){
+              if(!m.contactEstimate)return;
+              m.contactEstimate.forceN+=r.normalImpulseNs/h;
+              if(selection&&selection.selected<selection.total)
+                Object.assign(m.contactEstimate,{model:'sampled passive support normal impulse / dt',
+                  uncertainty:'partial measured contact sites; not a whole-article force estimate',
+                  sampledNodes:selection.selected,totalNodes:selection.total});
+            }
             function contactProject(ms,h){
               let work=0;
+              // The swept body union covers both garments before this
+              // pass. Reuse its unchanged geometry across the independent
+              // material projections; the endpoint audit refits after.
+              const local=focus();
               for(const m of ms){
-                const r=kinematicSurfaceContacts([m],constraints,focus(),h,{vertexOnly:true,velocityContacts});
-                work+=r.workBoundJ;
-                if(m.contactEstimate)m.contactEstimate.forceN+=r.normalImpulseNs/h;
+                const selection=samplePass?fittedContactSites(m,constraints(m).neighbors,priorSupport.get(m),policy.skinSpacingM,attention):null;
+                const r=kinematicSurfaceContacts([m],constraints,local,h,{vertexOnly:true,velocityContacts,
+                  ...(selection?{verticesByMesh:new Map([[m,selection.sites]])}:{})});
+                work+=r.workBoundJ;sampledEvidence(m,h,r,selection);
+                if(selection){
+                  const {sites,...coverage}=selection;
+                  (report.fittedSampleContacts??=[]).push({id:m.id,...coverage,measuredContactNodes:velocityContacts.get(m)?.size??0});
+                }
               }
               return work;
             }
@@ -794,23 +814,34 @@ export function patternWear(sim){
             }
             try{
               const solve=performance.now(),profile={};
-              const result=yield* stepClothSteps(ms,passiveShapes,seams,[],{dt,passes:policy.passes,interactive:true,passiveFitted:true,
-                shouldYield,profile,physicalContact:contactProject,physicalContactEachSweep:false,interactiveRepair:repairFitted,fittedVelocityContacts:velocityContacts,
-                interactiveEndpoint(){
-                  const reused=unchangedAuditEndpoint(finalAuditReceipt,ms);
-                  const audit=reused?finalAuditReceipt.audit:staticAudit();
-                  report.fittedAuditReused=reused;
-                  return {accepted:!audit.materialSites.size,mode:'fitted-vertex-body',body:audit.body,self:audit.self,between:audit.between,
-                    repaired:Array.from(repaired,([m,ids])=>({id:m.id,nodes:ids.size}))};
-                }});
+              function* attempt(sparse){
+                samplePass=sparse;
+                report.fittedContactMode=sparse?'attention-sampled-passive':'dense-fitted';
+                return yield* stepClothSteps(ms,passiveShapes,seams,[],{dt,passes:policy.passes,interactive:true,passiveFitted:true,
+                  shouldYield,profile,physicalContact:contactProject,physicalContactEachSweep:false,interactiveRepair:repairFitted,fittedVelocityContacts:velocityContacts,
+                  interactiveEndpoint(){
+                    const reused=unchangedAuditEndpoint(finalAuditReceipt,ms);
+                    const audit=reused?finalAuditReceipt.audit:staticAudit();
+                    report.fittedAuditReused=reused;
+                    return {accepted:!audit.materialSites.size,mode:'fitted-vertex-body',body:audit.body,self:audit.self,between:audit.between,
+                      repaired:Array.from(repaired,([m,ids])=>({id:m.id,nodes:ids.size}))};
+                  }});
+              }
+              const result=yield* fittedContactTrial(attention.policy?.skinLOD!==false,attempt,error=>{
+                report.fittedSampleFallback={reason:error.message,contacts:report.fittedSampleContacts,audit:report.fittedContactAudit};
+                // stepClothSteps restored the actual parent on failure;
+                // only the per-proposal witness/cache records need reset.
+                velocityContacts.clear();for(const ids of repaired.values())ids.clear();finalAuditReceipt=null;
+                for(const key of ['fittedSampleContacts','fittedWorkRepair','fittedContactAudit','fittedLocalSelf','fittedSupport','fittedAuditReused'])delete report[key];
+              });
               Object.assign(report,{result,profile,solveMs:performance.now()-solve,quality:'interactive-position',fittedSurface:true,
                 readings:ms.map(m=>({id:m.id,nodes:m.p.length,faces:m.faces.length,quality:'interactive-fitted-surface',peakExtension:m.tension,
-                  forceEstimateN:m.contactEstimate?.forceN??0,skinNodes:m.contactNodes?.['resident-surface']?.size??0})),
+                  forceEstimateN:m.contactEstimate?.forceN??0,contactEstimate:m.contactEstimate,skinNodes:m.contactNodes?.['resident-surface']?.size??0})),
                 handles:0,handleReceipts:[]});
               for(const {m,group} of built.articles){for(const side of ['L','R']){const n=m.contactNodes['hand'+side]?.size??0;if(n){contact.hitCount+=n;contact.reports[group.id]=(contact.reports[group.id]??0)+n;}}contact.total+=m.p.length;}
               prior=surface.source;version++;publish();report.elapsedMs=performance.now()-start;report.rejected=false;report.accepted=true;complete=true;
             }catch(error){
-              if(!error.fittedFallback&&!/Interactive endpoint outside measured contact resolution/.test(error.message))throw error;
+              if(!isFittedContactFailure(error))throw error;
               report.fittedFallback=error.message;
               policy.mode='full';report.lod.mode='full';skin=surfaceTriangles(surface);
             }
