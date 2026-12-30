@@ -191,3 +191,37 @@ class DecisionState(unittest.TestCase):
         self.assertEqual(phone['goalComparison']['focusComparison'],{name:'not focused'})
         self.assertEqual(phone['goalComparison']['availableToSenseNova'],['open'])
         self.assertNotIn('delivery',wire['decisionEvidence']['delegation'])
+
+    def test_direct_image_keeps_relevant_receipt_by_the_measured_view(self):
+        from resident_grounding import labelled_parts
+        self.ctx.update(android=dict(package='com.example.archive',capturedAt=55),
+            available={'phone':['tap','back']},sensorimotorRouting={'mode':'direct'},
+            novaGoal=dict(id='i',revision=3,state='yielded',goal='Save the file',
+                lastOperation=dict(goalId='i',goalRevision=3,operation='write',action='phone',target='tap',
+                    observation='Insufficient storage',executed=True,goalOutcome='unverified')))
+        def label(c):
+            return labelled_parts([dict(type='text',text='Android screen')],read(c))[0]['text']
+        displayed=label(self.ctx)
+        evidence=json.loads(displayed.strip().split('\n')[-1])
+        self.assertEqual(evidence['lastPhoneReceipt']['observation'],'Insufficient storage')
+        self.assertEqual(evidence['directInput']['targets'],['tap','back'])
+        self.assertNotIn(self.claim,displayed)
+        self.ctx['novaGoal']['revision']=4
+        self.assertNotIn('Insufficient storage',label(self.ctx))
+        self.ctx['android']['stale']=True
+        self.assertNotIn('directInput',label(self.ctx))
+
+    def test_prerequisite_at_image_is_conditional_and_does_not_issue_a_goal(self):
+        from resident_decision_state import display_context
+        self.ctx.update(novaGoal=dict(id='g',revision=1,targetPackage='archive.reader',
+                        goal='Study a reference',state='yielded'),
+                        sensorimotorRouting=dict(mode='sensenova'))
+        data=read(self.ctx)
+        before=deepcopy(data)
+        proposal=display_context(data)
+        self.assertEqual(proposal['possiblePrerequisites'][0]['ifDestination'],'archive.reader')
+        self.assertEqual(data,before)
+        self.assertNotIn('directInput',proposal)
+        self.assertNotIn('objective',data['novaGoal'])
+        self.ctx['android']=dict(package='archive.reader',capturedAt=55)
+        self.assertFalse(display_context(read(self.ctx)))

@@ -638,6 +638,11 @@ def labelled_parts(content, context=None):
                     if authors:
                         label+=' Matched visible messages are speech by '+', '.join(authors)+', not observations of another app.'
             label+=' Distinguish visible controls from messages, quoted descriptions and draft text.'
+            if current_device(ui):
+                from resident_decision_state import display_context
+                relation=display_context(context)
+                if relation:
+                    label+='\n'+json.dumps(relation,ensure_ascii=False,separators=(',',':'))
             result.append(dict(part,text='\n'+label+'\n'))
         else:
             result.append(part)
@@ -751,7 +756,7 @@ def compact_active(data):
     # Recent explicit lookup receipts and deep experience review are intact.
     # Current measured facts and sources precede the previous intended goal,
     # not the other way around. The current goal/review identity is unchanged.
-    order=('decisionEvidence','retainedRoomInput','incomingMessages','ownerRequests','roomTurns',
+    order=('decisionEvidence','retainedRoomInput','reportedRoomSpeech','incomingMessages','ownerRequests','roomTurns',
            'roomCorrespondence','android','roomScreenEvidence','androidImageEvidence',
            'ongoingAction','physicalWork','workingPlan','novaGoal','available','sensorimotorRouting','capabilityEffects',
            'actionFeedback','activityContinuity','workingMemory','learnedSkills','proceduralMemory')

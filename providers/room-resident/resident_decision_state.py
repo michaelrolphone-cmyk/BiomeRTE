@@ -189,3 +189,50 @@ def relate(data):
     if data.get('recent'):
         data['historicalJournal'] = data.pop('recent')
     return data
+
+
+def display_context(data):
+    """Ground the image itself in its motor context and the latest actual result.
+
+    The template places the screen after the entire observation, which can end
+    with a conversational antecedent. Bring the task, result and available
+    actuator together there. Never infer a target from prose or select a verb.
+    """
+    phone = (data.get('decisionEvidence') or {}).get('android') or {}
+    route = phone.get('goalComparison') or {}
+    ui = data.get('android') or {}
+    goal = data.get('novaGoal') or {}
+    if (not ui.get('package') or ui.get('package') != phone.get('package')
+            or goal.get('state') not in ('active', 'yielded')):
+        return {}
+    delegated = (data.get('sensorimotorRouting') or {}).get('mode') == 'sensenova'
+    controls = (data.get('available') or {}).get('phone')
+    result = {}
+    if delegated and route:
+        candidates = {app: relation for app,relation in route['focusComparison'].items()
+                      if relation != 'focused'}
+        if candidates:
+            result['possiblePrerequisites'] = [
+                dict(ifDestination=app, focus=relation,
+                     objective='Reach a usable view of the intended application' if relation=='not focused'
+                     else 'Resolve the covering window to access the intended view')
+                for app,relation in candidates.items()]
+            result['delegation'] = ('If relevant, specify an observable objective and targetPackage. '
+                                    'Changing review timing does not change the objective. SenseNova chooses the method.')
+    elif not delegated and controls:
+        result['directInput'] = dict(action='phone',targets=controls)
+        result['effect'] = 'A Room reply delivers speech only. Phone input acts on this display.'
+    if not result:
+        return {}
+    result['intendedOutcome'] = goal.get('objective') or goal.get('goal')
+    summary = (data.get('decisionEvidence') or {}).get('delegation') or {}
+    op = summary.get('lastOperation') or summary.get('latestReport') or {}
+    if (op.get('operation') and op.get('action') == 'phone' and not summary.get('operationScope')
+            and op.get('observationSource') != 'model selection report'):
+        result['lastPhoneReceipt'] = {k:op[k] for k in (
+            'operation','target','executed','status','observation','goalOutcome') if k in op}
+        if summary.get('delivery'):
+            result['delivery'] = summary['delivery']
+        result['comparison'] = ('Compare the result with the current display. If that method did not '
+                                'advance the goal, consider a different available way to achieve it.')
+    return result
