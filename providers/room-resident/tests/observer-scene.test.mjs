@@ -396,3 +396,23 @@ test('only recent successful uploads of this local camera suppress fallback',t=>
   assert.equal(send.paintedFor(b.observer),true);
   send.stop();
 });
+
+test('frozen accepted pose remains unchanged while archive uploads and cannot supersede a newer publication',t=>{
+  const {channels}=browser(t),src=figure(),send=publisher({resident:true,localSession:'fixture'});
+  const state={clock:12,roomRevision:'r',physicalEpoch:'e',observer:{id:'cam'}},source={id:'original',clock:12,roomRevision:'r'};
+  send.start();const [channel]=channels;channel.receive({ready:true});
+  src.root.position.x=2;
+  const frozen=send.freezePose(src,state,'body',true,null,{poseAt:1,poseClock:12,captureSource:{id:'original',clock:12,archiving:true}});
+  assert.ok(frozen);assert.equal(channel.sent.length,0);
+  src.root.position.x=99;state.clock=13;
+  assert.equal(send.publishFrozen(frozen,{...source,id:'wrong'}),false);assert.equal(channel.sent.length,0);
+  send.publishFrozen(frozen,source);
+  assert.equal(channel.sent[0].pose[0],2);assert.equal(channel.sent[0].state.clock,12);
+  assert.equal(channel.sent[0].acceptedPose.captureSource.archiving,undefined);channel.receive({ack:true});
+  const older=send.freezePose(src,{...state,clock:13},'body',true,null,{poseAt:2,poseClock:13,captureSource:{id:'older',clock:13,archiving:true}});
+  send.publish(src,{...state,clock:13},'body',true,null,{poseAt:3,poseClock:13,captureSource:{id:'newer',clock:13}});
+  channel.receive({ack:true});
+  assert.equal(send.publishFrozen(older,{id:'older',clock:13,roomRevision:'r'}),false);
+  assert.equal(channel.sent.filter(x=>x.acceptedPose).length,2);
+  send.stop();
+});

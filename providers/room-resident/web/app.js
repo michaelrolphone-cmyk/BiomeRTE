@@ -2454,7 +2454,23 @@ async function mount(){
   // archive upload has been durably acknowledged. Never imply that an
   // in-flight source is released by a newer physical checkpoint.
   const wardrobeArchivePins=new Map();
-  async function retainAcceptedCapture(state,recovered=false,boundary=null){
+  let ordinaryArchiveTask=null,archiveSequence=0,retainedSourceOrder=0;
+  async function uploadAcceptedSource(doc,localSession,timing={}){
+    const started=performance.now();
+    const stream=new Blob([JSON.stringify(doc)]).stream().pipeThrough(new CompressionStream('gzip'));
+    const bodyBytes=await new Response(stream).blob();timing.encodeMs=performance.now()-started;
+    const pins=[...(typeof output==='undefined'?[]:output.sourcePins()),typeof activeCameras==='undefined'?null:activeCameras.get('eyes')?.sourceId,
+      ...wardrobeArchivePins.keys()].filter(Boolean);
+    const ack=performance.now();
+    const receipt=await api('/api/capture-source',{method:'PUT',headers:localSession?{'X-Presentation-Session':localSession,'X-Eye-Source-Pins':JSON.stringify([...new Set(pins)])}:{},body:bodyBytes,signal:AbortSignal.timeout(180000)}).then(r=>r.json());
+    timing.ackMs=performance.now()-ack;
+    if(receipt.id!==doc.requestId||receipt.clock!==doc.state.clock||receipt.roomRevision!==doc.state.roomRevision)throw Error('Accepted source receipt changed');
+    return receipt;
+  }
+  // The producer may advance another ordinary accepted body while one
+  // exact, undisplayed source archives. Explicit exposures never enter
+  // this coalesced ordinary slot and retain their own immutable custody.
+  async function retainAcceptedCapture(state,recovered=false,boundary=null,background=false){
     if(!source||presentation||!state.portraitDigest||drawn!==state||s!==state||
        acceptedPoseClock!==state.clock||!acceptedPoseAt)return null;
     const quiltSeq=state.silk?(recovered?(state.quiltSurface?.seq??null):room.quiltPhysics.sequence):null;
@@ -2471,6 +2487,8 @@ async function mount(){
     const key=JSON.stringify([state.roomRevision,state.physicalEpoch,state.clock,state.portraitDigest,state.outfit,
       state.wardrobeFitScales,quiltSeq,shopSeq,recovered,!!boundary,!!replayStep]);
     if(retainedCapture?.key===key)return retainedCapture.receipt;
+    if(background&&ordinaryArchiveTask)return null;
+    const archiveOrdinal=++archiveSequence;
     if(recovered){
       const proof=body.wardrobeRecovery();
       // A restored full durable checkpoint is an accepted past scene,
@@ -2478,7 +2496,7 @@ async function mount(){
       if(!state.physicalRecoveryRestored||!proof?.material?.checked||
          proof.checkpointDigest!==state.wardrobeCheckpointDigest||proof.frameClock!==state.clock)return null;
     }else if(!boundary&&!replayStep&&(state.physicalRecoveryPending||state.physicalRecoveryReconstructed))return null;
-    const sourceStart=performance.now();let privateRoom,wardrobeArchivePin;
+    const sourceStart=performance.now();let privateRoom,wardrobeArchivePin,reserveAttempt;
     try{
       const captureState={...state};
       if(recovered||boundary||replayStep){delete captureState.physicalRecoveryPending;delete captureState.physicalRecoveryReconstructed;delete captureState.physicalRecoveryRestored;}
@@ -2506,17 +2524,24 @@ async function mount(){
       if(!completedCaptureBoundary(privateRoom??room,body,boundary))return null;
       if(ref){wardrobeArchivePin=id;wardrobeArchivePins.set(id,{anchor:ref.anchorDigest,patch:ref.patchDigest});}
       const capturedAt=boundary?Date.now()/1000:acceptedPoseAt;
+      const archive={id,clock:state.clock,capturedAt,archiving:true};
+      const view={quiltSurface:captureState.quiltSurface,textiles:captureState.textiles,
+        poseAt:acceptedPoseAt||capturedAt,poseClock:state.clock,pending:!!(recovered||boundary||replayStep),captureSource:archive};
+      const publicationIdentity=JSON.stringify([state.roomRevision,state.portraitDigest,renderedOutfit(state),state.hair,state.observer?.id]);
+      // A detached unpublished pose is an actual copy of this accepted
+      // boundary, not a later renderer sample. It is submitted only after
+      // the archival receipt exists. If no independent destination is
+      // available, preserve the original synchronous publication path.
+      const frozen=background&&localSession&&ref&&!recovered&&!boundary&&!replayStep?
+        output.freezePose(body,state,publicationIdentity,true,room.textiles.shop,view):null;
       // Publish the already completed geometry before serializing the much
       // larger physical archive. The display process can follow a moving
       // camera even while the solver thread is encoding or waiting on disk.
       // The owner may connect during the first archive write. Give the
       // independent camera that first pose even without a viewer at sample time.
-      if(localSession&&state.portraitDigest&&(state.observer||!retainedCapture)){
-        const archive={id,clock:state.clock,capturedAt,archiving:true};
-        const view={quiltSurface:captureState.quiltSurface,textiles:captureState.textiles,
-          poseAt:acceptedPoseAt||capturedAt,poseClock:state.clock,pending:!!(recovered||boundary||replayStep),captureSource:archive};
+      if(!frozen&&localSession&&state.portraitDigest&&(state.observer||!retainedCapture)){
         try{
-          output.publish(body,state,JSON.stringify([state.roomRevision,state.portraitDigest,renderedOutfit(state),state.hair,state.observer?.id]),true,undefined,view);
+          output.publish(body,state,publicationIdentity,true,undefined,view);
         }catch(e){output.stop();console.warn(e)}
       }
       const snapshot=freezeScene({body,room:privateRoom??room,state:captureState,camera:phone,requestId:id,frame:0,wardrobeReference:ref,
@@ -2524,13 +2549,65 @@ async function mount(){
       const doc=await snapshot;doc.cameraBases=cameraBases;
       doc.eyeBoundary={poseAt:acceptedPoseAt||doc.capturedAt,recovered,materialPending:!!(recovered||boundary||replayStep)};
       privateRoom?.dispose();privateRoom=null;
-      const stream=new Blob([JSON.stringify(doc)]).stream().pipeThrough(new CompressionStream('gzip'));
-      const bodyBytes=await new Response(stream).blob();
-      const pins=[...(typeof output==='undefined'?[]:output.sourcePins()),typeof activeCameras==='undefined'?null:activeCameras.get('eyes')?.sourceId].filter(Boolean);
-      const receipt=await api('/api/capture-source',{method:'PUT',headers:localSession?{'X-Presentation-Session':localSession,'X-Eye-Source-Pins':JSON.stringify(pins)}:{},body:bodyBytes,signal:AbortSignal.timeout(180000)}).then(r=>r.json());
-      if(receipt.id!==id||receipt.clock!==captureState.clock||receipt.roomRevision!==captureState.roomRevision)throw Error('Accepted source receipt changed');
-      retainedCapture={key,receipt};return receipt;
-    }catch(error){console.warn('Accepted capture source unavailable',error.message);return null;}
+      if(frozen){
+        const proof={id,clock:captureState.clock,capturedAt:doc.capturedAt,portraitDigest:captureState.portraitDigest,
+          roomRevision:captureState.roomRevision,physicalEpoch:captureState.physicalEpoch,quiltSeq,shopSeq,cameraBases,
+          wardrobeReference:ref};
+        const reserveStart=performance.now(),timing={sourceId:id,clock:proof.clock,freezeMs:reserveStart-sourceStart};
+        // Bind this exact accepted marker and its immutable patch while it
+        // is still current. No heavy archive or pose image is sent yet.
+        reserveAttempt=id;
+        const reservation=await api('/api/capture-source',{method:'PUT',headers:{'Content-Type':'application/json','X-Presentation-Session':localSession,'X-Capture-Stage':'reserve'},
+          body:JSON.stringify(proof)}).then(r=>r.json());
+        timing.reserveMs=performance.now()-reserveStart;
+        if((reservation.status==='reserved'&&(reservation.id!==id||reservation.clock!==proof.clock))||
+           (reservation.status==='ready'&&(reservation.source?.id!==id||reservation.source?.clock!==proof.clock))||
+           !['reserved','ready'].includes(reservation.status))throw Error('Accepted source reservation changed');
+        const jobPin=wardrobeArchivePin;wardrobeArchivePin=null;reserveAttempt=null;
+        const task=Promise.resolve().then(async()=>{
+          let receipt;
+          try{
+            receipt=reservation.status==='ready'?reservation.source:await uploadAcceptedSource(doc,localSession,timing);
+          }catch(error){
+            // A lost upload response is ambiguous. Cancel releases only an
+            // undisplayed reservation; a ready exact source wins instead.
+            try{
+              const result=await api('/api/capture-source',{method:'PUT',headers:{'Content-Type':'application/json','X-Presentation-Session':localSession,'X-Capture-Stage':'cancel'},
+                body:JSON.stringify({id})}).then(r=>r.json());
+              if(result.status==='ready'&&result.source?.id===id&&result.source?.clock===proof.clock)receipt=result.source;
+            }catch(e){console.warn('Accepted source reservation status unavailable',e.message);}
+            if(!receipt)console.warn('Accepted ordinary source unavailable',error.message);
+          }
+          if(!receipt){metrics.sourceArchive={...timing,status:'unavailable',totalMs:performance.now()-sourceStart};return;}
+          // A newer explicit source or physical epoch may have arrived
+          // while this ordinary archive was uploading. Never substitute a
+          // later body for this packet or overwrite a more recent display.
+          if(s.roomRevision===receipt.roomRevision&&s.physicalEpoch===proof.physicalEpoch&&s.portraitDigest===receipt.portraitDigest){
+            if(archiveOrdinal>=retainedSourceOrder){
+              retainedCapture={key,receipt};retainedSourceOrder=archiveOrdinal;
+              try{output.publishFrozen(frozen,receipt);}catch(error){console.warn('Accepted detached pose publication failed',error.message);}
+            }
+          }
+          metrics.sourceArchive={...timing,status:'ready',totalMs:performance.now()-sourceStart};
+        }).catch(e=>console.warn('Ordinary accepted source task failed',e.message)).finally(()=>{
+          if(jobPin)wardrobeArchivePins.delete(jobPin);
+          if(ordinaryArchiveTask===task)ordinaryArchiveTask=null;
+        });
+        ordinaryArchiveTask=task;
+        return null;
+      }
+      const receipt=await uploadAcceptedSource(doc,localSession);
+      retainedCapture={key,receipt};retainedSourceOrder=archiveOrdinal;return receipt;
+    }catch(error){
+      if(reserveAttempt&&localSession){
+        // If reservation acknowledgement was lost, the source was never
+        // published. Retire only its exact undisplayed reservation. Ready
+        // source custody is never removed by this cancellation.
+        try{await api('/api/capture-source',{method:'PUT',headers:{'Content-Type':'application/json','X-Presentation-Session':localSession,'X-Capture-Stage':'cancel'},body:JSON.stringify({id:reserveAttempt})});}
+        catch(e){console.warn('Accepted source reservation status unavailable',e.message);}
+      }
+      console.warn('Accepted capture source unavailable',error.message);return null;
+    }
     finally{if(wardrobeArchivePin)wardrobeArchivePins.delete(wardrobeArchivePin);privateRoom?.dispose();if(frameTiming){frameTiming.sourceMs=(frameTiming.sourceMs??0)+performance.now()-sourceStart;frameTiming.sources=(frameTiming.sources??0)+1;}}
   }
   function captureSourceFor(state,material=null){
@@ -3501,7 +3578,7 @@ async function mount(){
       // Large archive compression, owner demand and camera ACKs cannot
       // make an otherwise timely measurement miss its admission window.
       if(source&&!presentation){const senseStart=performance.now();void sense(start);frameTiming.tactileMs=performance.now()-senseStart;}
-      if(source&&!presentation)await retainAcceptedCapture(s);
+      if(source&&!presentation)await retainAcceptedCapture(s,false,null,!!(s.passiveBodyInterval&&!s.paused&&!s.shutter&&!s.recording&&s.videoFrame==null));
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
       const changed=lastRevision!==s.roomRevision;
       const shutter=s.shutter&&s.actionId!==lastShutter;

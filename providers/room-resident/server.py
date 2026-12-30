@@ -1875,6 +1875,12 @@ class Handler(BaseHTTPRequestHandler):
             session=self.headers.get('X-Presentation-Session')
             if getattr(service,'presentation_session',None) and session!=service.presentation_session:
                 return self.reply(409,{'error':'expired capture source session'})
+            stage=self.headers.get('X-Capture-Stage')
+            current=lambda:session==getattr(service,'presentation_session',None)
+            if stage=='reserve':
+                return self.reply(200,capture_refinement.reserve_retained(w,self.data(),session,current=current))
+            if stage=='cancel':
+                return self.reply(200,capture_refinement.cancel_retained_reservation(w,self.data().get('id'),session,current=current))
             pins=self.headers.get('X-Eye-Source-Pins')
             if pins is not None:
                 try:
@@ -1882,7 +1888,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(pins,list) or any(not isinstance(x,str) or not re.fullmatch('[a-f0-9]{32}',x) for x in pins):raise ValueError()
                 except (TypeError,ValueError):return self.reply(400,{'error':'invalid eye source pins'})
             receipt=capture_refinement.save_retained(w,service.data,self.body(capture_refinement.LIMIT),
-                current=lambda:session==getattr(service,'presentation_session',None),eye_viewer='resident-eye:'+session if session else None,eye_pins=pins)
+                current=current,eye_viewer='resident-eye:'+session if session else None,eye_pins=pins,reservation_session=session)
             with w.lock:
                 # A viewer can receive a pending pose before its archive is
                 # installed. Protect that delivery through the next source.

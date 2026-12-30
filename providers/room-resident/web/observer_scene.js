@@ -328,7 +328,7 @@ export function captureDemand(state) {
 export function publisher({resident=false,onDemand=false,localSession=null,report=()=>{}}={}){
   // A resident display stays on this machine. Retain one immutable completed
   // pose while its presentation process is starting or drawing a prior pose.
-  let queued,sequence=0,waitingSequence=0,acknowledged=0,childID=null,waitingSource=null,displayedSource=null;
+  let queued,sequence=0,waitingSequence=0,acknowledged=0,childID=null,waitingSource=null,displayedSource=null,lastSubmitted=null,preparedSequence=0;
   const poseWaiters=new Set();
   const signalPose=()=>{for(const check of [...poseWaiters])check()};
   function flush(){
@@ -404,32 +404,56 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     }
     start();
   }
-  function publish(body,state,identity,immediate=false,workshop,materialView=null){
+  function availableFor(state){
     if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
     const now=performance.now();
     if(!state.observer&&(!resident||onDemand)){
       if(channel&&now-lastDemand>(onDemand?8000:30000)){stop();if(onDemand)opened=-Infinity;}
       return false;
     }
-    lastDemand=now;
-    maintainDisplay(now);
-    if(!channel||(!resident&&!ready))return false;
+    lastDemand=now;maintainDisplay(now);
+    return !!channel&&(resident||ready);
+  }
+  function posePacket(body,state,identity,immediate,workshop,materialView){
+    nodes=modelNodes(body.root);
+    const {brain,appearance,motionLearning,playSetup,portraitVersions,
+      wardrobeCheckpoint,physicalRecoveryPose,...snapshot}=state;
+    if(workshop&&workshop.epoch===state.textiles?.epoch&&workshop.seq>state.textiles.seq)
+      snapshot.textiles=workshop.snapshot();
+    if(materialView?.quiltSurface)snapshot.quiltSurface=materialView.quiltSurface;
+    if(materialView?.textiles)snapshot.textiles=materialView.textiles;
+    return {...readPose(nodes),state:snapshot,identity,preparedOrder:++preparedSequence,immediate:resident||immediate,
+      acceptedPose:{poseAt:materialView?.poseAt??Date.now()/1000,bodyClock:materialView?.poseClock??state.clock,materialPending:!!materialView?.pending,captureSource:materialView?.captureSource??null}};
+  }
+  function sendPacket(packet){
     if(!waiting||resident){
-      nodes=modelNodes(body.root);
-      const {brain,appearance,motionLearning,playSetup,portraitVersions,
-        wardrobeCheckpoint,physicalRecoveryPose,...snapshot}=state;
-      // Observer demand is backpressured. Sample the same live topology
-      // as the body pose, independently of the slower persistence cadence.
-      if(workshop&&workshop.epoch===state.textiles?.epoch&&workshop.seq>state.textiles.seq)
-        snapshot.textiles=workshop.snapshot();
-      if(materialView?.quiltSurface)snapshot.quiltSurface=materialView.quiltSurface;
-      if(materialView?.textiles)snapshot.textiles=materialView.textiles;
-      const packet={...readPose(nodes),state:snapshot,identity,publication:++sequence,immediate:resident||immediate,
-        acceptedPose:{poseAt:materialView?.poseAt??Date.now()/1000,bodyClock:materialView?.poseClock??state.clock,materialPending:!!materialView?.pending,captureSource:materialView?.captureSource??null}};
+      packet.publication=++sequence;
+      lastSubmitted={revision:packet.state.roomRevision,epoch:packet.state.physicalEpoch,clock:packet.acceptedPose.bodyClock,order:packet.preparedOrder};
       if(!ready||waiting){queued=structuredClone(packet);report("pose-queued",{child:childID,publication:packet.publication,...packet.acceptedPose});}
       else{waitingSequence=packet.publication;waitingSource=packet.acceptedPose?.captureSource?.id??null;channel.postMessage(packet);waiting=true;}
     }
+    return paintedFor(packet.state.observer);
+  }
+  function publish(body,state,identity,immediate=false,workshop,materialView=null){
+    if(!availableFor(state))return false;
+    if(!waiting||resident)return sendPacket(posePacket(body,state,identity,immediate,workshop,materialView));
     return paintedFor(state.observer);
+  }
+  // Freeze the actual body/material geometry before the archive upload can
+  // yield. This packet is private to the producer and never displayed
+  // while its source ID is only a reservation.
+  function freezePose(body,state,identity,immediate=false,workshop,materialView=null){
+    if(!availableFor(state))return null;
+    return structuredClone(posePacket(body,state,identity,immediate,workshop,materialView));
+  }
+  function publishFrozen(packet,receipt){
+    if(!packet||!receipt||receipt.id!==packet.acceptedPose.captureSource?.id||
+       receipt.clock!==packet.acceptedPose.bodyClock||receipt.roomRevision!==packet.state.roomRevision)return false;
+    if(lastSubmitted&&lastSubmitted.revision===packet.state.roomRevision&&lastSubmitted.epoch===packet.state.physicalEpoch&&
+       (lastSubmitted.order>packet.preparedOrder||lastSubmitted.clock>packet.acceptedPose.bodyClock))return false;
+    if(!availableFor(packet.state))return false;
+    packet.acceptedPose.captureSource=receipt;
+    return sendPacket(packet);
   }
   // The next long local solve must not starve the ready/ack callback for
   // an actually accepted pose. A healthy child may take as long as needed;
@@ -454,7 +478,7 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     });
   }
   window.addEventListener('pagehide',stop,{once:true});
-  return {start,publish,stop,needsPose,waitForPose,paintedFor,sourcePins:()=>[waitingSource,displayedSource,queued?.acceptedPose?.captureSource?.id].filter(Boolean),get painted(){return painted}};
+  return {start,publish,freezePose,publishFrozen,stop,needsPose,waitForPose,paintedFor,sourcePins:()=>[waitingSource,displayedSource,queued?.acceptedPose?.captureSource?.id].filter(Boolean),get painted(){return painted}};
 }
 // A retained camera redraw is only the last accepted pose. The physical
 // authority is still solving separately, with its own revision and clock.
