@@ -347,8 +347,25 @@ def display_context(data):
         result['intendedOutcome'] = goal.get('objective') or goal.get('goal')
         result['intendedOutcomeMeaning'] = 'Last issued desired result, not an observation.'
     owner = (data.get('ownerRequests') or {}).get('current') or {}
-    if owner.get('ids') and owner.get('goal'):
-        result['ownerRequest'] = {k:owner[k] for k in ('goal','ids','source') if k in owner}
+    # Compact projection can replace an identical model interpretation with
+    # a reference to the authenticated quotation. Do not drop that source
+    # beside the screen merely because the paraphrase was deduplicated.
+    if owner.get('ids'):
+        result['ownerRequest'] = {k:owner[k] for k in ('goal','goalReference','ids','source') if k in owner}
+        quotes = [dict(messageId=r['messageId'], author=r['author'], quotedInput=r['quotedInput'])
+                  for r in data.get('retainedRoomInput') or []
+                  if r.get('author') == 'owner' and r.get('messageId') in owner['ids']
+                  and isinstance(r.get('quotedInput'), str)]
+        if quotes:
+            result['ownerRequest']['authoredSources'] = quotes
+        if goal:
+            result['ownerRequest']['delegationSourceRelationship'] = (
+                'explicit source link' if set(owner['ids']) & set(goal.get('sourceMessageIds') or [])
+                else 'No explicit link; compare your undertaking to the owner words without assuming a relationship.')
+    if goal.get('id'):
+        result['currentGoalIdentity'] = {k:goal[k] for k in ('id','revision','intentionId','sourceMessageIds','intentSource') if k in goal}
+        result['goalEditMeaning'] = ('For the same larger undertaking, edit objective/guidance or explicitly revise '
+                                     'using its current goalId. Replace only for a distinct undertaking.')
     if same_report:
         result['lastSelectionReport'] = {k:report[k] for k in
             ('action','target','status','executed','goalOutcome','observationSource') if k in report}

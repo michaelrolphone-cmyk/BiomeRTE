@@ -214,7 +214,9 @@ def summary(context):
         channels['operation.action'] = actions
     if (context.get('sensorimotorRouting') or {}).get('mode') == 'sensenova':
         channels['novaGoal'] = ('Optional edit alongside another action. To keep the existing goal, '
-                                'omit the goal field. New goals are literal instructions to SenseNova.')
+                                 'omit the goal field or explicitly revise using its current goalId. '
+                                'For a new intermediate outcome, edit objective/guidance. Replace only for a distinct undertaking; '
+                                'goal wording is a literal instruction to SenseNova.')
     if channels:
         result['channels'] = channels
     if result:

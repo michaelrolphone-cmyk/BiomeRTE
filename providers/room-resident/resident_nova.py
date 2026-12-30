@@ -26,16 +26,19 @@ def schema():
     return {
         "type": "object", "additionalProperties": False,
         "description": ("Optional change to independent work. Omit while it proceeds. "
-                        "Share a goal plus optional objective and remote-safe procedural guidance; private notes and reasoning remain local."),
+                        "Share a larger outcome and an optional intermediate objective, not a sequence of taps. "
+                        "If changing the approach to the same undertaking, keep its goal and edit objective/guidance, or explicitly revise its wording. "
+                        "Only replace when choosing a different undertaking. Private notes and reasoning remain local."),
         "properties": {
-            "goal": {"type": "string", "description": "Self-contained larger physical or Android outcome. Include relevant constraints. The worker cannot see your reply. Use optional objective for a meaningful intermediate result; leave method to the worker."},
+            "goal": {"type": "string", "description": "Self-contained larger physical or Android outcome. Include relevant constraints. The worker cannot see your reply. Use optional objective for a meaningful intermediate result; leave method to the worker. Omit to keep the existing wording."},
+            "goalId": {"type":"string","description":"Optional exact current novaGoal.id if editing that same undertaking; retains its identity, source links and existing outcomes. Do not copy an old ID for a different undertaking."},
             "guidance": {"type": "string", "description": "Context or correction for the next choice. Omit goal to retain it. Empty clears."},
             "sourceMessageIds": {"type":"array","items":{"type":"integer","minimum":1},"description":"Optional actual Room input IDs that inform this undertaking; local source links only, not new permission or remote text."},
             **delegation.schema_fields(),
             "fieldPurpose": {"type": "string", "description": "Optional local context for text SenseNova may ask you to draft. No navigation or submission."},
             "audience": {"type": "string", "description": "Intended reader or destination for a requested draft, if known. Local only."},
             "change": {"type": "string", "enum": ["revise", "replace"],
-                       "description": "Revise the same undertaking or switch to a distinct one."},
+                       "description": "Revise: retain the same undertaking and its source links even if goal wording changes. Replace: choose a genuinely distinct undertaking. An objective/guidance-only edit normally needs neither."},
             "reason": {"type": "string", "description": "Local rationale for changing course, such as new evidence."},
             "expectedEffect": {"type": "string", "description": "Your prediction for comparison locally."},
             "state": {"type": "string", "enum": ["active", "paused", "ended"],
@@ -312,7 +315,12 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     goal = goal.strip()
     # Preserve explicit identity without guessing from similar words.
     changed = goal != g.get("goal")
+    # A current exact ID is an explicit lineage link, never a text-similarity guess.
+    named_goal = update.get("goalId")
+    if named_goal and named_goal != g.get("id"):
+        return "That goal identity is not current. Reconsider with the current undertaking."
     continuing = (update.get("change") == "revise" or
+                  (named_goal and named_goal == g.get("id")) or
                   (intention and intention == g.get("intentionId") and update.get("change") != "replace"))
     # Different intentions can use identical wording and local milestone IDs.
     # Keep earlier dispatches and their pending receipts with their own goal.
@@ -397,7 +405,11 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
         else:
             new.pop("guidance", None)
     if linked_sources is not None and (linked_sources or not update["sourceMessageIds"]):
-        new["sourceMessageIds"]=linked_sources
+        # A linked revision can cite additional sources without erasing its
+        # earlier provenance. Explicit empty still means clear, and a new
+        # undertaking does not inherit unrelated source links.
+        new["sourceMessageIds"]=(list(dict.fromkeys([*(g.get("sourceMessageIds") or []), *linked_sources]))
+                                 if linked_sources and not replacing else linked_sources)
         if source_quote and new.get("originalIntent") in (None,"delegate","think"):
             new.update(originalIntent=source_quote,intentSource="explicit source message quotation")
     delegation.update(new,update,world)
