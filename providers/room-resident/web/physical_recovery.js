@@ -48,6 +48,64 @@ export class PhysicalRecovery {
  }
 }
 
+// A paused scene still owns its actual material checkpoint. A failed
+// numerical proposal is neither a new pose nor a new accepted clock.
+export const canRestoreWardrobe=(state,drawn)=>!drawn&&!!state.outfitPatternVersion&&
+  !(state.actionId&&Number.isFinite(state.physicalElapsed)&&!state.physicalRecoveryReconstructed);
+export function retainedIdleMaterialKey(s){
+ const q=s?._wardrobeCheckpoint;
+ if(!s?.paused||s.actionId||!s.outfitPatternVersion||!q?.sha256||q.physicalEpoch!==s.physicalEpoch||q.frameClock!==s.clock||
+    s.fitMotion||s.fitDelta||s.fabricHold||s.fabricOperation||s.textileOperation||s.directArticulation||s.directExpression||
+    s.toolContact||s.shutter||s.recording||s.videoFrame!=null||(Array.isArray(s.fabric)?s.fabric.length:!!s.fabric))return null;
+ return JSON.stringify([recoveryOwner(s),q.sha256,s.clock,s.portraitDigest,s.silk,s.physicalLOD,s.physicsDevice?.mode,
+   s.x,s.z,s.yaw,s.posture,s.nativeBodyPose,
+   s.nativeBodyPosture,s.jointOffsets,s.phoneHeld,s.hair,s.outfitPatternVersion,s.objects,s.textiles?.epoch]);
+}
+export function terminalPhysicalRejection(error){
+ return error?.physicalNumericalRejected===true||error?.convergenceExhausted===true||
+   (error?.name==='RangeError'&&Number.isFinite(error.detail?.unresolvedJ)&&error.detail.unresolvedJ>0);
+}
+
+// A scheduled sleeping body with no actual physical input can retain its
+// exact accepted geometry. Wall/presentation clock and camera demand are
+// intentionally not physical input. Real pose, contact, fit, actions or
+// material custody changes release this state; no new interval is claimed.
+export function dormantBodyKey(s){
+ const q=s?._wardrobeCheckpoint;
+ if(!s?.sleep?.asleep||s.moving||s.actionId||!s.outfitPatternVersion||!q?.sha256||
+    q.physicalEpoch!==s.physicalEpoch||!Number.isFinite(q.frameClock)||
+    s.fitMotion||s.fitDelta||s.fabricHold||s.fabricOperation||s.textileOperation||s.directArticulation||s.directExpression||
+    s.toolContact||s.grip||s.shutter||s.recording||s.videoFrame!=null||(Array.isArray(s.fabric)?s.fabric.length:!!s.fabric)||s.quiltSurface?.grip||
+    Object.keys(s.textiles?.holds??{}).length)return null;
+ return JSON.stringify([recoveryOwner(s),q.sha256,q.frameClock,s.portraitDigest,s.silk,s.physicalLOD,s.physicsDevice?.mode,
+   s.x,s.z,s.yaw,s.posture,s.nativeBodyPose,
+   s.nativeBodyPosture,s.jointOffsets,s.phoneHeld,s.hair,s.hairSet,s.outfitPatternVersion,s.objects,s.textiles?.epoch,
+   s.closetOpen,s.closetSlide,s.lamp,s.ringLight,s.expression,s.expressionStrength,s.faceChannels,s.makeup,s.makeupLayers,s.makeupStrokes]);
+}
+
+export function dormantAcceptedKey(s){
+ const body=dormantBodyKey(s);
+ if(!body||(s.silk&&!s.quiltSurface?.settled)||(s.textiles&&!s.textiles.settled))return null;
+ return JSON.stringify([body,s._materialCheckpoint?.digest,s.quiltSurface?.seq,s.textiles?.seq]);
+}
+
+// Interactive garments.stepTime integrates at most 1/30 s. The passive
+// target must use that actual interval, never wall time spent computing.
+export const PASSIVE_BODY_INTERVAL=1/30;
+export function passiveBodyProposal(state){
+ const q=state?._wardrobeCheckpoint;
+ if(!state||state.paused||state.sleep?.asleep||state.actionId||state.moving||
+    !state.outfitPatternVersion||!q?.sha256||q.physicalEpoch!==state.physicalEpoch||
+    !Number.isFinite(q.frameClock)||state.fitMotion||state.fitDelta||state.fabricHold||
+    state.fabricOperation||state.textileOperation||state.directArticulation||state.directExpression||
+    state.toolContact||state.grip||state.shutter||state.recording||state.videoFrame!=null||
+    (Array.isArray(state.fabric)?state.fabric.length:!!state.fabric))return state;
+ return {...state,clock:q.frameClock+PASSIVE_BODY_INTERVAL,passiveBodyInterval:PASSIVE_BODY_INTERVAL};
+}
+
+// Keep source custody unchanged. A historical recovered receipt can be
+// retained yet physically current; only an actual settled source/hold with
+// identical accepted body clock can be shown as intentionally held.
 export function heldSleepingPresentation(state,receipt,source,viewerRevision=source?.roomRevision){
  const q=state?._wardrobeCheckpoint,work=state?.physicalWork;
  return !!(state?.sleep?.asleep&&!state.actionId&&!state.moving&&
@@ -57,7 +115,6 @@ export function heldSleepingPresentation(state,receipt,source,viewerRevision=sou
    receipt.bodyClock===q?.frameClock&&receipt.bodyClock===work.lastAccepted?.bodyClock&&
    (!state.silk||state.quiltSurface?.settled)&&!state.quiltSurface?.grip);
 }
-
 export const pendingPhysicalWork=state=>state?.physicalWork?.pending===undefined?
   ['physical','preparing','loading'].includes(state?.rendererWork?.phase):state.physicalWork.pending===true;
 

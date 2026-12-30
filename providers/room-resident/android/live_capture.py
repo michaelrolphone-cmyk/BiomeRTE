@@ -121,7 +121,8 @@ class StreamClock:
 
 class Capture:
     def __init__(self,phone,jar):
-        if phone.physical or phone.mode!="play":raise ValueError("Play emulator required")
+        if phone.mode not in ("play","physical") or (phone.physical != (phone.mode=="physical")):raise ValueError("Enrolled Android handset required")
+        if phone.physical:phone.check_usb()
         phone.adb("shell","rm","-f",REMOTE)
         phone.adb("push",str(jar),REMOTE)
         phone.adb("shell","chmod","444",REMOTE)

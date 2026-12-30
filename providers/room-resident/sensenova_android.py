@@ -78,7 +78,7 @@ def _meta(service,now):
     # Correlate image and accessibility at capture, not at HTTP receipt.
     # Legacy paired senders have only the shared server timestamp.
     captured=ui.get("capturedAt",ui.get("observedAt"))
-    matched=bool(world.device.live_observation() and ui.get("device")=="play" and not ui.get("physical")
+    matched=bool(world.device.live_observation() and (ui.get("device"),ui.get("physical")) in (("play",False),("physical",True))
                  and not ui.get("stale") and not ui.get("sensitive") and not ui.get("blocked") and frame
                  and view==ui.get("view") and stamp==captured and captured is not None)
     size=None
