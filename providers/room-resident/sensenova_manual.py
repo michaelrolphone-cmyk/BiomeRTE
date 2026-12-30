@@ -365,11 +365,11 @@ def run(service,key,provider):
                 return update(world,key,status="goal-reported-complete",decisions=stages,executed=False,remainingGoal=row["command"],meaning="SenseNova reports completion. No physical action taken. Outcome unverified.")
             return update(world,key,status="no-action-selected",decisions=stages,executed=False,remainingGoal=row["command"],meaning="SenseNova chose no physical action; command completion is not independently established.")
         with world.lock,world.db:
-            # Revalidate measured state, not elapsed time. Never interrupt another action or execute against a changed scene.
+            # Do not interrupt an occupied body. The native planner below
+            # validates the selected target and contact against current state.
             provider.check()
-            current=facts(world,time.time())
-            if world.s.get("activity") or world.s.get("executionPending") or geometry(current)!=geometry(snapshot["facts"]):
-                return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Physical scene changed during evaluation; continue from the current observation.")
+            if world.s.get("activity") or world.s.get("executionPending"):
+                return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Body is currently performing another action; no movement started.")
             available=world.choices(time.time(),room_only=True)
             if not procedural_memory.offered(world.s,available,operation):
                 return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Native action no longer available.")

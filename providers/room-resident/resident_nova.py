@@ -963,8 +963,6 @@ def step(service, provider=None):
         with w.lock, w.db:
             if not _current(service, stamp):
                 return "superseded"
-            if motor.geometry(motor.facts(w, time.time())) != motor.geometry(snap["facts"]):
-                return "scene changed"
             _notice(w, g, origin, str(rejection), time.time(), rejection.operation, rejection.feedback, reason_source="native placement rejection")
             return "placement not executed"
     except ValueError as rejection:
@@ -976,8 +974,8 @@ def step(service, provider=None):
         if not _current(service, stamp):
             return "superseded"
         now = time.time()
-        if snap and motor.geometry(motor.facts(w, now)) != motor.geometry(snap["facts"]):
-            return "scene changed"
+        # Native admission below checks the current operation and target. An
+        # unrelated scene change cannot invalidate Android or a named room action.
         g["mapStatus"] = advisor.status
         if advisor.selection is not None:
             moved = resident_spatial.apply(w.db, w.s["residentMind"], {"eventId": advisor.selection},

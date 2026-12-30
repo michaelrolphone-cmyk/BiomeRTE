@@ -123,7 +123,7 @@ class ManualRoom(unittest.TestCase):
             return {"answers":{k:{"choice":next(i for i,d in q["criteria"].items() if d.startswith("No applicable"))} for k,q in payload["questions"].items()}}
         row=manual.run(self.svc,key,SimpleNamespace(predict=predict))
         self.assertEqual(row["status"],"no-action-selected");self.assertFalse(row["executed"]);self.assertIsNone(self.room.s["activity"])
-    def test_actual_geometry_change_prevents_stale_dispatch(self):
+    def test_current_yaw_change_replans_named_look(self):
         key="d"*32;self.receipt(key,"Look toward the mirror")
         calls=[]
         def predict(payload):
@@ -137,8 +137,8 @@ class ManualRoom(unittest.TestCase):
             if len(calls)==1:self.room.s["yaw"]+=.25
             return {"answers":answers}
         row=manual.run(self.svc,key,SimpleNamespace(predict=predict))
-        self.assertEqual(row["status"],"not-started");self.assertFalse(row["executed"])
-        self.assertIn("scene changed",row["meaning"]);self.assertIsNone(self.room.s["activity"])
+        self.assertEqual(row["status"],"running");self.assertTrue(row["executed"])
+        self.assertEqual(self.room.s["activity"]["action"],"look")
     def test_dynamic_native_destination_and_typed_target(self):
         snapshot=manual.capture(self.svc);targets=snapshot["available"]["move_object"]
         target=next(k for k in targets if manual._destinations(snapshot,k))
