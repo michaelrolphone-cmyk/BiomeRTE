@@ -26,9 +26,13 @@ export class PhysicalRecovery {
    this.clock??=sampled.clock-sampled.physicalElapsed;
    this.requested=sampled.physicalElapsed;
    const pending=reconstructed||sampled.physicalElapsed+1e-6<current.physicalElapsed;
+   // The real proposal is one fixed interval or its shorter final remainder.
+   // Subtracting server epoch timestamps can round a full interval below H.
+   const interval=this.elapsed===null?0:Math.max(0,requested-this.elapsed);
+   const step=Math.abs(interval-H)<=1e-6?H:interval;
    // Preserve real observation demands but don't consume a still/video
    // shutter on a prior recovered pose. The owner request remains queued.
-   return {...current,...sampled,clock:this.clock+sampled.physicalElapsed,
+   return {...current,...sampled,clock:reconstructed?sampled.clock:this.clock+sampled.physicalElapsed,physicalRecoveryStep:step,
      observer:current.observer,observerVideo:current.observerVideo,viewCapture:pending?null:current.viewCapture,
      shutter:pending?null:sampled.shutter,physicalRecoveryPending:pending,physicalRecoveryReconstructed:reconstructed};
  }

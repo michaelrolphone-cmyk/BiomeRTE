@@ -83,8 +83,12 @@ def recovery_sample(world, request, now, sample):
         # or proof that the lost garment velocities/history were restored.
         if (request['physicalElapsed']!=0 or world.s.get('paused') or
             numerical_owner_mismatches(current,request,a,elapsed_required=False) or
-            not a.get('physicalOrigin') or a.get('learnedMotion') or a.get('articulationPlan') or a.get('facePlan')):
+            not a.get('physicalOrigin')):
             return {'mode':'superseded'}
+        # These controllers require their own current measurement to resume.
+        # Retrying a historical sample forever would block that measurement.
+        if a.get('learnedMotion') or a.get('articulationPlan') or a.get('facePlan'):
+            return {'mode':'unavailable'}
         t=boundary.get('elapsed');clock=boundary.get('clock')
         if not all(type(x) in (int,float) and math.isfinite(x) for x in (t,clock,current.get('physicalElapsed'))) or not 0<=t<=current['physicalElapsed']+1e-6:
             return {'mode':'unavailable','reasonCode':'missing-accepted-body-pose','reason':'Exact accepted body boundary unavailable'}

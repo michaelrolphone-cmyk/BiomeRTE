@@ -38,7 +38,18 @@ const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
 export const CATCH_UP=.18;
 export function poseStamp(s,wall,authority){
  const {physicalEpoch,portraitDigest,silk,clock,x,z,yaw,distance,actionId,physicalElapsed}=s;
- return {physicalEpoch,portraitDigest,silk,clock,x,z,yaw,distance,wall,authority,actionId,physicalElapsed};
+ const stamp={physicalEpoch,portraitDigest,silk,clock,x,z,yaw,distance,wall,authority,actionId,physicalElapsed};
+ if(authority&&Number.isFinite(s.physicalRecoveryStep))stamp.recoveryStep=s.physicalRecoveryStep;
+ return stamp;
+}
+function sameReplay(a,b){
+ return a?.recoveryStep!=null&&b.recoveryStep!=null&&a.physicalEpoch===b.physicalEpoch&&a.actionId===b.actionId;
+}
+// A recovered trajectory starts at a measured boundary and supplies one
+// interval per proposal. Replaying an already solved proposal adds no time.
+export function recoveryInterval(a,b){
+ if(b.recoveryStep==null)return null;
+ return sameReplay(a,b)&&a.physicalElapsed===b.physicalElapsed?0:b.recoveryStep;
 }
 export function sweepBreak(a,b){
  if(!a)return 'initial';
@@ -47,6 +58,7 @@ export function sweepBreak(a,b){
  if(a.portraitDigest!==b.portraitDigest||a.silk!==b.silk)return 'model';
  if(a.actionId&&a.actionId===b.actionId&&b.physicalElapsed<a.physicalElapsed)return 'rewind';
  for(const key of ['clock','wall']){
+   if(key==='wall'&&sameReplay(a,b))continue;
    const dt=b[key]-a[key];
    if(Number.isFinite(dt)&&(dt<0||dt>CATCH_UP))return 'clock-gap';
  }
@@ -1183,7 +1195,9 @@ export function quiltController(pivot,catalog,items,sleepConfig={}){
    if(active){island.reset('active physical dependency');restoreSleep=null;}
    if(restoreSleep){if(active||!island.restore(restoreSleep))cloth.retainedSleep=null;restoreSleep=null;}
    const needs=active||!island.sleeping;
-   if(lastClock!==null)carry+=clamp(wall-lastClock,0,CATCH_UP);
+   const replay=recoveryInterval(previousStamp,stamp);
+   if(replay!==null)carry=replay;
+   else if(lastClock!==null)carry+=clamp(wall-lastClock,0,CATCH_UP);
    else if(state.textiles)carry=H;
    lastClock=wall;
    if(!needs){
@@ -1301,7 +1315,7 @@ export function quiltController(pivot,catalog,items,sleepConfig={}){
      apply(cloth.p);
      const awake=!!viewer||!!cloth.grip||!island.sleeping;
      const verdictChanged=lastPacket?.mechanics.accepted!==(cloth.integration.accepted!==false);
-     if(authority&&(state.execution?.save||wall-lastReportAt>=.18||verdictChanged||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
+     if(authority&&(replay!==null||state.execution?.save||wall-lastReportAt>=.18||verdictChanged||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
        lastPacket=packet(id,state.roomRevision,hand,pose);lastReportAt=wall;changed=true;reportedAwake=awake;
      }
    }
