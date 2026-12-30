@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "kind": "report-only instrumentation source attestation",
+  "exactSide": "df1e7ed34c7d23b6891d34b297179b1d087beba6",
+  "canonicalParent": "eeefa0265276800a4efeba604a083b5cab8465f9",
+  "liveActivation": false,
+  "paths": [
+    {
+      "path": "web/ivory-cloud.js",
+      "livePreimageSha256": "4f58f6a11d9fc484d3c7e95fcdad73b09d53b3c36367b8482505b0e3180b1390",
+      "exactTimingSha256": "b688d03ceb3dc060a01fd9513ca69948ec55f6f731192339b5e2671018eebc9d",
+      "canonicalPreimageSha256": "f0c83ba0f7d151136f9bdbf6daa50b29fe7b348e8b980a30af72142ecfeede53"
+    },
+    {
+      "path": "web/textile_physics.js",
+      "livePreimageSha256": "2c010a90e858af512cbcd7be1d0f3083894a109fe05e85ddad6f75fad2289691",
+      "exactTimingSha256": "0fdf18bc77137ef578d04967600dfe8a58a635f2cdeb3c284d4aef1af07339b1",
+      "canonicalPreimageSha256": "484f8de9c3b8fa85853e777bbc0abc0ee06d199de815f3c37188be864009d504"
+    }
+  ],
+  "observedAcceptedEvidence": {
+    "actualBRP1VerifiedPatch": "9277010e12e9ee37bf41f260e60049d8ecda5350fd1eae3147baa7b71096ecad",
+    "bodyClock": 637486.282797632,
+    "solveMs": 448.10000002384186,
+    "existingContactMs": 27.600000023841858,
+    "sampledNodes": 616,
+    "authoredNodes": 21093,
+    "focusedSkinFaces": 59039,
+    "fullSkinFaces": 189988,
+    "denseCrossings": {
+      "body": 0,
+      "self": 0,
+      "between": 0
+    },
+    "nearbyAcceptedSample": {
+      "count": 8,
+      "solveMsMin": 511.4,
+      "solveMsMedian": 1104.25,
+      "solveMsMax": 2397.5,
+      "contactMsMedian": 32.1
+    },
+    "scope": "actual accepted reports, not newly instrumented timings"
+  },
+  "contactPlanExperiment": {
+    "actualRetainedFrames": 4,
+    "warmComparisons": 18,
+    "exactSiteOrder": true,
+    "oldSelectionMedianMs": 2.796166,
+    "candidateSelectionMedianMs": 3.385792,
+    "shipped": false,
+    "meaning": "Incremental plan candidate was slower; baseline restored. No incremental-plan source changes."
+  },
+  "instrumentedFields": {
+    "fittedTiming": [
+      "focusMs",
+      "focusCalls",
+      "skinContactMs",
+      "skinContactCalls",
+      "staticAuditMs",
+      "staticAuditCalls",
+      "fittedSupportMs",
+      "fittedSupportCalls",
+      "fittedSelectionMs"
+    ],
+    "profile": [
+      "interactiveShellMs",
+      "interactiveRepairMs",
+      "endpointMs"
+    ],
+    "nesting": "fittedSupportMs contains its staticAuditMs/focusMs; interactiveRepairMs contains support work; do not add nested values."
+  },
+  "qualification": "Syntax checks only for timing additions. Performance measurements require an actual accepted interval after a future separately authorized activation. No solver, contact acceptance, physical LOD, or model behavior changed."
+}
