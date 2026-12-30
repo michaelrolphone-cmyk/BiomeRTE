@@ -282,8 +282,25 @@ def display_context(data):
         result['effect'] = 'A Room reply delivers speech only. Phone input acts on this display.'
     if not result and not attributed and not same_report:
         return {}
-    result['intendedOutcome'] = goal.get('objective') or goal.get('goal')
-    result['intendedOutcomeMeaning'] = 'Last issued desired result, not an observation.'
+    # Do not repeat a model-authored method as the outcome paired with the
+    # current image when the requested environment is not the measured one.
+    # The durable goal and its full history are not changed; the decision can
+    # still inspect them, choose a different method, or choose not to act.
+    if delegated and len(route.get('focusComparison') or {}) == 1 and candidates:
+        destination, relation = next(iter(candidates.items()))
+        result['currentWindow'] = {
+            'measuredForeground': route.get('focusedPackage') or ui.get('package'),
+            'intendedDestination': destination,
+            'relationship': relation,
+            'availableNavigation': route.get('availableToSenseNova') or [],
+        }
+        result['priorMethodScope'] = (
+            'Earlier delegated wording is a proposed method, not a reading of this display. '
+            'Use the measured window to decide whether a fresh intermediate outcome is useful. '
+            'Preserve the larger owner goal; do not infer a control in the intended destination.')
+    else:
+        result['intendedOutcome'] = goal.get('objective') or goal.get('goal')
+        result['intendedOutcomeMeaning'] = 'Last issued desired result, not an observation.'
     owner = (data.get('ownerRequests') or {}).get('current') or {}
     if owner.get('ids') and owner.get('goal'):
         result['ownerRequest'] = {k:owner[k] for k in ('goal','ids','source') if k in owner}
