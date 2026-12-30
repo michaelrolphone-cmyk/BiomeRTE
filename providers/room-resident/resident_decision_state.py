@@ -195,6 +195,48 @@ def relate(data):
     return data
 
 
+def _display_roles(data, direct_tap):
+    """Distinguish what can be read from where a control can receive input.
+
+    A node's position locates the rendered label. It need not be the location
+    or state of the thing named by the label. Preserve every original row.
+    Only the actual phone route can expose direct input arguments here.
+    """
+    from phone_control import ROOM
+    from resident_grounding import current_device
+    ui = data.get('android') or {}
+    nodes = ui.get('nodes') or []
+    if not nodes or ui.get('package') == ROOM or not current_device(ui):
+        return {}
+    result = dict(meaning='The coordinates locate interface elements. Read their text for state. '
+                          'A label position alone says nothing about where its subject is.')
+    if ui.get('nodesTotal', len(nodes)) != len(nodes) or ui.get('nodeLabelOverview'):
+        # The paged vocabulary already contains the readings. Do not expand it
+        # again outside the projection allowance or imply a complete choice set.
+        result['source'] = 'Partial android.nodes and any android.nodeLabelOverview'
+        return result
+    echoes = {m.get('nodeIndex') for m in (data.get('displayedWording') or {}).get('matches', [])}
+    readings, controls = {}, []
+    for index, node in enumerate(nodes):
+        if not isinstance(node, dict) or index in echoes or node.get('displayedSelfSpeech'):
+            continue
+        label = node.get('label')
+        if not isinstance(label, str) or not label.strip() or node.get('editable'):
+            continue
+        if node.get('clickable') is False:
+            readings[label] = None
+        elif node.get('clickable') is True:
+            item = dict(node=index, label=label)
+            if direct_tap and all(type(node.get(k)) is int and 0 <= node[k] <= 1000 for k in ('x', 'y')):
+                item['possibleOperation'] = dict(action='phone', target='tap', input=dict(x=node['x'], y=node['y']))
+            controls.append(item)
+    if readings:
+        result['displayedText'] = list(readings)
+    if controls:
+        result['labelledControls'] = controls
+    return result
+
+
 def display_context(data):
     """Ground the image itself in its motor context and the latest actual result.
 
@@ -265,4 +307,7 @@ def display_context(data):
             result['delivery'] = summary['delivery']
         result['comparison'] = ('Compare the result with the current display. If that method did not '
                                 'advance the goal, consider a different available way to achieve it.')
+    roles = _display_roles(data, not delegated and isinstance(controls, list) and 'tap' in controls)
+    if roles:
+        result['screenReading'] = roles
     return result

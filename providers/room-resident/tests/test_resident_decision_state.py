@@ -225,3 +225,46 @@ class DecisionState(unittest.TestCase):
         self.assertNotIn('objective',data['novaGoal'])
         self.ctx['android']=dict(package='archive.reader',capturedAt=55)
         self.assertFalse(display_context(read(self.ctx)))
+
+    def test_screen_values_are_not_tap_arguments(self):
+        from resident_decision_state import display_context
+        nodes = [dict(label='Desk 9', x=701, y=19, clickable=False),
+                 dict(label='Vacant', x=235, y=110, clickable=False),
+                 dict(label='Go', x=750, y=600, clickable=True),
+                 dict(label='Go', x=250, y=600, clickable=True),
+                 dict(label='Input', editable=True, clickable=True, x=50, y=600),
+                 dict(label='Missing location', clickable=True),
+                 dict(label=self.claim, x=32, y=15, clickable=False)]
+        self.ctx.update(android=dict(package='org.example.map',capturedAt=55,nodes=nodes),
+            available=dict(phone=['tap']),sensorimotorRouting=dict(mode='direct'),
+            novaGoal=dict(id='g',revision=1,state='active',goal='Find a desk'))
+        data = read(self.ctx)
+        before = deepcopy(data)
+        view = display_context(data)['screenReading']
+        self.assertEqual(data, before)
+        self.assertEqual(view['displayedText'], ['Desk 9', 'Vacant'])
+        self.assertNotIn(self.claim, str(view))
+        options = view['labelledControls']
+        self.assertEqual([c['node'] for c in options], [2,3,5])
+        self.assertEqual([c['possibleOperation']['input'] for c in options[:2]],
+                         [dict(x=750,y=600),dict(x=250,y=600)])
+        self.assertNotIn('possibleOperation', options[-1])
+        self.ctx['available']['phone'] = ['back']
+        self.assertNotIn('possibleOperation', str(display_context(read(self.ctx))))
+        self.ctx['available']['phone'] = ['tap']
+        self.ctx['android']['nodesTotal'] = 130
+        partial = display_context(read(self.ctx))['screenReading']
+        self.assertIn('Partial', partial['source'])
+        self.assertNotIn('labelledControls',partial)
+
+    def test_control_arguments_are_local_to_direct_access_and_this_screen(self):
+        from resident_decision_state import display_context
+        self.ctx.update(android=dict(package='org.example.map',capturedAt=55,
+            nodes=[dict(label='Browse',x=370,y=630,clickable=True)]),
+            available=dict(phone=['tap']), sensorimotorRouting=dict(mode='sensenova'),
+            novaGoal=dict(id='g',revision=1,state='yielded',goal='Read a report',targetPackage='org.example.library'))
+        view = display_context(read(self.ctx))['screenReading']
+        self.assertEqual(view['labelledControls'], [dict(node=0,label='Browse')])
+        for extra in (dict(stale=True), dict(sensitive=True), dict(package=phone_control.ROOM)):
+            ctx = dict(self.ctx, android=dict(self.ctx['android'],**extra))
+            self.assertNotIn('screenReading', display_context(read(ctx)))
