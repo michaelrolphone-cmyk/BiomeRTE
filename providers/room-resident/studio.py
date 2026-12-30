@@ -439,6 +439,7 @@ def reserve_due(channel):
     # Raw and rays already share an exact verified packet. Never spend the
     # remaining preferred window on a second cold restore which cannot fit.
     measured=channel.plan.get('retainedPreparation') or {}
+    if measured.get('attempt') in ('rejected','ray-reserve'):return True
     restore_ms=measured.get('restoreMs')
     return isinstance(restore_ms,(int,float)) and math.isfinite(restore_ms) and restore_ms>=1000*max(0.,prefer-time.time())
 
@@ -546,7 +547,8 @@ def _render(data,plan,work,stop,progress):
             if prepared_still:
                 channel.index=1;channel.ready.set()
             elif retained_selected:
-                if not select_retained_still(channel,'deadline' if refinement_expired(channel) else 'ray-reserve'):
+                reason='refinement-rejected' if (plan.get('retainedPreparation') or {}).get('attempt')=='rejected' else 'ray-reserve'
+                if not select_retained_still(channel,'deadline' if refinement_expired(channel) else reason):
                     raise CameraError('Physical refinement deadline reached; original shutter preserved, no verified ray geometry available.')
             else:browser=workers.enter_context(child(web,log))
             # Frame zero is a complete scene. Start the one Cycles worker
@@ -618,6 +620,11 @@ def publish(world,data,row,master,poster,controls=None,*,physical=None):
                             (uid,row['attempt'])).fetchone():return False
     item=roll.describe(row)
     if physical is not None:
+        timing=json.loads(row['recipe']).get('retainedPreparation')
+        if timing and isinstance(timing.get('admittedAt'),(int,float)):
+            physical=dict(physical,ownerPipeline=dict(
+                mount=timing.get('mount'),preparedMs=1000*(timing['preparedAt']-timing['admittedAt']),
+                shutterToPublishMs=1000*(time.time()-timing['admittedAt'])))
         world.db.execute("UPDATE renders SET recipe=json_set(recipe,'$.physicalReceipt',json(?)) WHERE id=?",
                          (json.dumps(physical,separators=(',',':'),allow_nan=False),uid))
     if item.get('controlData'):

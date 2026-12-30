@@ -43,7 +43,7 @@ class OwnerViewCapture(unittest.TestCase):
             self.assertIsNone(view_capture.pending(w.db))
             self.assertEqual(w.db.execute("SELECT count(*) FROM renders").fetchone()[0],1)
             jobs=PhotoJobs(data)
-            with patch.object(jobs,"ensure_worker"):
+            with patch.object(jobs,"ensure_worker"),patch("photo_transform.executable"),patch("photo_transform.model_snapshot"):
                 guided=jobs.queue_photo(w.db,key,dict(requestId="b"*32,variant="raw",useControls=True))
                 plain=jobs.queue_photo(w.db,key,dict(requestId="c"*32,variant="raw",useControls=False))
             self.assertTrue(guided["useControls"]);self.assertEqual(guided["faceCount"],2)
@@ -72,7 +72,7 @@ class OwnerViewCapture(unittest.TestCase):
             raw=roll.gallery(data)/(key+".raw.controls.zip");self.assertTrue(raw.exists());self.assertFalse(roll.control_path(data,item).exists())
             jobs=PhotoJobs(data);opts=jobs.control_options(item)["byVariant"];self.assertTrue(opts["raw"]["available"]);self.assertFalse(opts["rendered"]["available"])
             self.assertTrue(jobs.enrich(w.db,[item])[0]["preRender"])
-            with patch.object(jobs,"ensure_worker"):
+            with patch.object(jobs,"ensure_worker"),patch("photo_transform.executable"),patch("photo_transform.model_snapshot"):
                 job=jobs.queue_photo(w.db,key,dict(requestId="e"*32,variant="raw",useControls=True))
             self.assertTrue(job["useControls"])
             # The render worker only uses the captured binary, not a new scene.

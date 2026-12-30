@@ -169,8 +169,10 @@ def accept(world,data,spec,*,retained_preparation=None):
         plan.update(retained_preparation)
         import capture_proof
         work=root/'.frames'/key
-        capture_proof.admit(plan,capture_proof.schedule(plan),work/'retained.bin',0,0,
-                            raster=doc,retained=True,stamp_path=work/'retained.physical.json')
+        resolved=retained_preparation['retainedPreparation'].get('resolved',False)
+        name='0' if resolved else 'retained'
+        capture_proof.admit(plan,capture_proof.schedule(plan),work/(name+'.bin'),0,0,
+                            raster=doc,retained=not resolved,stamp_path=work/(name+'.physical.json'))
     elif queued and not physical:plan['ownerViewPacket']=key
     elif spec.get('renderError') and spec.get('physical') is False:
         plan['physicalStatus']='unresolved'
@@ -237,13 +239,16 @@ def _persist_owner_retained(data,key,plan,folder,raster):
     import studio
     import shutil
     work=roll.gallery(data)/'.frames'/valid_id(key);work.mkdir(mode=0o700,parents=True,exist_ok=True)
-    source=folder/'retained.bin';stamp=folder/'retained.physical.json'
+    resolved=(folder/'resolved.bin').is_file() and (folder/'resolved.physical.json').is_file()
+    name='resolved' if resolved else 'retained'
+    source=folder/(name+'.bin');stamp=folder/(name+'.physical.json')
     capture_proof.admit(plan,capture_proof.schedule(plan),source,0,0,raster=raster,
-                        retained=True,stamp_path=stamp)
-    dest=work/'retained.bin';proof=work/'retained.physical.json'
+                        retained=not resolved,stamp_path=stamp)
+    name='0' if resolved else 'retained'
+    dest=work/(name+'.bin');proof=work/(name+'.physical.json')
     if dest.exists() and proof.exists():
         capture_proof.admit(plan,capture_proof.schedule(plan),dest,0,0,raster=raster,
-                            retained=True,stamp_path=proof)
+                            retained=not resolved,stamp_path=proof)
         if json.loads(proof.read_bytes())['geometrySha256']!=json.loads(stamp.read_bytes())['geometrySha256']:
             raise ValueError('Retained owner geometry changed during replay')
     else:
@@ -269,7 +274,24 @@ def prepare_source(world,data,key,stop,*,warm=None):
     folder=roll.gallery(data)/'.view-source-replay'/key;folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     budget=_retained_preparation(folder)
     cold_restore_ms=None
+    mount_mode='archive'
+    stage=time.monotonic()
+    attempt='resume'
+    def ready(path):
+        return (path/'owner-raster.json').is_file() and any(
+            (path/(name+'.bin')).is_file() and (path/(name+'.physical.json')).is_file()
+            for name in ('resolved','retained'))
     try:
+        if source and warm is not None and not ready(folder) and not ready(folder/'refined'):
+            # Mount before binding so that a cold shot decompresses and
+            # parses the large canonical archive only once.
+            try:
+                mounted=warm.mount(source,budget['stillRefinementDeadline'])
+                mount_mode=warm.mount_mode if mounted else 'warm'
+                cold_restore_ms=1000*warm.mount_seconds if mounted else 0.
+            except Exception:
+                warm.close()
+                warm=None
         if source:
             receipt,doc=capture_refinement.bind_retained(world,data,request,source,return_document=True,
                 verified_source=warm.document if warm is not None and warm.source==source else None)
@@ -285,12 +307,12 @@ def prepare_source(world,data,key,stop,*,warm=None):
         with world.lock:
             plan['capturePhysical']=capture_refinement.manifest(world.db,key,row['created'],plan)
         if plan['capturePhysical']['status']!='queued':raise ValueError('Missing frozen source')
-        if not all((folder/f).is_file() for f in ('owner-raster.json','retained.bin','retained.physical.json')):
+        bound=time.monotonic()
+        if not ready(folder) and not ready(folder/'refined'):
             stopped=lambda:stop.is_set() or time.time()>=budget['stillRefinementDeadline']
             if warm is not None and source:
                 try:
-                    warm.expose(source,plan,folder,stopped)
-                    cold_restore_ms=1000*warm.mount_seconds
+                    attempt=warm.expose(source,plan,folder,stopped)
                 except Exception:
                     warm.close()
                     if stopped():raise
@@ -299,15 +321,20 @@ def prepare_source(world,data,key,stop,*,warm=None):
             else:
                 video_transform.raw_frames(data,plan,folder,0,1,request['width'],request['height'],
                     stopped,guides=True,preserve_owner_raster=True,retain_owner_ray=True)
-        packet=json.loads((folder/'owner-raster.json').read_bytes())
+        selected=folder/'refined' if ready(folder/'refined') else folder
+        packet=json.loads((selected/'owner-raster.json').read_bytes())
         camera=packet['geometry']['camera']
         if any(camera.get(k)!=doc['camera'].get(k) for k in ('matrix','fov','near','far','focus','lens')):
             raise ValueError('Offline view camera differs from frozen request')
         if stop.is_set():return False
         packet['geometry']['clock']=receipt['clock']
-        proof=_persist_owner_retained(data,key,plan,folder,packet['geometry'])
+        proof=_persist_owner_retained(data,key,plan,selected,packet['geometry'])
         timings=dict(budget,retainedPreparation=dict(admittedAt=row['created'],preparedAt=time.time(),
-            restoreMs=cold_restore_ms if cold_restore_ms is not None else proof['refinementMs'],geometrySha256=proof['geometrySha256'],sourceDigest=receipt['digest']))
+            mount=mount_mode,attempt=attempt,resolved=proof['status']=='resolved',
+            canonicalDigest=source['digest'] if source else None,
+            bindMs=max(0.,1000*(bound-stage)-(cold_restore_ms or 0)),exposeMs=1000*(time.monotonic()-bound),
+            restoreMs=cold_restore_ms if cold_restore_ms is not None else proof['refinementMs'],
+            geometrySha256=proof['geometrySha256'],sourceDigest=receipt['digest']))
         out=accept(world,data,dict(id=key,**packet,physical=True,state=doc['state'],
             portraitDigest=receipt['portraitDigest']),retained_preparation=timings)
         shutil.rmtree(folder,ignore_errors=True)

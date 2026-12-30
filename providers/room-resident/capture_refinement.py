@@ -86,12 +86,44 @@ def _source_body(data,ref):
     return json.loads(raw)
 
 
-def _bound_document(data,binding,*,verified_source=None):
+def _compact(value):
+    return json.dumps(value,allow_nan=False,separators=(',',':')).encode()
+
+
+class MountedSource:
+    """Keep one canonical encoding of the large, camera-independent payload."""
+    def __init__(self,source,document):
+        self.digest=source['digest']
+        self.document=document
+        self.physical=_compact(document['physical'])
+
+    def chunks(self,doc):
+        # Identical bytes and field order to _compact(doc), including nested
+        # escapes. Avoid another physical serialization and a giant join.
+        yield b'{'
+        for i,(key,value) in enumerate(doc.items()):
+            if i:yield b','
+            yield _compact(key)+b':'
+            yield self.physical if key=='physical' else _compact(value)
+        yield b'}'
+
+
+def _bound_document(data,binding,*,verified_source=None,include_document=False):
+    mounted=verified_source if isinstance(verified_source,MountedSource) else None
+    if mounted:
+        if mounted.digest!=binding['source']['digest']:raise ValueError('Wrong canonical shutter digest')
+        verified_source=mounted.document
     doc=_source_body(data,binding['source']) if verified_source is None else dict(verified_source,state=dict(verified_source['state']))
+    source=binding['source']
+    if (doc.get('requestId')!=source['id'] or doc['capturedAt']!=source['capturedAt']
+            or doc['state']['clock']!=source['clock'] or doc['state'].get('portraitDigest')!=source['portraitDigest']
+            or doc['state']['roomRevision']!=source['roomRevision']):
+        raise ValueError('Wrong canonical shutter source')
     doc['requestId']=binding['requestId']
     doc['camera']=binding['camera']
     doc['state']['lens']=binding['camera']['lens']
-    return json.dumps(doc,allow_nan=False,separators=(',',':')).encode()
+    if not include_document:return _compact(doc)
+    return (mounted.chunks(doc) if mounted else (_compact(doc),)),doc
 
 
 def save_retained(world,data,compressed,*,current=None):
@@ -143,11 +175,16 @@ def bind_retained(world,data,request,source,*,return_document=False,verified_sou
     camera={k:request['view'][k] for k in ('matrix','fov','near','far','focus')}
     camera['lens']=request['lens']
     binding=dict(source=source,requestId=request['id'],camera=camera)
-    raw=_bound_document(data,binding,verified_source=verified_source);doc=json.loads(raw)
+    chunks,doc=_bound_document(data,binding,verified_source=verified_source,include_document=True)
     key,camera,state=_validate(doc)
-    digest=hashlib.sha256(raw).hexdigest()
+    signature=hashlib.sha256()
+    size=0
+    for chunk in chunks:
+        signature.update(chunk)
+        size+=len(chunk)
+    digest=signature.hexdigest()
     receipt=dict(frame=0,clock=state['clock'],capturedAt=source['capturedAt'],digest=digest,
-                 bytes=len(raw),packedBytes=_path(data,source['digest']).stat().st_size,camera=camera,
+                 bytes=size,packedBytes=_path(data,source['digest']).stat().st_size,camera=camera,
                  portraitDigest=source['portraitDigest'],roomRevision=source['roomRevision'])
     serialized=json.dumps(receipt,allow_nan=False,separators=(',',':'))
     path=_overlay(data,digest);fd,tmp=tempfile.mkstemp(dir=path.parent)

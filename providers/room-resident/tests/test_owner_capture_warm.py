@@ -14,7 +14,11 @@ class WarmCaptureCustody(DurableOwnerQueue):
             stored=json.loads(self.w.db.execute('select request from owner_view_captures where id=?',(req['id'],)).fetchone()[0])
             verified=scenes._source_body(self.data,self.source)
             cold=scenes.bind_retained(self.w,self.data,stored,self.source)
-            hot=scenes.bind_retained(self.w,self.data,stored,self.source,verified_source=verified)
+            mounted=scenes.MountedSource(self.source,verified)
+            hot=scenes.bind_retained(self.w,self.data,stored,self.source,verified_source=mounted)
+            self.assertEqual(json.loads(scenes.read_snapshot(self.data,hot['digest']))['physical'],verified['physical'])
+            with self.assertRaisesRegex(ValueError,'digest'):
+                scenes.bind_retained(self.w,self.data,stored,dict(self.source,digest='b'*64),verified_source=mounted)
             self.assertEqual(cold,hot)
             self.assertEqual(json.dumps(self.doc,sort_keys=True),original)
             self.assertEqual(verified['requestId'],self.source['id'])

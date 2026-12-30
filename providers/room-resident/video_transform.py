@@ -54,12 +54,19 @@ class RawFeed(studio.FrameFeed):
                         # This is the exact same restored scene and projection as
                         # the raw raster, not a separately reconstructed model.
                         retained=dict(s.plan,rawReplay=False)
-                        tmp=s.folder/'receiving-retained';stamp=s.folder/'retained.physical.json'
+                        size=int.from_bytes(ray[:4],'little')
+                        if not 0<size<=len(ray)-4:raise ValueError('Invalid owner packet header')
+                        proof=json.loads(ray[4:4+size]).get('refinement') or {}
+                        if s.plan.get('ownerSourceDigest') and proof.get('canonicalDigest')!=s.plan['ownerSourceDigest']:
+                            raise ValueError('Owner canonical source changed')
+                        resolved=proof.get('status')=='resolved'
+                        name='resolved' if resolved else 'retained'
+                        tmp=s.folder/'receiving-retained';stamp=s.folder/(name+'.physical.json')
                         try:
                             with tmp.open('wb') as out:out.write(ray);out.flush();os.fsync(out.fileno())
                             capture_proof.admit(retained,capture_proof.schedule(retained),tmp,0,0,
-                                                raster=d['geometry'],retained=True,stamp_path=stamp)
-                            tmp.replace(s.folder/'retained.bin');studio.fsync_directory(s.folder)
+                                                raster=d['geometry'],retained=not resolved,stamp_path=stamp)
+                            tmp.replace(s.folder/(name+'.bin'));studio.fsync_directory(s.folder)
                         finally:tmp.unlink(missing_ok=True)
                 else:
                     i=s.index-s.plan["rawStart"]

@@ -11,6 +11,7 @@ import math
 from pathlib import Path
 import struct
 import tempfile
+import time
 
 import bpy
 import numpy as np
@@ -41,12 +42,19 @@ def _array(data, location, width=3, indices=False):
 
 def _textures(specs, data, folder):
     images = {}
+    packed = {}
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         for i, spec in enumerate(specs):
             raw = bytes(_block(data, spec['data']))
             if (not raw.startswith(b'\x89PNG\r\n\x1a\n') or len(raw) < 24
                     or max(struct.unpack_from('>II', raw, 16)) > 8192):
                 raise ValueError("Invalid PNG texture")
+            # Texture IDs are packet-local and may change on workshop rebuilds.
+            # A repeated encoded image can share storage even with different UVs.
+            digest = hashlib.sha256(raw).digest()
+            if digest in packed:
+                images[spec['id']] = (packed[digest], spec['flipY'])
+                continue
             # Blender needs a path hint for encoded image data. Pack a copy
             # immediately so later frames need no prior frame's files.
             name = Path(tmp) / ('tex%d.png' % i)
@@ -54,6 +62,7 @@ def _textures(specs, data, folder):
             image = bpy.data.images.load(str(name), check_existing=False)
             image.pack()
             image.colorspace_settings.name = 'sRGB'
+            packed[digest] = image
             images[spec['id']] = (image, spec['flipY'])
     return images
 
@@ -277,6 +286,7 @@ def _relief(tree, inputs, images, kind, pixel_angle, wetness):
     link(uv.outputs['UV'], height.inputs['Vector'])
     # Ease out subpixel relief instead of letting it sparkle during motion.
     fade = new('ShaderNodeMapRange')
+    fade['filmPitch'] = pitch
     fade.inputs['From Min'].default_value = .32*pitch/pixel_angle
     fade.inputs['From Max'].default_value = 1.15*pitch/pixel_angle
     fade.inputs['To Min'].default_value = strength
@@ -661,7 +671,8 @@ def _view_sidedness(mat, side):
     return mat
 
 
-def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None, hair_optics_profile=None, pigment_calibration=None):
+def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None, hair_optics_profile=None,
+          pigment_calibration=None, materials=None):
     mesh = bpy.data.meshes.new(spec['name'] or 'Part')
     indices = (_array(data, spec['index'], indices=True).ravel() if 'index' in spec
                else np.arange(len(xyz), dtype=np.int32))
@@ -712,8 +723,21 @@ def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None, hair_optic
         attr.data.foreach_set('vector', xyz.ravel())
     if kind:
         _finish_uv(mesh, spec, data, xyz, indices, kind)
-    mat = _material(spec, mesh, images, wet, kind, pixel_angle, lip_amount)
-    mesh.materials.append(_view_sidedness(mat, m.get('side')))
+    # The graph reads finite per-mesh attributes by name. Only share graphs
+    # inside this single texture table, including every name-sensitive shader
+    # branch, UV layout and attribute choice. Coordinates stay per object.
+    if materials is None:
+        materials = {}
+    signature = (json.dumps(m, sort_keys=True, allow_nan=False),
+                 spec['name'] if m['character'] or not m['name'] else None,
+                 'color' in spec, 'filmHairPigment' in mesh.color_attributes,
+                 'filmHairGain' in mesh.attributes, 'filmHairMask' in mesh.attributes,
+                 'skinRoughness' in mesh.attributes, tuple(mesh.uv_layers.keys()),
+                 wet, kind, pixel_angle, lip_amount)
+    if signature not in materials:
+        mat = _material(spec, mesh, images, wet, kind, pixel_angle, lip_amount)
+        materials[signature] = _view_sidedness(mat, m.get('side'))
+    mesh.materials.append(materials[signature])
     return mesh
 
 
@@ -924,6 +948,21 @@ def _frame_geometry(spec, data, patterns, index):
     return xyz, normals
 
 
+def _verify_packet(doc, data, proof):
+    """Check the bytes actually imported, including on resume after admission."""
+    meta = doc.copy()
+    source = meta.pop('refinement', None)
+    fields = ('version', 'requestId', 'frame', 'sourceFrame', 'capturedAt', 'clock', 'digest', 'status')
+    if not isinstance(source, dict) or any(source.get(k) != proof[k] for k in fields):
+        raise ValueError("Cycles packet differs from shutter receipt")
+    # Identical to capture_proof.admit. The header carries the camera and
+    # pose. Its refinement timings can legitimately differ after a restart.
+    digest = hashlib.sha256(json.dumps(meta, sort_keys=True, separators=(',', ':'), allow_nan=False).encode())
+    digest.update(data)
+    if digest.hexdigest() != proof['geometrySha256']:
+        raise ValueError("Cycles geometry changed after admission")
+
+
 class Studio:
     """One scene and one persistent BVH per job, with in-place frame updates."""
 
@@ -1004,6 +1043,14 @@ class Studio:
         self.lip_amount = None if legacy else lip_amount
         self.patterns = {}
         self.grooms = {}
+        # Retain fingerprints only. A slice of a memoryview would keep an
+        # entire previous packet, including all source textures, alive.
+        self.geometry = {}
+        self.transforms = {}
+        self.head_transforms = {}
+        self.view = None
+        self.lights = None
+        self.pose = None
         self.camera = self._add('Handset', bpy.data.cameras.new('Handset'))
         scene.camera = self.camera
         self.number = -1
@@ -1064,10 +1111,12 @@ class Studio:
         character geometry. The room retains its original lighting, and normal
         ray occlusion, direction, color, reflections and material shaders apply.
         Never use a camera-facing flat fill or screen-space exposure mask."""
-        if self.subject_light_scale==1. or not receivers:return
-        collection=bpy.data.collections.new("Photographed subject light receivers")
-        for obj in receivers:collection.objects.link(obj)
-        self.subject_receivers=collection
+        if self.subject_light_scale==1.:return
+        if self.subject_receivers is None:
+            if not receivers:return
+            self.subject_receivers=bpy.data.collections.new("Photographed subject light receivers")
+            for obj in receivers:self.subject_receivers.objects.link(obj)
+        collection=self.subject_receivers
         for original in self.capture_lights:
             extra=original.copy()
             extra.data=original.data.copy()
@@ -1079,9 +1128,16 @@ class Studio:
             self.scene.collection.objects.link(extra)
             self.subject_lights.append(extra)
 
-    def _view(self, view):
-        self.camera.matrix_world = _matrix(view['matrix'])
-        if self.number < 0 and view.get('lens') == 'front':
+    def _lighting(self, lights, front):
+        for obj in self.subject_lights + self.capture_lights:
+            lamp = obj.data
+            bpy.data.objects.remove(obj, do_unlink=True)
+            bpy.data.lights.remove(lamp)
+        self.subject_lights.clear()
+        self.capture_lights.clear()
+        for spec in lights:
+            self._light(spec)
+        if front:
             # The front display illuminates the subject from just below
             # the lens. Model the luminous panel without importing its UI.
             screen = bpy.data.lights.new('Phone screen', 'AREA')
@@ -1093,6 +1149,9 @@ class Studio:
             panel.parent = self.camera
             panel.location = (0, -.068, -.009)
             self.capture_lights.append(panel)
+
+    def _view(self, view):
+        self.camera.matrix_world = _matrix(view['matrix'])
         lens = self.camera.data
         lens.sensor_fit = 'VERTICAL'
         lens.sensor_height = 36
@@ -1104,8 +1163,9 @@ class Studio:
         lens.dof.aperture_fstop = 8 if view['focus'] < .6 else 4.5
         lens.dof.aperture_blades = 9
 
-    def apply_frame(self, path, index):
+    def apply_frame(self, path, index, *, proof=None):
         """Apply a keyframe or a delta, including when resuming an existing clip."""
+        start = time.perf_counter()
         path = Path(path)
         with path.open('rb') as frame:
             size, = struct.unpack('<I', frame.read(4))
@@ -1115,22 +1175,48 @@ class Studio:
             if doc['index'] != index or index != self.number + 1:
                 raise ValueError("Out-of-order scene frame")
             data = memoryview(frame.read())
+        if proof is not None:
+            _verify_packet(doc, data, proof)
+        stats = self.frame_stats = dict(meshBuilds=0, materialBuilds=0, meshReuses=0,
+                                        meshUpdates=0, transformUpdates=0, groomUpdates=0,
+                                        pixelReuse=False)
         replacing = bool(index and doc.get('replaceTextiles'))
         if replacing:
             for key in list(self.objects):
                 if isinstance(key,str) and key.startswith('workshop-'):
                     ob = self.objects.pop(key)
+                    self.geometry.pop(key, None)
+                    self.transforms.pop(key, None)
+                    self.patterns.pop(key, None)
                     mesh = ob.data
                     bpy.data.objects.remove(ob, do_unlink=True)
                     bpy.data.meshes.remove(mesh)
         if index == 0 or replacing:
             images = _textures(doc['textures'], data, path.parent)
+            materials = {}
             pixel_angle = None if self.legacy else (
                 2 * math.tan(math.radians(doc['camera']['fov']) / 2) / self.scene.render.resolution_y)
-            if index == 0:
-                for spec in doc['lights']:
-                    self._light(spec)
-        self._view(doc['camera'])
+        camera = doc['camera']
+        lights = doc.get('lights', self.lights)
+        front = camera.get('lens') == 'front'
+        relight = self.view is None or self.lights != lights or front != (self.view.get('lens') == 'front')
+        if relight:
+            self._lighting(lights, front)
+        pose = (doc.get('pose'), doc.get('reflectedPoses'))
+        self.unchanged = not replacing and self.view == camera and self.pose == pose and not relight
+        self.pose = pose
+        if self.view != camera:
+            self._view(camera)
+            if self.view and self.view['fov'] != camera['fov'] and not self.legacy:
+                # Filtering of seam/skin relief depends on angular pixel size.
+                angle = 2 * math.tan(math.radians(camera['fov']) / 2) / self.scene.render.resolution_y
+                for mat in {obj.data.materials[0] for obj in self.objects.values()}:
+                    for node in mat.node_tree.nodes:
+                        if 'filmPitch' in node:
+                            node.inputs['From Min'].default_value = .32 * node['filmPitch'] / angle
+                            node.inputs['From Max'].default_value = 1.15 * node['filmPitch'] / angle
+        self.view = camera
+        self.lights = lights
         receivers=[]
         for spec in doc['meshes']:
             key = spec['id']
@@ -1140,7 +1226,10 @@ class Studio:
                     raise ValueError("Missing or duplicated mesh")
                 pigment_calibration=_pigment_calibration(spec,data,self.hair_optics_profile)
                 if pigment_calibration is not None:self.hair_pigment_receivers+=1
-                mesh = _mesh(spec, data, images, xyz, pixel_angle, self.lip_amount,self.hair_optics_profile,pigment_calibration)
+                mesh = _mesh(spec, data, images, xyz, pixel_angle, self.lip_amount,
+                             self.hair_optics_profile, pigment_calibration, materials)
+                stats['meshBuilds'] += 1
+                stats['materialBuilds'] = len(materials)
                 optics=_hair_optics(spec,data,len(xyz),self.hair_optics_profile)
                 if optics is not None:self.hair_optics_receivers+=1
                 self.objects[key] = self._add(spec['name'], mesh)
@@ -1151,19 +1240,45 @@ class Studio:
                     receivers.append(self.objects[key])
                     if key in self.grooms:receivers.append(self.grooms[key].obj)
             obj = self.objects[key]
-            obj.matrix_world = _matrix(spec['matrix'])
+            # Do not tag an unchanged Blender datablock for synchronization.
+            # The persistent Cycles scene can keep its existing acceleration
+            # structures while a different camera is evaluated independently.
+            groom = self.grooms.get(key)
+            if self.transforms.get(key) != spec['matrix']:
+                obj.matrix_world = _matrix(spec['matrix'])
+                self.transforms[key] = spec['matrix']
+                stats['transformUpdates'] += 1
+                if groom is not None:
+                    groom.obj.matrix_world = obj.matrix_world
+            mesh = obj.data
+            moved = False
             if xyz is not None:
-                mesh = obj.data
                 if len(mesh.vertices) != len(xyz):
                     raise ValueError("Topology changed during recording")
-                if index:
+                # Hash expanded corner order including collapsed faces. A
+                # garment reusing the same solver positions may have opened.
+                xyz_key = hashlib.sha256(xyz).digest()
+                normal_key = hashlib.sha256(normals).digest() if normals is not None else None
+                previous = self.geometry.get(key)
+                moved = previous is None or xyz_key != previous[0]
+                if moved and previous is not None:
                     mesh.vertices.foreach_set('co', xyz.ravel())
                     mesh.update()
-                if key in self.grooms:
-                    self.grooms[key].update(xyz, spec['toHead'], obj.matrix_world)
-                if normals is not None:
+                if normals is not None and (moved or normal_key != previous[1]):
                     mesh.normals_split_custom_set_from_vertices(normals)
-        if index==0:self._add_subject_lights(receivers)
+                self.geometry[key] = (xyz_key, normal_key)
+                if previous is not None:
+                    stats['meshReuses' if previous == self.geometry[key] else 'meshUpdates'] += 1
+            if groom is not None and (moved or spec['toHead'] != self.head_transforms[key]):
+                if xyz is None:
+                    xyz = np.empty((len(mesh.vertices), 3), dtype=np.float32)
+                    mesh.vertices.foreach_get('co', xyz.ravel())
+                groom.update(xyz, spec['toHead'], obj.matrix_world)
+                self.head_transforms[key] = spec['toHead']
+                stats['groomUpdates'] += 1
+        if relight:self._add_subject_lights(receivers)
+        self.unchanged &= not any(stats[k] for k in ('meshBuilds', 'meshUpdates', 'transformUpdates', 'groomUpdates'))
+        stats['importMs'] = (time.perf_counter() - start) * 1000
         self.number = index
         return doc
 
@@ -1226,17 +1341,32 @@ class Studio:
         return dict(doc,pose=joints(doc.get('pose') or {}),
                     reflectedPoses=[dict(r,joints=joints(r['joints'])) for r in doc.get('reflectedPoses') or []])
 
-    def render(self, path, output, index, controls=None):
-        doc=self.apply_frame(path,index)
+    def render(self, path, output, index, controls=None, *, proof=None, held=None):
+        doc=self.apply_frame(path,index,proof=proof)
+        if held and proof and self.unchanged and controls is None:
+            # One adjacent verified held exposure. Never reference a future
+            # frame, a prior job, or a file left over from before a restart.
+            previous, digest = held
+            if previous.is_file():
+                pixels = previous.read_bytes()
+                if hashlib.sha256(pixels).hexdigest() == digest:
+                    Path(output).write_bytes(pixels)
+                    self.frame_stats.update(pixelReuse=True, traceMs=0.)
+                    return
         self.scene.render.filepath = str(Path(output).resolve())
+        start = time.perf_counter()
         if controls is None:
             result=bpy.ops.render.render(write_still=True,scene=self.scene.name)
             if 'FINISHED' not in result:raise RuntimeError('Cycles failed to write the frame')
+            self.frame_stats['traceMs'] = (time.perf_counter() - start) * 1000
             return
         import capture_control
         with tempfile.TemporaryDirectory(prefix='depth-',dir=Path(output).parent) as temp:
             self._depth_pass(temp)
             result=bpy.ops.render.render(write_still=True,scene=self.scene.name)
             if 'FINISHED' not in result:raise RuntimeError('Cycles failed to write the frame')
+            self.frame_stats['traceMs'] = (time.perf_counter() - start) * 1000
+            start = time.perf_counter()
             depth=self._read_depth_pass(temp)
             capture_control.write_frame(controls,index,self._aligned_control_doc(doc),depth,self.scene.render.resolution_x,self.scene.render.resolution_y)
+            self.frame_stats['controlsMs'] = (time.perf_counter() - start) * 1000

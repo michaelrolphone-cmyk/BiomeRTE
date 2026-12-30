@@ -143,7 +143,14 @@ def receipt(work,plan):
         with (folder/f'{ordinal:06d}{ext}').open('rb') as f:
             if hashlib.file_digest(f,'sha256').hexdigest()!=ray['sha256']:
                 raise ValueError('Ray output differs from physical receipt')
-        rows.append(dict(row,renderMs=ray['renderMs'],sha256=ray['sha256']))
+        stages={}
+        if _number(ray.get('workerSetupMs')):stages['workerSetupMs']=ray['workerSetupMs']
+        if isinstance(ray.get('rayStages'),dict):
+            stages['rayStages']={k:v for k,v in ray['rayStages'].items()
+                                 if k in ('meshBuilds','meshUpdates','meshReuses','materialBuilds',
+                                          'transformUpdates','groomUpdates','importMs','traceMs','controlsMs','pixelReuse')
+                                 and (_number(v) or isinstance(v,bool))}
+        rows.append(dict(row,renderMs=ray['renderMs'],sha256=ray['sha256'],**stages))
     incomplete=any(r['status']=='incomplete' for r in rows)
     reason={}
     if incomplete:
