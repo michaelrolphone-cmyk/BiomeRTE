@@ -152,6 +152,11 @@ def summary(context):
     goal = _delegation(context.get('novaGoal') or {})
     if goal:
         result['delegation'] = goal
+    alternative=(context.get('recentDecisions') or {}).get('unappliedDelegation')
+    if isinstance(alternative,dict) and alternative.get('executed') is False and goal:
+        from resident_reconcile import goal_identity
+        if alternative.get('currentGoal')==goal_identity(context.get('novaGoal')):
+            result['unappliedDelegation']=deepcopy(alternative)
     ui = context.get('android') or {}
     device = context.get('androidOperation') or {}
     if ui or device:
@@ -703,6 +708,9 @@ def project(context, *, summary_only=False, position='last'):
                                                'ownerRequests', 'retainedRoomInput') if key in data}
         data = {**front, **data}
     evidence = summary(context)  # original source metadata; projection never mutates it
+    if evidence.get('unappliedDelegation') and isinstance(data.get('recentDecisions'),dict):
+        data['recentDecisions'].pop('unappliedDelegation',None)
+        data['recentDecisions']['unappliedDelegationReference']='decisionEvidence.unappliedDelegation'
     if data.get('crossDelegationHistory') and evidence.get('delegation'):
         evidence['delegation']['historicalEvidenceReference'] = 'crossDelegationHistory'
     result = {'decisionEvidence': evidence}

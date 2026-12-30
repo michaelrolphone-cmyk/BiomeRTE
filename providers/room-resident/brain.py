@@ -1999,6 +1999,7 @@ def resident_context(observation):
     t=o.pop('phoneTask',{}) or {}
     import resident_working_memory
     import resident_context_data as context_data
+    from copy import deepcopy
     depth=o.get('thinkingDepth','reflect')
     mind=o.get('residentMind',{})
     if o.get('actionId'):
@@ -2032,6 +2033,17 @@ def resident_context(observation):
             ('action','depth','result','operation','at','expectedEffect','physicalGoalUpdate') if k in recent[-1]},
             consecutiveThinkOnlyInHistory=idle,
             meaning='Your choices. Physical work may run independently. Expected effects are predictions.')
+        # Keep a concurrent lane's last rejected alternative available while
+        # the actual conflict goal remains current. No retry or override is
+        # assigned; once a new edit is accepted the old option remains history.
+        from resident_reconcile import goal_identity
+        current=goal_identity(o.get('novaGoal') or mind.get('novaGoal'))
+        for row in reversed(recent):
+            feedback=row.get('feedback') or {}
+            alternative=feedback.get('unappliedDelegation') if isinstance(feedback,dict) else None
+            if isinstance(alternative,dict) and alternative.get('currentGoal')==current:
+                o['recentDecisions']['unappliedDelegation']=deepcopy(alternative)
+                break
     import articulation
     from copy import deepcopy
     if 'articulation' in o:o['bodySense']=articulation.model_view(o.pop('articulation'))
@@ -3177,8 +3189,12 @@ def loop(service):
                 if interrupted(epoch,night,time.time()):
                     raise ValueError('Resident thought interrupted before inference')
                 admitted=bundle.get("observation",{})
-                if not night and admitted["sensorimotorRouting"]["mode"]!=resident_sensorimotor.route(service,time.time())["mode"]:
-                    return False
+                if not night:
+                    if admitted["sensorimotorRouting"]["mode"]!=resident_sensorimotor.route(service,time.time())["mode"]:
+                        return False
+                    import resident_reconcile
+                    if not resident_reconcile.dispatch_current(admitted,world):
+                        return False
                 review=(admitted.get("experienceReview") or {}).get("history") or {}
                 if "cursorAtSnapshot" in review and review["cursorAtSnapshot"]!=(world.s.get("residentMind") or {}).get("experienceCursor",0):return False
                 dispatched.update(bundle)
@@ -3308,6 +3324,11 @@ def loop(service):
                         feedback=dict(status=goal_change or 'No delegation change issued',
                                       **{k:current[k] for k in ('id','revision','state','objective') if k in current},
                                       meaning='A local goal-edit receipt only. No direct body, Android or Room-message action was executed by this operation.'))
+                    if not accepted:
+                        from resident_reconcile import unapplied,current_goal
+                        alternative=unapplied(goal_edit,observation,current_goal(world),goal_change,ticket)
+                        if alternative:
+                            thought['feedback']['unappliedDelegation']=alternative
                 elif context_query:
                     reference=decision.get('target')
                     if isinstance(reference,str) and reference.startswith('detail:'):
