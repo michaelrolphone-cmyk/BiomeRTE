@@ -476,7 +476,7 @@ class Controller(unittest.TestCase):
         def receive(token, verb, path, body, mime, **kw):
             replies.append((path, body, kw))
             return 200, "application/json", b'{"command":null}'
-        with patch.object(bridge, "call", side_effect=receive), patch.object(self.device, "activate") as activate:
+        with patch.object(bridge, "call", side_effect=receive), patch.object(self.device, "open_room") as activate:
             self.device.poll()
             self.assertEqual([x[0] for x in replies], ["/api/screen.png", "/api/handset"])
             snapshot = json.loads(replies[1][1])
@@ -484,7 +484,7 @@ class Controller(unittest.TestCase):
             self.assertEqual(snapshot["view"], replies[0][2]["view"])
             activate.assert_not_called()
             self.device.dispatch({"action":"return"}, snapshot, ACTIVITY)
-            activate.assert_called_once()
+            activate.assert_not_called()
 
     def test_receipts_do_not_repeat_and_changed_package_rejected(self):
         self.device.post = Mock()
@@ -528,7 +528,7 @@ class Controller(unittest.TestCase):
         self.assertFalse(phone.physical)
         self.assertEqual(phone.serial,'emulator-5558')
         phone.adb=Mock(side_effect=adb)
-        phone.activate()
+        phone.open_room()
         actions=[c.args for c in phone.adb.call_args_list]
         self.assertFalse(any('dismiss-keyguard' in args or 'grant' in args for args in actions))
         self.assertIn(b'--es camera room',phone.adb.call_args.kwargs['stdin'])
@@ -592,7 +592,7 @@ class Controller(unittest.TestCase):
         phone.adb = Mock(return_value=b"package:/data/app/test/base.apk")
         with self.assertRaises(RuntimeError):
             phone.provision()
-        phone.activate()
+        phone.open_room()
         self.assertEqual([c.args[:3] for c in phone.adb.call_args_list], [("shell","sh")])
         phone.post = Mock()
         with patch.object(bridge, "catalog") as catalog, patch.object(handset, "focus", return_value=ACTIVITY):
