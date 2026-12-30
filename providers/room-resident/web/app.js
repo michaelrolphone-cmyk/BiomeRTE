@@ -1847,15 +1847,19 @@ async function observeRoom(){
       cooldown=performance.now()+15000;
     }
     const ticket=epoch,start=performance.now(),requestedRevision=s.roomRevision;
-    const aspect=displayAspect();
+    const aspect=displayAspect(),framed=key==='signed-in-site';
     let next;
     try{
       const r=await api('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({...controls(),after,aspect,waitForFrame:true,exactPose:true})});
+        body:JSON.stringify({...controls(),after,aspect,waitForFrame:true,exactPose:true,...(framed?{frameEnvelope:true}:{})})});
       if(ticket!==epoch)continue;
-      const id=r.headers.get('X-Observer'),view=r.headers.get('X-View')||'';
-      if(r.headers.get('Content-Type')?.startsWith('image/jpeg')){
-        const blob=await r.blob();
+      // Signed reverse HTTP proxies may omit custom response headers.
+      // The binary record binds actual accepted metadata and pixels together.
+      const wire=framed?livePacket(await r.arrayBuffer()):null;
+      const meta=wire?.meta,id=wire?meta.id:r.headers.get('X-Observer'),view=wire?meta.view||'':r.headers.get('X-View')||'';
+      if(wire&&(meta.lens!==lens||meta.revision!==requestedRevision))continue;
+      if(wire?!meta.waiting:r.headers.get('Content-Type')?.startsWith('image/jpeg')){
+        const blob=wire?new Blob([wire.bytes],{type:'image/jpeg'}):await r.blob();
         next=URL.createObjectURL(blob);
         const decoded=new Image();decoded.src=next;
         await decoded.decode();
@@ -1874,12 +1878,12 @@ async function observeRoom(){
           else waiting();
           continue;
         }
-        const receipt=r.headers.get('X-Accepted-Presentation'),meta=receipt?JSON.parse(receipt):null;
-        present(next,decoded,id,view,requestedRevision,r.headers.get('X-Observer-Pose'),cursor,
-          meta?.poseAt!=null?meta:null,meta?.captureSource??null);
+        const header=wire?null:r.headers.get('X-Accepted-Presentation'),receipt=header?JSON.parse(header):null;
+        present(next,decoded,id,view,requestedRevision,wire?meta.pose:r.headers.get('X-Observer-Pose'),cursor,
+          wire?meta.presentation??null:receipt?.poseAt!=null?receipt:null,wire?meta.captureSource??null:receipt?.captureSource??null);
         next=undefined;
       }else{
-        const ack=await r.json();
+        const ack=wire?meta:await r.json();
         if(ack.waiting&&ticket===epoch)gap(id,view,ack);
       }
     }catch(error){

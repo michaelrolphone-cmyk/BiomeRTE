@@ -1562,6 +1562,8 @@ class Handler(BaseHTTPRequestHandler):
                 if role!='owner':return self.reply(403,{'error':'owner only'})
                 if controls=={'android':True,'stream':True}:return self.android_stream()
                 wait=controls.pop('waitForFrame',False)
+                frame_envelope=controls.pop('frameEnvelope',False)
+                if type(frame_envelope) is not bool:raise ValueError('Invalid frame envelope request')
                 exact_pose=controls.pop('exactPose',False)
                 if type(exact_pose) is not bool:raise ValueError('Invalid exact pose request')
                 capture_ack=controls.pop('captureAck',None)
@@ -1571,7 +1573,7 @@ class Handler(BaseHTTPRequestHandler):
                 stream=controls.pop('stream',False)
                 control=controls.pop('control',False)
                 seconds=controls.pop('window',240) if stream else 0
-                if (type(stream)!=bool or type(control)!=bool or stream and control or
+                if (type(stream)!=bool or type(control)!=bool or stream and control or frame_envelope and (stream or control) or
                         (stream or control) and (not viewer or wait is not True or after is not None)
                         or stream and (type(seconds)!=int or not 1<=seconds<=240)):
                     raise ValueError('Invalid live request')
@@ -1622,6 +1624,7 @@ class Handler(BaseHTTPRequestHandler):
                     pose=camera.observer_pose
                     presentation=camera.observer_presentation if context else None
                     capture_source=camera.observer_capture_source if context else None
+                    reply_revision=w.s['roomRevision']
                     unchanged=bool(latest and after==camera.frame_cursor)
                     gap={'waiting':True}
                     if unchanged:gap['current']=True
@@ -1632,6 +1635,17 @@ class Handler(BaseHTTPRequestHandler):
                         gap['stillFor']=max(0,min(15000,int(1000*(90-age))))
                 # Only an authenticated, still-valid context can authorize
                 # the viewer to keep the last decoded image during a gap.
+                if frame_envelope:
+                    # Signed reverse HTTP relays may drop application headers.
+                    # Bind exactly the delivered JPEG and accepted source in
+                    # the existing live binary record, including still gaps.
+                    fresh=bool(latest and not unchanged)
+                    meta=dict(gap,id=generation if context else None,lens=controls['lens'],
+                              revision=latest[1] if fresh else reply_revision,view=latest[2] if fresh else context[2] if context else '',
+                              pose=pose if context else None,waiting=not fresh)
+                    jpeg=latest[3] if fresh else b''
+                    head=json.dumps(meta,separators=(',',':')).encode()
+                    return self.reply(200,struct.pack('!II',4+len(head)+len(jpeg),len(head))+head+jpeg,'application/x-room-frame')
                 if latest and not unchanged:
                     return self.reply(200,latest[3],'image/jpeg',view=latest[2],observer=generation,pose=pose,presentation=presentation,capture_source=capture_source)
                 return self.reply(200,gap,view=context[2] if context else None,

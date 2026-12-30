@@ -98,6 +98,23 @@ class RetainedPresentation(unittest.TestCase):
   self.assertEqual(updated[2],self.jpeg)
   self.assertEqual(json.loads(updated[1]['X-Observer-Pose']),[.7,0,1,1])
 
+ def test_bounded_body_frame_keeps_source_when_relay_omits_headers(self):
+  import struct
+  source=dict(id='d'*32,clock=12.,capturedAt=time.time()-1,archiving=True,display={'lens':'room'})
+  retained=dict(poseAt=time.time()-1,bodyClock=12.,materialPending=True)
+  with self.r.world.lock:self.camera.accept_observer(self.generation,self.revision,'',self.jpeg,pose='[0,0,1,1]',presentation=retained,capture_source=source)
+  code,h,raw=self.call('owner','POST','/api/observer',dict(self.controls,exactPose=True,frameEnvelope=True))
+  self.assertEqual((code,h.get_content_type()),(200,'application/x-room-frame'))
+  size,n=struct.unpack('!II',raw[:8]);meta=json.loads(raw[8:8+n])
+  self.assertEqual(size,len(raw)-4);self.assertEqual(raw[8+n:],self.jpeg)
+  self.assertEqual((meta['id'],meta['lens'],meta['revision'],meta['pose'],meta['view'],meta['waiting']),
+                   (self.generation,'room',self.revision,'[0,0,1,1]','',False))
+  self.assertEqual(meta['captureSource'],source);self.assertEqual(meta['presentation'],retained)
+  self.controls['yaw']=.2
+  code,h,raw=self.call('owner','POST','/api/observer',dict(self.controls,exactPose=True,frameEnvelope=True))
+  size,n=struct.unpack('!II',raw[:8]);meta=json.loads(raw[8:8+n])
+  self.assertTrue(meta['waiting']);self.assertEqual(raw[8+n:],b'')
+
  def test_read_only_turns_serve_both_cameras_without_polling_android_or_changing_grip(self):
   other=dict(self.controls,viewer='c'*32,lens='follow',yaw=.2)
   self.assertEqual(self.call('owner','POST','/api/observer',other)[0],200)
