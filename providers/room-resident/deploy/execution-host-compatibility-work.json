@@ -1,6 +1,6 @@
 {
   "format": "room-execution-host-compatibility/1",
-  "state": "unqualified-source-only",
+  "state": "local-restore-and-host-advance-qualified-initial-replica-only",
   "base": "fb5f77f2655b5fd77bc23c17d32261e0ccf81cfb",
   "candidateStagedSource": "a367928ba807bd0dcfcbf0d879709fc7bac6add46a9b0daa3c101e2534438dc9",
   "candidateStagedFiles": 194,
@@ -346,6 +346,35 @@
       "error": "Cannot read properties of null (reading 'mesh')",
       "originDigest": "2b9e519406ce2cda8486d4e03a57526eb16fcad9f5dadaae0e761d1099c5d8a2",
       "sourceOnlyCorrection": "Preserve exact fitted physical history when adaptive.fine is null"
+    },
+    {
+      "receipt": "host-compatible-final-same-origin-actual-continuation-1798656951770",
+      "exitCode": 0,
+      "originDigest": "2b9e519406ce2cda8486d4e03a57526eb16fcad9f5dadaae0e761d1099c5d8a2",
+      "boundOriginDigest": "f31c1d34f2c8c7327ed8c1a3510e731b9a6563794c403adfc71c74f6254b48af",
+      "sourceDigest": "a367928ba807bd0dcfcbf0d879709fc7bac6add46a9b0daa3c101e2534438dc9",
+      "exactPhysicalPayloadUnchanged": true,
+      "restoredReadySeconds": 31.79336691601202,
+      "renderer": "ANGLE Metal Apple M2",
+      "updateMs": [
+        7705,
+        7699.5
+      ],
+      "initialCheckpointBytes": 38691124,
+      "initialCheckpointMs": 3371.838374994695,
+      "initialCaptureMs": 1937.8999999761581,
+      "startClock": 637452.3827976399,
+      "observedHostClock": 637452.4161309733,
+      "replicaSequence": 1,
+      "replicaClock": 637452.3827976399,
+      "advancedReplicaVerified": false,
+      "quiltAcceptedBefore": 124029,
+      "quiltAcceptedAfter": 124029,
+      "eyeFrames": 0,
+      "ownerFrames": 0,
+      "cleanupReceipt": "host-final-actual-cleanup-receipt-1798657057383",
+      "privateChromeProcesses": 0,
+      "operationalServicePIDsUnchanged": true
     }
   ],
   "recoverableSide": "1969ae7b4c7f8dd290211958f1c37cf6d456d86d"
