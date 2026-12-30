@@ -58,7 +58,7 @@ class Coordination(unittest.TestCase):
         f.delegate(goal)
         self.g = f.view()
         prefix = {"fill":"fill the empty", "append":"append to the focused", "replace":"rewrite the entire"}
-        self.assertEqual(f.choose("Ask Quinn to compose text from context and "+prefix[self.mode]), "authoring")
+        self.assertEqual(f.choose("Compose relevant text with Quinn and "+prefix[self.mode]), "authoring")
         self.assertTrue(self.arrived.wait(2))
         self.operation = self.requests[-1]["operationId"]
         if not delayed:

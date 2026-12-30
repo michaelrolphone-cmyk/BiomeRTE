@@ -30,7 +30,7 @@ def schema():
                         "If changing the approach to the same undertaking, keep its goal and edit objective/guidance, or explicitly revise its wording. "
                         "Only replace when choosing a different undertaking. Private notes and reasoning remain local."),
         "properties": {
-            "goal": {"type": "string", "description": "Self-contained larger physical or Android outcome. Include relevant constraints. The worker cannot see your reply. Use optional objective for a meaningful intermediate result; leave method to the worker. Omit to keep the existing wording."},
+            "goal": {"type": "string", "description": "Self-contained larger physical or Android outcome. Include relevant constraints. The worker cannot see your reply. If the undertaking continues, omit goal and supply objective (and the current goalId); a different larger goal may replace the undertaking. Leave method to the worker."},
             "goalId": {"type":"string","description":"Optional exact current novaGoal.id if editing that same undertaking; retains its identity, source links and existing outcomes. Do not copy an old ID for a different undertaking."},
             "guidance": {"type": "string", "description": "Context or correction for the next choice. Omit goal to retain it. Empty clears."},
             "sourceMessageIds": {"type":"array","items":{"type":"integer","minimum":1},"description":"Optional actual Room input IDs that inform this undertaking; local source links only, not new permission or remote text."},

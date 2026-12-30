@@ -238,9 +238,51 @@ def _package_description(ui,package):
     return (json.dumps(identity['label'],ensure_ascii=False)+' ('+package+'; measured app label)') if identity else package
 
 
+def _author_options(editor):
+    if not editor:
+        return []
+    modes = (("fill","fill the empty focused field"),) if editor["existingText"] == "" else (
+        ("append","append to the focused draft without changing its existing words"),
+        ("replace","rewrite the entire focused draft"))
+    result=[]
+    for mode,description in modes:
+        limit=editor["requirements"].get("maxTextLength")
+        if mode=="append" and limit is not None and len(editor["existingText"].encode("utf-16-le"))>=2*limit:
+            continue
+        result.append(_option(dict(verb="author_field", mode=mode, fieldId=editor["id"]),
+                              "Compose relevant text with Quinn and "+description+
+                              ". Result: one verified edit to this editor, not submission."))
+    return result
+
+
+def _editor_interaction(snapshot):
+    """A measured current editor and real local writing capability, not guessed intent."""
+    editor=_editor(snapshot)
+    if not editor:
+        return None
+    controls=snapshot["ui"].get("nodes",[])
+    node=next((n for n in controls if n.get("editable") and n.get("focused")
+               and n.get("editorId")==editor["id"]),None)
+    if node is None:
+        return None
+    options=_author_options(editor)
+    # Actual draft text stays in the local field request and visible in the
+    # paired image. Do not duplicate a sensitive draft in a remote text prompt.
+    return dict(fieldRole=editor["requirements"].get("hint") or "focused editable field",
+                control=dict(x=node["x"],y=node["y"],bounds=node.get("bounds")),
+                currentText=dict(state=node.get("editorState"),textUnits=node.get("textUnits"),
+                    showingHint=node.get("showingHint"),valueSource="Current paired screenshot; exact value supplied locally to Quinn."),
+                nativeInputType=editor["inputMode"],requirements={k:v for k,v in editor["requirements"].items() if k!="hint"},
+                goalReference="goalEpisode.objective if supplied, otherwise goalEpisode.goal",
+                authorOperations=[dict(mode=o["operation"]["mode"],choiceId=o["id"]) for o in options],
+                expectedEffect="Local Quinn composes contextually appropriate text and the existing native wrapper verifies one write to this exact editor. It does not submit, navigate, transfer the goal or establish goal completion.")
+
+
 def options(ui, *, editor=None, resident=False, episode=None, literals=()):
     menu=pc.direct_action_menu(ui,pc.targets(ui))
-    result=[]
+    # A real focused-editor operation is adjacent to the current field. Keep
+    # every legitimate navigation/control candidate; order by immediate context.
+    result=_author_options(editor)
     for label,entry in menu.items():
         verb=entry["verb"]
         # The native owner route cannot compose media; no fictional action.
@@ -269,18 +311,6 @@ def options(ui, *, editor=None, resident=False, episode=None, literals=()):
             label=f"{verb} #{index}: {hint} [editable field]"
         value=deepcopy(entry)
         result.append(_option(value,label))
-    if editor:
-        # The choice head names a semantic edit. It never emits a string to
-        # type, and the private field value is not added to the candidate map.
-        modes = (("fill","fill the empty focused field"),) if editor["existingText"] == "" else (
-            ("append","append to the focused draft without changing its existing words"),
-            ("replace","rewrite the entire focused draft"))
-        for mode, description in modes:
-            limit=editor["requirements"].get("maxTextLength")
-            if mode=="append" and limit is not None and len(editor["existingText"].encode("utf-16-le"))>=2*limit:
-                continue
-            result.append(_option(dict(verb="author_field", mode=mode, fieldId=editor["id"]),
-                                  "Ask Quinn to compose text from context and "+description+". Leave it unsubmitted."))
     import resident_delegation as delegation
     result.extend([_option(dict(verb="done",index=-1),delegation.completion(episode)),
                    _option(dict(verb="none",index=-1),"No physical input is appropriate on this observed screen; goal completion is not established.")])
@@ -292,7 +322,16 @@ def text_candidates(goal):
     if not isinstance(goal,str):
         return []
     values=[]
-    for quoted in re.finditer(r'"([^"]+)"|“([^”]+)”',goal):
+    # Single-quoted values can contain apostrophes inside words; an ordinary
+    # contraction or possessive apostrophe is not an opening delimiter.
+    quoted_data = r""" "([^"]+)" | “([^”]+)” | (?<!\w)'(.+?)'(?!\w) | ‘(.+?)’(?!\w) """
+    # A quote can name a button, a tab or somebody else's speech. Only a
+    # value explicitly introduced as input is a direct literal candidate;
+    # the original wording remains available to local contextual authorship.
+    introduces_value=re.compile(r"(?i)\b(?:type|enter|write|insert|paste|input|put|search\s+for|look\s+up|explicitly\s+supplied|exact(?:ly)?(?:\s+text)?|literal(?:\s+text)?|text\s*[:=])\s*(?:[:=]\s*)?$")
+    for quoted in re.finditer(quoted_data,goal,re.VERBOSE|re.DOTALL):
+        if not introduces_value.search(goal[:quoted.start()]):
+            continue
         value=next(x for x in quoted.groups() if x is not None)
         try:
             if pc.clean_text(value)==value and value not in values:
@@ -309,7 +348,7 @@ def arguments(verb,ui,goal):
         packages=apps if verb=="open" else [x for x in catalog if x not in apps] if verb=="install" else list(dict.fromkeys([*apps,*catalog]))
         values.extend(_option({"package":x},f"{verb} exact package {_package_description(ui,x)}") for x in packages)
     if verb in ("store","type","replace"):
-        values.extend(_option({"text":x},f"Exact quoted source value {x}") for x in text_candidates(goal))
+        values.extend(_option({"text":x},f"Exact quoted source value {x}; use only if it is the intended field input.") for x in text_candidates(goal))
     if verb=="browse":
         for value in re.findall(r"https://[^\s<>]+",goal):
             try:clean=pc.clean_input("browse",{"url":value.strip('.,!?;')},ui)
@@ -411,6 +450,8 @@ def payload(snapshot,question,kind="bbox"):
     else:
         if snapshot.get("inventory"):android["inventory"]=snapshot["inventory"]
         if snapshot.get("lastInput"):android["lastInput"]=snapshot["lastInput"]
+        editor_interaction=_editor_interaction(snapshot)
+        if editor_interaction:android["editorInteraction"]=editor_interaction
     body["state"]={**sp.view_fields(body),"android":android,
                    "goalEpisode":history,"phoneAccess":snapshot["meta"].get("phoneAccess")}
     return body
@@ -579,8 +620,10 @@ def choose_domain(provider,snapshot,goal,stages):
                          "inventory":snapshot.get("inventory"),"controls":_model_controls(body,snapshot),
                          "lastInput":snapshot.get("lastInput"),**_window(snapshot)}
         android="Choose an actual Android touch, key or app control while the phone is held."
-        if _editor(snapshot):
-            android+=" You can also ask Quinn to draft text in the focused field without submitting."
+        editor_interaction=_editor_interaction(snapshot)
+        if editor_interaction:
+            state["android"]["editorInteraction"]=editor_interaction
+            android+=" This also includes composing text with Quinn and applying the exact focused-editor draft without submitting."
         options.append(_option({"domain":"android"},android))
     else:
         state["androidVisualObservation"]=deepcopy(visual["evidence"])
@@ -630,7 +673,12 @@ def select(provider,snapshot,goal):
            "This worker cannot purchase, log in, post or message. " if resident else
            "Only free installation, navigation and local play are authorized here; no purchase, login, credential, post or message. ")
     if editor:
-        scope+="Quinn can compose the text needed for this observed editor, including a search query, a form value or correspondence. Select fill, append or replace according to the actual current value. Drafting does not submit or transfer control. "
+        scope+=("The observed focused editor has a concrete compose-and-write operation (editorInteraction). "
+                "If this field needs relevant text for the active objective, choose Compose with Quinn: fill, "
+                "append or replace according to its actual value. The local author gets the current field and goal; "
+                "the native wrapper verifies the resulting edit. A visible placeholder is not already entered text. "
+                "This operation does not submit; a later observed screen can support a submission or navigation. "
+                "If the editor is irrelevant or its existing text is appropriate, use another available action. ")
     question=(prefix.rstrip(".")+". Select the next genuinely available Android action from this actual screen. "+scope+
                "Numbered controls bind a measured location. Visual coordinates require estimating a new location from the image. "+
                ("If the desired screen or control is not visible, a relevant available Home, Back, Recents or direct installed-app open can be a useful prerequisite. " if resident else "")+

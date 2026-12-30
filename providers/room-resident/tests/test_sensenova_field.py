@@ -75,6 +75,48 @@ class FieldChoice(unittest.TestCase):
                                 for row in hybrid.options(ui,editor=editor,resident=True,literals=literals)))
             self.assertEqual(hybrid.arguments("type",ui,explicit)[0]["operation"],{"text":"blue tiles"})
 
+    def test_actual_editor_affordance_and_receipt_from_rev5_surface(self):
+        import resident_delegation as delegation
+        snap,_,_=field_selection.fixture("search")
+        snap["ui"].update(device="physical",physical=True,canReplace=True,captureState="current")
+        node=snap["ui"]["nodes"][1]
+        node.update(hint="TikTok Duo Dance Trend",label="TikTok Duo Dance Trend",editorState="empty",
+                    showingHint=True,textUnits=0)
+        goal="Search TikTok's search bar and explore the 'For You' feed to find girls posting about dance."
+        snap["goalEpisode"].update(goal=goal,objective="Navigate to feed, then explore relevant content")
+        self.assertEqual(hybrid.text_candidates(goal),[])
+        self.assertEqual(hybrid.text_candidates("Clear the search bar and type 'dance'"),["dance"])
+        self.assertEqual(hybrid.text_candidates("Write 'don't forget 海 🌊'"),["don't forget 海 🌊"])
+        self.assertEqual(hybrid.text_candidates("Enter ‘café — 明日は晴れ’"),["café — 明日は晴れ"])
+        self.assertEqual(hybrid.text_candidates("She's in 'For You'; read the “Search” label"),[])
+        self.assertEqual(hybrid.text_candidates('Input text="αβγ ☕"'),["αβγ ☕"])
+        def predict(body):
+            state=body["state"]["android"]
+            editor=state["editorInteraction"]
+            self.assertEqual(editor["fieldRole"],node["hint"])
+            self.assertEqual(editor["currentText"]["state"],"empty")
+            self.assertTrue(editor["currentText"]["showingHint"])
+            self.assertEqual(editor["currentText"]["textUnits"],0)
+            self.assertIn("does not submit",editor["expectedEffect"])
+            q=body["questions"]["choice_0"];criteria=q["criteria"]
+            offered=editor["authorOperations"]
+            self.assertEqual(len(offered),1)
+            self.assertEqual(offered[0]["mode"],"fill")
+            self.assertEqual(next(iter(criteria)),offered[0]["choiceId"])
+            # Also verify an actual offered Back and completion remain choices.
+            self.assertTrue(any("Back" in v for v in criteria.values()))
+            self.assertTrue(any("No physical input" in v for v in criteria.values()))
+            chosen=next(k for k,v in criteria.items() if "Back" in v)
+            answer={"answers":{"choice_0":{"choice":chosen,"confidence":0.5}}}
+            row=delegation.receipt_decisions(body,answer)[0]
+            self.assertEqual(row["offeredEditorOperations"],offered)
+            self.assertNotIn("selectedEditorMode",row)
+            author_answer={"answers":{"choice_0":{"choice":offered[0]["choiceId"]}}}
+            self.assertEqual(delegation.receipt_decisions(body,author_answer)[0]["selectedEditorMode"],"fill")
+            return answer
+        selected,_=hybrid.select(SimpleNamespace(predict=predict),snap,goal)
+        self.assertEqual(selected["target"],"back")
+
     def test_offered_without_goal_keywords_or_a_known_app(self):
         snapshot, _, _ = field_selection.fixture("reply")
         snapshot["ui"]["package"] = snapshot["ui"]["focusWindow"]["package"] = "another.domain"
@@ -102,7 +144,7 @@ class FieldChoice(unittest.TestCase):
             self.assertNotIn("Bring lunch.",json.dumps(state))
             if "roomCapabilities" in state:
                 self.assertIn("look",state["roomCapabilities"])
-                phrase = "draft text in the focused field"
+                phrase = "composing text with Quinn"
             else:
                 phrase = "append to the focused"
             return {"answers":{"choice_0":{"choice":next(

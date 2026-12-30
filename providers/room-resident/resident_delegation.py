@@ -12,7 +12,7 @@ VIEW_FIELDS=FIELDS+("unresolvedKnowledgeRefs","planVersion","unresolvedMilestone
 
 def schema_fields():
     return {
-        "objective":{"type":"string","description":"Optional meaningful next observable outcome within the larger goal (not a list of gestures). Use when the whole activity is too broad, a prerequisite is missing, or work yielded. Empty clears. Change state to active explicitly when starting or resuming it."},
+        "objective":{"type":"string","description":"Optional meaningful next observable outcome within the larger goal (not a list of gestures). For the next step of the same undertaking, retain its current goalId, omit goal, and describe the new objective; existing execution receipts remain with that undertaking. Reconsider earlier prerequisites once observed. Empty clears. Change state to active explicitly when starting or resuming it."},
         "milestoneId":{"type":"string","description":"Optional exact milestone ID in this linked resident intention. Local only. Explicit selection can supply its authored objective and, if no existing linked goal, its intention description as the larger goal. It is not observed progress. Empty clears the link."},
         "targetPackage":{"type":"string","description":"Optional exact Android package identity only when known from measured appIdentities, apps/catalog or reliable recall. It is a desired destination, not proof of current foreground or installation. Empty clears."},
         "proceduralGuidance":{"type":"string","description":"Optional concise remote-safe practical knowledge in your own words, from actual learned skills or general know-how. Describe a useful approach or affordance, not private notes, conversation, credentials, stale coordinates or claims of success. Empty clears."},
@@ -73,6 +73,13 @@ def receipt_decisions(payload,response):
             row["candidateCount"]=len(criteria)
             choice=answer.get("choice")
             if isinstance(choice,str) and choice in criteria:row["choiceId"]=choice
+            editor=((payload.get("state") or {}).get("android") or {}).get("editorInteraction") or {}
+            offered=[dict(mode=o["mode"],choiceId=o["choiceId"]) for o in editor.get("authorOperations",[])
+                     if o.get("mode") in ("fill","append","replace") and o.get("choiceId") in criteria]
+            if offered:
+                row["offeredEditorOperations"]=offered
+                chosen=next((o["mode"] for o in offered if o["choiceId"]==choice),None)
+                if chosen:row["selectedEditorMode"]=chosen
         conf=answer.get("confidence")
         if type(conf) in (int,float) and 0<=conf<=1:row["confidence"]=conf
         rows.append(row)
