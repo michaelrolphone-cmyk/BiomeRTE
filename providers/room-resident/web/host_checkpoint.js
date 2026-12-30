@@ -500,7 +500,12 @@ export function mergeInteractivePattern(anchor,patch,native=null){
        if(physical?.order!==undefined&&!same(encode(physical.order),encode(physicalStatic.order)))throw Error('Fitted material contact order changed');
        physical={...physicalStatic,...physical};
      }
-     return {...identity,...e,physical,adaptive:{...identity.adaptive,...e.adaptive}};
+     const adaptive={...identity.adaptive,...e.adaptive};
+      // Durable adaptive checkpoints omit an absent LOD. Earlier compact
+      // fitted patches carried it explicitly as undefined; normalize the
+      // optional member before exact readback without changing any value.
+      if(adaptive.lod===undefined)delete adaptive.lod;
+      return {...identity,...e,physical,adaptive};
    })};
 }
 

@@ -20,6 +20,7 @@ test('actual fitted unbound material retains immutable topology/order with exact
  const merged=mergeInteractivePattern(cycle(a),cycle(patch));
  assert.deepEqual(merged.entries[0].physical.topology,topology);assert.deepEqual(merged.entries[0].physical.order,order);
  assert.equal(merged.entries[0].adaptive.binding,null);assert.equal(merged.entries[0].adaptive.fine,null);
+ assert.equal(Object.hasOwn(merged.entries[0].adaptive,'lod'),false);
  assert.equal(merged.entries[0].physical.values.p[0].z,.05);
  assert.throws(()=>mergeInteractivePattern(a,{...patch,entries:[{...patch.entries[0],physical:{...patch.entries[0].physical,topology:{id:'wrong'}}}]}),/Fitted material topology/);
 });

@@ -428,7 +428,7 @@ export function patternWear(sim){
       ...(previousExact?{skinPreviousF32:previousF32,skinPreviousUnitM:unit}:{previous:surface.prev}),
       ...(shared?(anchorOrder?{priorAddressOrder:'anchor'}:{priorAddresses}):{prior}),
       entries:built.articles.map(a=>({physical:checkpointMesh(a.m,{includeTopology:!!a.binding,includeOrder:!!a.binding}),links:a.m.links,
-        adaptive:{lod:a.lod,extra:a.extra,contactActive:a.contactActive,refineRoom:a.refineRoom},
+        adaptive:{...(a.lod&&{lod:a.lod}),extra:a.extra,contactActive:a.contactActive,refineRoom:a.refineRoom},
         world:a.world&&{frame:a.world.frame,rejected:a.world.rejected,lastMatrix:a.world.lastMatrix,mesh:checkpointMesh(a.world.mesh)}}))};
     return {anchor:interactiveAnchor,patch};
   }
@@ -487,9 +487,9 @@ export function patternWear(sim){
       // Dense positions/velocity/contact display are lifted from the exact
       // coarse state. Other material and full native histories remain exact.
       const expectedFull={...row};delete expectedFull.interactiveCompact;
-      expectedFull.entries=expectedFull.entries.map((e,i)=>({...e,adaptive:{...e.adaptive,fine:{
+      expectedFull.entries=expectedFull.entries.map((e,i)=>e.adaptive?.fine?({...e,adaptive:{...e.adaptive,fine:{
         ...e.adaptive.fine,links:built.articles[i].dense.links,mesh:{...e.adaptive.fine.mesh,values:{...e.adaptive.fine.mesh.values,
-          ...Object.fromEntries(['p','prev','stepSeconds','contacts','contactNodes','contactEstimate','tension'].map(k=>[k,built.articles[i].dense[k]]))}}}}}));
+          ...Object.fromEntries(['p','prev','stepSeconds','contacts','contactNodes','contactEstimate','tension'].map(k=>[k,built.articles[i].dense[k]]))}}}}}):e);
       expected=encodePhysicalValue(expectedFull);
     }
     if(!equalPhysicalValue(actual,expected)){
