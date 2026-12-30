@@ -14,6 +14,7 @@ import threading
 import time
 
 import bridge
+import owner_display
 
 
 def secret(data, role):
@@ -102,7 +103,7 @@ def run(args):
         relay.token, relay.camera = phone.token, None
         threading.Thread(target=relay.serve_forever, daemon=True).start()
         try:
-            with phone.tunnel(relay.server_port), bridge.HandsetSession(phone.token,'physical') as lifecycle:
+            with phone.tunnel(relay.server_port), bridge.HandsetSession(phone.token,'physical') as lifecycle, owner_display.session(phone,args):
                 idle(args.data)
                 phone.lifecycle=lifecycle
                 lifecycle.ensure()
@@ -127,6 +128,7 @@ def main():
     parser.add_argument("--serial", required=True, help="Exact USB serial from adb devices -l")
     parser.add_argument("--port", type=int, default=18765, help="Resident API port on localhost")
     parser.add_argument("--data", type=Path, default=Path.home()/".local/share/biome-room/data")
+    parser.add_argument("--headless-server", type=Path, help="Pinned scrcpy video-only owner display server")
     parser.add_argument("--internet", action="store_true", help="Advertise this phone's existing connectivity")
     try:
         run(parser.parse_args())

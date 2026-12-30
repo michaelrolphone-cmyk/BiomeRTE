@@ -551,6 +551,8 @@ class Resident(LiveView):
         self.frame=self.world.frame_jpeg
         self.screen_view=None
         self.phone_ready=threading.Event()
+        from owner_android_display import OwnerAndroidDisplay
+        self.owner_android_display=OwnerAndroidDisplay()
         self.owner_touch=OwnerTouch()
         self.owner_raw_touch=OwnerRawTouch()
         self.screen_at=self.eye_at=0
@@ -877,7 +879,7 @@ def android_observation(state, jpeg, received, previous):
     return jpeg
 
 
-def android_display(service, now):
+def android_display(service, now, *, owner=False):
     """Called under world.lock. Stale pixels remain only on the owner's canvas."""
     w=service.world
     ui=w.device.current(now) or {}
@@ -900,7 +902,15 @@ def android_display(service, now):
         meta.update({k:ui[k] for k in ('width','height','rotation','frameSequence','receivedAt','package') if k in ui})
         meta['busy']=bool(w.device.manual or w.device.await_next)
         if getattr(service,'android_timings',None):meta['timing']=service.android_timings
+    if owner and getattr(service,'owner_android_display',None):
+        return service.owner_android_display.choose(meta,frame,now,bool(w.device.manual or w.device.await_next))
     return meta,frame
+
+
+def android_packet(meta,frame):
+    data=frame or b''
+    head=json.dumps(meta,separators=(',',':')).encode()
+    return struct.pack('!II',4+len(head)+len(data),len(head))+head+data
 
 
 def android_headers(meta):
@@ -1216,9 +1226,10 @@ class Handler(BaseHTTPRequestHandler):
             with w.lock:
                 ready=service.phone_ready
                 now=time.time()
-                meta,frame=android_display(service,now)
+                if getattr(service,'owner_android_display',None):service.owner_android_display.request(now)
+                meta,frame=android_display(service,now,owner=True)
                 view=meta['view']
-                stamp=(view,meta['capturedAt'],meta.get('frameSequence'),meta['blocked'],meta['captureState'])
+                stamp=(view,meta['capturedAt'],meta.get('frameSequence'),meta['blocked'],meta['captureState'],meta.get('unpaired'),meta.get('source'))
                 changed=stamp!=last
                 if changed and view:
                     import tiktok
@@ -1226,8 +1237,7 @@ class Handler(BaseHTTPRequestHandler):
                         meta['videoItem']=tiktok.feed.bind(dict(kind='comment'),w.device.ui).get('item')
             if changed or now>=heartbeat:
                 data=frame if changed and frame else b''
-                head=json.dumps(meta,separators=(',',':')).encode()
-                self.wfile.write(struct.pack('!II',4+len(head)+len(data),len(head))+head+data)
+                self.wfile.write(android_packet(meta,data))
                 last=stamp
                 heartbeat=now+1
             ready.wait(max(.01,min(1,heartbeat-time.time())))
@@ -1276,6 +1286,19 @@ class Handler(BaseHTTPRequestHandler):
             if role=='owner' and p=='/api/observer' and verb=='POST':
                 controls=self.data()
                 if controls=={'android':True,'stream':True}:return self.android_stream()
+                if controls=={'android':True,'snapshot':True}:
+                    # Same self-describing owner packet as the stream; signed
+                    # relays may strip custom response headers or buffer a
+                    # long connection. No stale state-view/header substitution.
+                    with w.lock:
+                        at=time.time()
+                        if getattr(service,'owner_android_display',None):service.owner_android_display.request(at)
+                        meta,frame=android_display(service,at,owner=True)
+                        if meta.get('view') and meta.get('package'):
+                            import tiktok
+                            if meta['package'] in tiktok.nav.TIKTOK:
+                                meta['videoItem']=tiktok.feed.bind(dict(kind='comment'),w.device.ui).get('item')
+                    return self.reply(200,android_packet(meta,frame),'application/octet-stream')
                 def authorized():
                     return (getattr(service,'execution_gateway',None) is gateway
                             and hmac.compare_digest(auth.encode(),('Bearer '+service.keys['owner']).encode()))
@@ -1561,6 +1584,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200,result)
                 if role!='owner':return self.reply(403,{'error':'owner only'})
                 if controls=={'android':True,'stream':True}:return self.android_stream()
+                if controls=={'android':True,'snapshot':True}:
+                    # Same self-describing owner packet as the stream; signed
+                    # relays may strip custom response headers or buffer a
+                    # long connection. No stale state-view/header substitution.
+                    with w.lock:
+                        at=time.time()
+                        if getattr(service,'owner_android_display',None):service.owner_android_display.request(at)
+                        meta,frame=android_display(service,at,owner=True)
+                        if meta.get('view') and meta.get('package'):
+                            import tiktok
+                            if meta['package'] in tiktok.nav.TIKTOK:
+                                meta['videoItem']=tiktok.feed.bind(dict(kind='comment'),w.device.ui).get('item')
+                    return self.reply(200,android_packet(meta,frame),'application/octet-stream')
                 wait=controls.pop('waitForFrame',False)
                 frame_envelope=controls.pop('frameEnvelope',False)
                 if type(frame_envelope) is not bool:raise ValueError('Invalid frame envelope request')
@@ -1933,6 +1969,7 @@ class Handler(BaseHTTPRequestHandler):
                     service.owner_raw_touch.attach(session)
                     service.android_last=None
                     service.android_timings={}
+                    if getattr(service,'owner_android_display',None):service.owner_android_display.attach(session,mode)
                 try:
                     self.close_connection=True
                     self.send_response(200)
@@ -1950,6 +1987,7 @@ class Handler(BaseHTTPRequestHandler):
                     with w.lock:
                         if w.handset_disconnected(session,time.time()):
                             service.owner_raw_touch.disconnect(session)
+                            if getattr(service,'owner_android_display',None):service.owner_android_display.detach(session)
                             service.screen=None
                             service.screen_view=None
                             service.screen_at=0
@@ -1971,6 +2009,30 @@ class Handler(BaseHTTPRequestHandler):
                 with w.lock:
                     service.owner_touch.publish(w,self.headers.get('X-View'),frame)
                 return self.reply()
+            if verb=='POST' and p=='/api/handset/owner-display-demand':
+                if self.client_address[0]!='127.0.0.1':return self.reply(403)
+                state=self.data()
+                with w.lock:
+                    slot=service.owner_android_display;at=time.time()
+                    if state.get('sessionId')!=w.device.session:return self.reply(409)
+                    meta,frame=android_display(service,at)
+                    return self.reply(200,dict(active=slot.active(w.device.session,at),
+                        needed=slot.needed(meta,frame,at,bool(w.device.manual or w.device.await_next)),
+                        protected=slot.native_protected))
+            if verb=='POST' and p=='/api/handset/owner-display':
+                if self.client_address[0]!='127.0.0.1':return self.reply(403)
+                if self.headers.get_content_type()!='application/x-room-android-display':raise ValueError('Independent display packet required')
+                payload=self.body(4565540);size=int.from_bytes(payload[:4],'big')
+                if not 2<=size<=65536 or len(payload)<4+size:raise ValueError('Invalid independent display metadata')
+                state=json.loads(payload[4:4+size]);jpeg=payload[4+size:]
+                with w.lock:
+                    if not isinstance(state,dict) or state.get('sessionId')!=w.device.session:return self.reply(409)
+                    previous=getattr(service,'android_last',None)
+                    accepted=service.owner_android_display.accept(state,jpeg,time.time(),w.device.session,previous[0] if previous else None)
+                    if accepted:
+                        service.phone_ready.set()
+                        service.phone_ready=threading.Event()
+                return self.reply(200,dict(accepted=accepted))
             if verb=='POST' and p=='/api/handset':
                 paired=self.headers.get_content_type()=='application/x-room-android'
                 if paired:
@@ -2008,6 +2070,7 @@ class Handler(BaseHTTPRequestHandler):
                                 if type(timing.get(k)) in (int,float) and math.isfinite(timing[k]) and timing[k]>=0}
                             service.android_timings['ageAtServerMs']=round(max(0,at-state['capturedAt'])*1000,3)
                         service.android_last=(state.get('bridgeInstance'),state.get('frameSequence'),state['capturedAt'])
+                        if getattr(service,'owner_android_display',None):service.owner_android_display.paired(state,jpeg,at)
                         import sensenova_android
                         sensenova_android.observe(service,at,state)
                     service.phone_ready.set()

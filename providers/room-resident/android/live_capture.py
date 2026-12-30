@@ -145,6 +145,7 @@ class Capture:
         self.dead=False
         self.started=time.monotonic()
         self.last_frame=None
+        self.last_packet=None
         self.failure="worker exited"
         self.thread=threading.Thread(target=self.read,daemon=True)
         self.thread.start()
@@ -154,6 +155,7 @@ class Capture:
             while True:
                 data=packet(self.proc.stdout)
                 with self.lock:
+                    self.last_packet=time.monotonic()
                     if data[0]=="@edit":
                         _,ident,status=data[3].decode().split()
                         self.receipts[ident]=(status,time.monotonic())
@@ -228,6 +230,7 @@ class Capture:
         generation=self.synchronize(after) if after else 0
         with self.lock:
             lower=max(after,time.monotonic()-.35)
+            packet_at_start=getattr(self,"last_packet",None)
             ready=self.lock.wait_for(
                 lambda:self.dead or (self.latest and self.latest[0]>lower and
                     (not after or getattr(self.latest[1],"sync_generation",0)>=generation)),timeout=3)
@@ -245,6 +248,9 @@ class Capture:
                 print(f"Play capture reset: {reason}, {age:.1f}s without a frame",flush=True)
                 raise EOFError("Android capture unavailable")
             if not ready:
+                if self.last_frame is not None and packet_at_start is not None and getattr(self,"last_packet",None)==packet_at_start:
+                    print(f"Warm capture stalled: no packet in existing native read interval ({now-self.last_packet:.1f}s)",flush=True)
+                    raise EOFError("Android capture packet stream stalled")
                 if after and getattr(self,"sync_id",None) and now-self.sync_started>=limit:
                     raise EOFError("Android input synchronization interrupted")
                 return empty("unavailable","timeout")
