@@ -84,13 +84,12 @@ class WarmOwnerRenderer:
         # Read canonical source, not a camera-specific overlay. The hash
         # and bytes are independently verified again in captureReplay.
         begin=time.monotonic()
-        raw=capture_refinement.read_snapshot(self.data,source['digest'])
-        if len(raw)!=source['bytes']:raise ValueError('Warm source size differs')
-        doc=json.loads(raw)
+        raw,materialized_digest,doc=capture_refinement.materialized_source(self.data,source)
+        if not source.get('wardrobeReference') and len(raw)!=source['bytes']:raise ValueError('Warm source size differs')
         key,camera,state=capture_refinement._validate(doc)
         if key!=source['id'] or state['clock']!=source['clock'] or doc['capturedAt']!=source['capturedAt']:
             raise ValueError('Warm source identity differs')
-        ref=dict(frame=0,sourceFrame=0,**{k:source[k] for k in ('digest','bytes','clock','capturedAt','portraitDigest','roomRevision')},camera=camera)
+        ref=dict(frame=0,sourceFrame=0,digest=materialized_digest,bytes=len(raw),**{k:source[k] for k in ('clock','capturedAt','portraitDigest','roomRevision')},camera=camera)
         plan=dict(kind='photo',variant='view-capture',frames=1,fps=24,lens=camera['lens'],width=720,height=1280,
                   state=state,portraitDigest=source['portraitDigest'],models=[],rawReplay=True,rawStart=0,rawEnd=1,
                   traceIndices=[0],capturePhysical=dict(version=1,status='queued',requestId=key,created=source['capturedAt'],frames=[ref],indices=[0]))

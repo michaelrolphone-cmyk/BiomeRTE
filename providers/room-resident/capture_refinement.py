@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import tempfile
 import time
 import zlib
@@ -28,6 +29,8 @@ def init(db):
 def init_retained(db):
     db.execute("CREATE TABLE IF NOT EXISTS owner_capture_sources(id TEXT PRIMARY KEY, receipt TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS owner_capture_source_refs(request TEXT PRIMARY KEY, source TEXT NOT NULL)")
+    import wardrobe_checkpoint
+    wardrobe_checkpoint.init_interactive_patches(db)
     existed=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='owner_capture_source_deliveries'").fetchone()
     db.execute("""CREATE TABLE IF NOT EXISTS owner_capture_source_deliveries(
         ordinal INTEGER PRIMARY KEY AUTOINCREMENT, viewer TEXT NOT NULL, source TEXT NOT NULL,
@@ -72,7 +75,10 @@ def prune_retained(world,data,keep):
             if row[0] in keep:continue
             receipt=json.loads(row[1])
             world.db.execute('DELETE FROM owner_capture_sources WHERE id=?',(row[0],))
+            world.db.execute('DELETE FROM owner_capture_source_wardrobe WHERE source=?',(row[0],))
             _path(data,receipt['digest']).unlink(missing_ok=True)
+        import wardrobe_checkpoint
+        wardrobe_checkpoint.prune_interactive(world.db)
 
 
 def _overlay(data,digest):
@@ -83,8 +89,55 @@ def _source_body(data,ref):
     raw=_decode(_path(data,ref['digest']).read_bytes())
     if hashlib.sha256(raw).hexdigest()!=ref['digest'] or len(raw)!=ref['bytes']:
         raise ValueError('Changed retained accepted source')
-    return json.loads(raw)
+    doc=json.loads(raw)
+    if doc['physical'].get('format')=='room-physical-reference/1':
+        return materialize_wardrobe_reference(data,doc)
+    return doc
 
+def materialize_wardrobe_reference(data,doc):
+    # Resolve the original accepted source only, never the current World.
+    import wardrobe_checkpoint
+    physical=doc['physical'];ref=physical['wardrobeReference']
+    with sqlite3.connect('file:'+str(Path(data)/'room.sqlite')+'?mode=ro',uri=True) as db:
+        anchor,patch=wardrobe_checkpoint.read_interactive_source(db,doc['requestId'],ref)
+    if anchor.get('signature')!=ref['patternSignature'] or patch['pattern'].get('signature')!=ref['patternSignature']:
+        raise ValueError('Changed retained pattern identity')
+    payload=physical['payload'];body=payload['body'];native=body['native'];extras=native['native']
+    controller=patch['controller']
+    if native['garments']['textilesSignature']!=ref['patternSignature']:raise ValueError('Changed retained garment signature')
+    actual=dict(patch['native']);posed=[]
+    for item in extras['posed']:
+        original=actual['posed'][item['ordinal']]
+        if original['name']!=item['name']:raise ValueError('Changed retained posed mesh identity')
+        posed.append({**original,**({'color':item['color']} if 'color' in item else {})})
+    actual['posed']=posed
+    if extras.get('fastening') not in (None,{'$room':'undefined'}):actual['fastening']=extras['fastening']
+    native['native']=actual
+    native['garments']={**controller['garment'],'textiles':{'signature':ref['patternSignature'],
+        'pattern':{'format':'wardrobe-interactive-source/1','signature':ref['patternSignature'],'anchor':anchor,'patch':patch['pattern']}}}
+    native['tissue']=controller['tissue'];native['locks']=controller['locks']
+    physical['format']='room-physical/1';del physical['wardrobeReference']
+    return doc
+
+def materialized_source(data,source):
+    # A private on-demand warm-mount envelope. Retained source receipt
+    # remains the original compact identity; the derived bytes get their
+    # own exact content digest and camera-preserving binding.
+    doc=_source_body(data,source)
+    if source.get('wardrobeReference'):
+        binding=dict(source=source,requestId=source['id'],camera=doc['camera'])
+        raw=_bound_document(data,binding,verified_source=doc)
+        digest=hashlib.sha256(raw).hexdigest();doc=json.loads(raw)
+        path=_overlay(data,digest)
+        if not path.is_file():
+            fd,tmp=tempfile.mkstemp(dir=path.parent)
+            try:
+                with os.fdopen(fd,'w') as f:json.dump(binding,f,allow_nan=False,separators=(',',':'));f.flush();os.fsync(f.fileno())
+                os.replace(tmp,path)
+            finally:Path(tmp).unlink(missing_ok=True)
+    else:
+        raw=read_snapshot(data,source['digest']);digest=source['digest']
+    return raw,digest,doc
 
 def _bound_document(data,binding,*,verified_source=None):
     doc=_source_body(data,binding['source']) if verified_source is None else dict(verified_source,state=dict(verified_source['state']))
@@ -99,7 +152,7 @@ def save_retained(world,data,compressed,*,current=None):
     # number of independent owner shutters. Neither current state nor a
     # later owner request is used to recreate its geometry.
     raw=_decode(compressed);doc=json.loads(raw)
-    try:key,camera,state=_validate(doc)
+    try:key,camera,state=_validate(doc,allow_reference=True)
     except (TypeError,KeyError,AttributeError) as exc:raise ValueError('Incomplete retained accepted scene') from exc
     bases=doc.get('cameraBases')
     if doc['frame']!=0 or not isinstance(bases,dict) or not all(k in bases for k in ('eyes','phone','follow','room','eyePosition')):
@@ -108,6 +161,8 @@ def save_retained(world,data,compressed,*,current=None):
     rec=dict(id=key,digest=digest,bytes=len(raw),clock=state['clock'],capturedAt=doc['capturedAt'],
              portraitDigest=state.get('portraitDigest'),roomRevision=state['roomRevision'],cameraBases=bases,
              quiltSeq=(state.get('quiltSurface') or {}).get('seq'),shopSeq=(state.get('textiles') or {}).get('seq'))
+    ref=doc['physical'].get('wardrobeReference') if doc['physical'].get('format')=='room-physical-reference/1' else None
+    if ref:rec['wardrobeReference']=ref
     if 'physicalEpoch' in state:rec['physicalEpoch']=state['physicalEpoch']
     if 'eyeBoundary' in doc:
         boundary=doc['eyeBoundary']
@@ -127,6 +182,13 @@ def save_retained(world,data,compressed,*,current=None):
                 raise ValueError('Expired physical epoch')
             init_retained(world.db)
             old=retained(world.db,key)
+            if ref and not old:
+                import wardrobe_checkpoint
+                marker=wardrobe_checkpoint.current_marker(world,state.get('portraitDigest'))
+                part=(marker or {}).get('interactive') or {}
+                if not marker or marker['frameClock']!=state['clock'] or marker['sha256']!=ref.get('sha256') or part.get('anchorDigest')!=ref.get('anchorDigest') or part.get('patchDigest')!=ref.get('patchDigest') or marker['identity']['quiltSeq']!=rec['quiltSeq'] or marker['identity']['shopSeq']!=rec['shopSeq']:
+                    raise ValueError('Retained reference does not identify accepted material')
+                wardrobe_checkpoint.pin_interactive_source(world.db,key,marker)
             if old and old!=rec:raise ValueError('Cannot replace an accepted source')
             if not old and state['roomRevision']!=world.s['roomRevision']:
                 raise ValueError('Expired retained source revision')
@@ -194,12 +256,12 @@ def _number(x):
     return type(x) in (int, float) and math.isfinite(x)
 
 
-def _validate(doc):
+def _validate(doc,allow_reference=False):
     key = doc['requestId']
     camera, state, physical = doc['camera'], doc['state'], doc['physical']
     identity = physical['identity']
     if (doc.get('version') != 1 or not re.fullmatch('[a-f0-9]{32}', key)
-            or physical.get('format') != 'room-physical/1'
+            or physical.get('format') not in (('room-physical/1','room-physical-reference/1') if allow_reference else ('room-physical/1',))
             or not all(k in physical['payload'] for k in ('body', 'quilt', 'textiles'))
             or not physical['payload']['body'].get('pose')
             or not _number(doc['capturedAt']) or not _number(state['clock'])

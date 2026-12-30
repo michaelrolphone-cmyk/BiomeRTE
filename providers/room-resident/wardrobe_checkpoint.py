@@ -141,7 +141,12 @@ def store(world,row,portrait,*,prepared=_UNPREPARED):
         try:
             world.db.execute('CREATE TABLE IF NOT EXISTS wardrobe_physical_checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), marker TEXT NOT NULL, payload BLOB NOT NULL)')
             if packed is None:world.db.execute('UPDATE wardrobe_physical_checkpoint SET marker=? WHERE id=1',(_json(marker),))
-            else:world.db.execute('INSERT OR REPLACE INTO wardrobe_physical_checkpoint VALUES(1,?,?)',(_json(marker),packed))
+            else:
+                if compact:
+                    init_interactive_patches(world.db)
+                    world.db.execute('INSERT OR IGNORE INTO wardrobe_interactive_patch VALUES(?,?,?)',(compact['patchDigest'],size,packed))
+                    packed=b'' # Current owner references the same immutable patch used by captures.
+                world.db.execute('INSERT OR REPLACE INTO wardrobe_physical_checkpoint VALUES(1,?,?)',(_json(marker),packed))
         except BaseException:
             if moving:
                 if prior is None:a.pop('physicalFrame',None)
@@ -151,6 +156,42 @@ def store(world,row,portrait,*,prepared=_UNPREPARED):
         s['_wardrobeCheckpoint']={k:v for k,v in marker.items() if k not in ('pose','identity')}
         return True
     except (TypeError,ValueError,KeyError,OverflowError,OSError,binascii.Error,EOFError):return False
+
+def init_interactive_patches(db):
+    db.execute('CREATE TABLE IF NOT EXISTS wardrobe_interactive_patch (digest TEXT PRIMARY KEY, bytes INTEGER NOT NULL, payload BLOB NOT NULL)')
+    db.execute('CREATE TABLE IF NOT EXISTS owner_capture_source_wardrobe (source TEXT PRIMARY KEY, anchor TEXT NOT NULL, patch TEXT NOT NULL)')
+
+def pin_interactive_source(db,source,marker):
+    # Current compact data may have been written before reference storage.
+    # Transfer legacy slot bytes once, then pin by immutable exact digest.
+    part=marker['interactive'];init_interactive_patches(db)
+    old=db.execute('SELECT payload FROM wardrobe_physical_checkpoint WHERE id=1').fetchone()
+    if old and old[0]:db.execute('INSERT OR IGNORE INTO wardrobe_interactive_patch VALUES(?,?,?)',(part['patchDigest'],marker['bytes'],old[0]))
+    if not db.execute('SELECT 1 FROM wardrobe_interactive_patch WHERE digest=?',(part['patchDigest'],)).fetchone():raise ValueError('Missing accepted wardrobe patch')
+    db.execute('INSERT OR IGNORE INTO owner_capture_source_wardrobe VALUES(?,?,?)',(source,part['anchorDigest'],part['patchDigest']))
+    actual=db.execute('SELECT anchor,patch FROM owner_capture_source_wardrobe WHERE source=?',(source,)).fetchone()
+    if tuple(actual)!=(part['anchorDigest'],part['patchDigest']):raise ValueError('Changed accepted wardrobe reference')
+
+def read_interactive_source(db,source,reference):
+    row=db.execute('SELECT anchor,patch FROM owner_capture_source_wardrobe WHERE source=?',(source,)).fetchone()
+    ad,pd=reference['anchorDigest'],reference['patchDigest']
+    if not row or tuple(row)!=(ad,pd) or _sha((ad+':'+pd).encode())!=reference['sha256']:raise ValueError('Changed retained wardrobe identity')
+    a=db.execute('SELECT bytes,payload FROM wardrobe_interactive_anchor WHERE digest=?',(ad,)).fetchone()
+    b=db.execute('SELECT bytes,payload FROM wardrobe_interactive_patch WHERE digest=?',(pd,)).fetchone()
+    if not a or not b:raise ValueError('Missing retained wardrobe state')
+    def unpack(item,digest):
+        with gzip.GzipFile(fileobj=io.BytesIO(item[1])) as f:raw=f.read(LIMIT+1)
+        if len(raw)!=item[0] or len(raw)>LIMIT or _sha(raw)!=digest:raise ValueError('Changed retained wardrobe bytes')
+        return json.loads(raw)
+    return unpack(a,ad),unpack(b,pd)
+
+def prune_interactive(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wardrobe_interactive_patch'").fetchone():return
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wardrobe_interactive_anchor'").fetchone():return
+    item=db.execute('SELECT marker FROM wardrobe_physical_checkpoint WHERE id=1').fetchone()
+    part=(json.loads(item[0]).get('interactive') or {}) if item else {}
+    db.execute("DELETE FROM wardrobe_interactive_patch WHERE digest<>? AND digest NOT IN (SELECT patch FROM owner_capture_source_wardrobe)",(part.get('patchDigest',''),))
+    db.execute("DELETE FROM wardrobe_interactive_anchor WHERE digest<>? AND digest NOT IN (SELECT anchor FROM owner_capture_source_wardrobe)",(part.get('anchorDigest',''),))
 
 def current_marker(world,portrait):
     """Read current custody metadata under World lock; no payload decoding."""
@@ -179,7 +220,12 @@ def load_current(world,portrait):
     if marker.get('interactive'):
         anchor=world.db.execute('SELECT payload FROM wardrobe_interactive_anchor WHERE digest=?',(marker['interactive']['anchorDigest'],)).fetchone()
         if not anchor:return None
-        return marker,item[0],anchor[0]
+        packed=item[0]
+        if not packed:
+            row=world.db.execute('SELECT payload FROM wardrobe_interactive_patch WHERE digest=?',(marker['interactive']['patchDigest'],)).fetchone()
+            if not row:return None
+            packed=row[0]
+        return marker,packed,anchor[0]
     return marker,item[0]
 
 def decode_current(item):
