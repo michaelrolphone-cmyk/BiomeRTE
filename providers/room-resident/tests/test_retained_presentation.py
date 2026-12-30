@@ -84,6 +84,20 @@ class RetainedPresentation(unittest.TestCase):
   self.assertGreater(self.r.observer_at,prior)
   self.assertIsNone(json.loads(self.call('owner','POST','/api/observer',self.controls)[1]['X-Accepted-Presentation']))
 
+ def test_exact_pose_poll_waits_for_requested_camera(self):
+  self.assertEqual(self.upload()[0],200)
+  first=self.call('owner','POST','/api/observer',dict(self.controls,exactPose=True))
+  self.assertEqual(first[2],self.jpeg)
+  self.controls['yaw']=.7
+  missing=self.call('owner','POST','/api/observer',dict(self.controls,exactPose=True,waitForFrame=True))
+  self.assertEqual(missing[1].get_content_type(),'application/json')
+  self.assertTrue(json.loads(missing[2])['waiting'])
+  self.assertEqual(self.camera.observer['yaw'],.7)
+  self.assertEqual(self.upload()[0],200)
+  updated=self.call('owner','POST','/api/observer',dict(self.controls,exactPose=True))
+  self.assertEqual(updated[2],self.jpeg)
+  self.assertEqual(json.loads(updated[1]['X-Observer-Pose']),[.7,0,1,1])
+
  def test_read_only_turns_serve_both_cameras_without_polling_android_or_changing_grip(self):
   other=dict(self.controls,viewer='c'*32,lens='follow',yaw=.2)
   self.assertEqual(self.call('owner','POST','/api/observer',other)[0],200)

@@ -1554,6 +1554,8 @@ class Handler(BaseHTTPRequestHandler):
                 if role!='owner':return self.reply(403,{'error':'owner only'})
                 if controls=={'android':True,'stream':True}:return self.android_stream()
                 wait=controls.pop('waitForFrame',False)
+                exact_pose=controls.pop('exactPose',False)
+                if type(exact_pose) is not bool:raise ValueError('Invalid exact pose request')
                 capture_ack=controls.pop('captureAck',None)
                 capture_pending=controls.pop('capturePending',[])
                 viewer=controls.pop('viewer',None)
@@ -1589,6 +1591,8 @@ class Handler(BaseHTTPRequestHandler):
                         camera.stream_token=None
                     generation=camera.observer['id']
                     ready=camera.observer_ready
+                    if exact_pose and (not camera.observer_pose or json.loads(camera.observer_pose)!=camera_pose(controls)):
+                        frame=None
                     duplicate=frame and after==camera.frame_cursor
                 if control:return self.reply()
                 if stream:
@@ -1603,7 +1607,9 @@ class Handler(BaseHTTPRequestHandler):
                 with w.lock:
                     current=camera.observer_demand()
                     same=current and current['id']==generation
-                    latest=camera.observer_frame if same else None
+                    same_pose=(not exact_pose or (same and camera.observer_pose and
+                               json.loads(camera.observer_pose)==camera_pose(controls)))
+                    latest=camera.observer_frame if same and same_pose else None
                     context=camera.observer_context if same else None
                     pose=camera.observer_pose
                     presentation=camera.observer_presentation if context else None

@@ -1830,7 +1830,7 @@ async function observeRoom(){
   // Keep one request in flight. Switching cameras discards late frames.
   while(true){
     if(viewHidden()){await wait(300);continue}
-    if(typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=cooldown){
+    if(key!=='signed-in-site'&&typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=cooldown){
       const useWS=performance.now()>=socketRetry;
       if(await connected(useWS)){await wait(120);continue}
       if(viewHidden())continue;
@@ -1842,7 +1842,7 @@ async function observeRoom(){
     let next;
     try{
       const r=await api('/api/observer',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({...controls(),after,aspect,waitForFrame:true})});
+        body:JSON.stringify({...controls(),after,aspect,waitForFrame:true,exactPose:true})});
       if(ticket!==epoch)continue;
       const id=r.headers.get('X-Observer'),view=r.headers.get('X-View')||'';
       if(r.headers.get('Content-Type')?.startsWith('image/jpeg')){
@@ -2895,9 +2895,10 @@ async function mount(){
   function displaySolved(){
     metrics.ready=true;
     const player=posePlayer(body.root,()=>body.refreshPresentation());
-    let lastPose=0,next=0,finished=false,acceptedPose=null,lastPublication,coldReady=false,coldRestore;
+    let lastPose=0,next=0,finished=false,acceptedPose=null,lastPublication,coldReady=false,coldRestore,coldRestoring=false,coldRetryAt=0;
     async function restoreColdSource(){
-      if(!localDisplay)return;
+      if(!localDisplay||coldRestoring||lastPose)return;
+      coldRestoring=true;
       try{
         const headers={'X-Presentation-Session':localSession};
         const rec=await (await api('/api/presentation-source',{headers,signal:AbortSignal.timeout(180000)})).json();
@@ -2921,6 +2922,7 @@ async function mount(){
         acceptedPose={poseAt:rec.capturedAt,bodyClock:rec.clock,materialPending:true,captureSource:{id:rec.id,clock:rec.clock,capturedAt:rec.capturedAt,cameraBases:rec.cameraBases}};
         presentationReport('pose-applied',{publication:lastPublication,...acceptedPose});
       }catch(e){if(!/^HTTP 404$/.test(e.message))presentationReport('cold-source-unavailable',{error:presentationError(e)});}
+      finally{coldRestoring=false;coldRetryAt=performance.now()+1000;}
     }
     const finish=presentationChannel(presentation,async packet=>{
       if(coldRestore)await coldRestore;
@@ -2949,6 +2951,10 @@ async function mount(){
           const response=await api('/api/presentation-demand',{method:'POST',headers:{'Content-Type':'application/json'},
             body:JSON.stringify({session:localSession,generation:s?.observer?.id??null}),signal:AbortSignal.timeout?.(3000)});
           const current=await response.json();
+          // A source can be superseded while a new accepted archive is committed.
+          // Retry on genuine demand rather than wait for the physical solver.
+          if(current.demand&&!lastPose&&!coldRestoring&&performance.now()>=coldRetryAt)
+            coldRestore=restoreColdSource();
           const demand=retainedPresentationDemand(current,s?{...s,presentationOutfit:renderedOutfit(s)}:null,portrait);
           const reason=!current.demand?'no-owner-demand':!lastPose?'no-accepted-pose':!acceptedPose?'no-pose-receipt':!s?'no-state':current.revision!==s.roomRevision?'revision-mismatch':current.portraitDigest!==portrait?'portrait-mismatch':current.outfit!==renderedOutfit(s)?'outfit-mismatch':demand?'eligible':'demand-rejected';
           presentationReport('demand',{generation:current.demand?.id,publication:lastPublication,...acceptedPose,eligible:!!(lastPose&&acceptedPose&&demand),reason});
