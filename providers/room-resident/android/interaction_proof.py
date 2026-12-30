@@ -20,7 +20,13 @@ def focus_identity(focus):
     return {k:focus.get(k) for k in ('kind','package','windowId','windowType','protection','rotation')}
 
 def public_mapping(ui, size):
-    if not ui or ui.get('device')!='play' or ui.get('physical') or ui.get('sensitive') or ui.get('blocked'):
+    if not ui or ui.get('sensitive') or ui.get('blocked'):
+        return None
+    # Both authenticated native observation domains use the same measured
+    # focus/surface/size and local recheck contract. The old emulator-only
+    # predicate made every paired physical-handset gesture lack a proof.
+    device=ui.get('device');physical=ui.get('physical')
+    if not ((device=='play' and physical is False) or (device=='physical' and physical is True)):
         return None
     focus=ui.get('focusWindow')
     if not isinstance(focus,dict) or focus.get('protection') or focus.get('package')!=ui.get('package'):
@@ -29,7 +35,7 @@ def public_mapping(ui, size):
         return None
     if ui.get('width') is not None and [ui.get('width'),ui.get('height')]!=list(size):
         return None
-    return dict(device='play',package=ui.get('package'),surface=ui['surface'],
+    return dict(device=device,package=ui.get('package'),surface=ui['surface'],
                 focusWindow=focus_identity(focus),
                 screenSize=list(size))
 
