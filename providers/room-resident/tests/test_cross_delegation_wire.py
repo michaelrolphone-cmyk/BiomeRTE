@@ -76,7 +76,7 @@ class CrossDelegationWire(unittest.TestCase):
                     'physical':{'gripState':'held','contact':'measured'}})
         p=g.project(c)
         self.assertEqual(p['decisionEvidence']['delegation']['latestReport']['physical']['gripState'],'held')
-        self.assertEqual(p['decisionEvidence']['delegation']['instructionReference'],'novaGoal.goal')
+        self.assertEqual(p['decisionEvidence']['delegation']['instructionReference'],['novaGoal','goal'])
         self.assertEqual(json.dumps(p).count(c['novaGoal']['goal']),1)
         self.assertEqual(p['novaGoal']['state'],'active')
 

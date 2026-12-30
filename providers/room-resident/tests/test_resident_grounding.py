@@ -63,7 +63,11 @@ class Grounding(unittest.TestCase):
         self.assertEqual(view['activityContinuity']['recent'][0]['source'], 'resident')
         self.assertEqual(view['spatialAttention']['regions'][0]['records'], [{'sameEvent': 47}])
         self.assertEqual(view['criticalEvidence']['events'], [{'sameEvent': 47}])
-        self.assertIn('novaGoal.goal', evidence['channels'])
+        path = evidence['delegation']['instructionReference']
+        self.assertEqual(path, ['novaGoal','goal'])
+        self.assertEqual(view[path[0]][path[1]], original['novaGoal']['goal'])
+        self.assertIn('novaGoal', evidence['channels'])
+        self.assertNotIn('novaGoal.goal', text)
         self.assertNotIn('phone', evidence['channels']['operation.action'])
 
     def test_retained_or_private_screen_is_not_current_foreground(self):
@@ -123,7 +127,7 @@ class Grounding(unittest.TestCase):
         self.assertEqual(next(iter(first)), 'decisionEvidence')
         self.assertEqual(first['novaGoal'], context['novaGoal'])
         self.assertIn('phone', first['decisionEvidence']['channels']['operation.action'])
-        self.assertNotIn('novaGoal.goal', first['decisionEvidence']['channels'])
+        self.assertNotIn('novaGoal', first['decisionEvidence']['channels'])
         context['freshEvidence'] = {'source': 'SenseNova'}
         last = grounding.project(context)
         self.assertEqual(list(last)[-2:], ['decisionEvidence', 'freshEvidence'])

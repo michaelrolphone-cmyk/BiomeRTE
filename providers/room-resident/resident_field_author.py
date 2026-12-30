@@ -110,7 +110,7 @@ def payload(service, request, config, instance, execution):
     # The exact request already contains this instruction and guidance. Keep
     # that snapshot intact and target the actual field instead of repeating it.
     delegation = context.get("decisionEvidence", {}).get("delegation", {})
-    if delegation.get("instructionReference") == "novaGoal.goal":
+    if delegation.get("instructionReference") == ["novaGoal", "goal"]:
         delegation["instructionReference"] = "fieldRequest.goal.goal"
         context.pop("novaGoal", None)
     text = json.dumps(context, ensure_ascii=False, allow_nan=False, separators=(",", ":"))

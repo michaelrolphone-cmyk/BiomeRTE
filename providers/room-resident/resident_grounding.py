@@ -73,9 +73,10 @@ def _delegation(goal):
                 and (row.get('goalRevision') is None or goal.get('revision') is None
                      or row['goalRevision'] == goal['revision']))
     if 'goal' in goal:
-        # The full exact issued instruction stays in novaGoal.goal once.
-        # Repeating it in an evidence summary promotes an intention into facts.
-        result['instructionReference'] = 'novaGoal.goal'
+        # Retain one exact instruction. The native model copied a bare field
+        # path as a replacement goal. A structured reference distinguishes the
+        # location of the text from the literal text that a worker can execute.
+        result['instructionReference'] = ['novaGoal', 'goal']
         result['goalMeaning'] = 'Last issued desired outcome, not a current observation.'
     if not result:
         return {}
@@ -212,9 +213,8 @@ def summary(context):
     if actions:
         channels['operation.action'] = actions
     if (context.get('sensorimotorRouting') or {}).get('mode') == 'sensenova':
-        channels['novaGoal.goal'] = ('Optional alongside another action. Use delegate to issue work directly. '
-                                     'SenseNova chooses how. Omit while work continues. '
-                                     'Revise it when the goal or evidence warrants a change.')
+        channels['novaGoal'] = ('Optional edit alongside another action. To keep the existing goal, '
+                                'omit the goal field. New goals are literal instructions to SenseNova.')
     if channels:
         result['channels'] = channels
     if result:
