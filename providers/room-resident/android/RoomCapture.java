@@ -3,6 +3,7 @@ import java.lang.reflect.*;
 import java.util.*;
 import java.util.regex.Pattern;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Play emulator only. One UIAutomator session, no network listener or files of frames. */
 public final class RoomCapture {
@@ -55,8 +56,6 @@ public final class RoomCapture {
     static final String[] GETTERS={"getPackageName","getClassName","getText","getViewIdResourceName",
         "getContentDescription","getHintText","isPassword","isEditable","isFocused","isClickable",
         "isSelected","isCheckable","isChecked","isEnabled","isVisibleToUser"};
-    static int count;
-    static boolean password;
     // AccessibilityNodeInfo.equals identifies a node by its native window and
     // source, including virtual descendants. No label, screen point, public
     // resource name or app-specific heuristic can substitute for that identity.
@@ -164,26 +163,43 @@ public final class RoomCapture {
         return ((Number)call(node,"getWindowId")).intValue();
     }
 
-    // Accessibility RPCs can outlast Android's own input timeout. Leave
-    // one slot for a newly focused window. Only the capture thread touches
-    // slowRoots. Never publish a timed-out result or enqueue repeated calls
-    // for a stalled window. Binder calls need not honour interruption.
-    static final ExecutorService roots=Executors.newFixedThreadPool(2,r->{
-        Thread t=new Thread(r,"RoomWindowRoot");t.setDaemon(true);return t;
+    // A getChild() on the app we just left can block just as long as
+    // getRoot(). Allow one fresh read on the same window (its children can
+    // change during navigation), reserving a worker for a new window.
+    // Only the capture thread touches pending. Binder may ignore interrupts.
+    static final ExecutorService roots=Executors.newFixedThreadPool(3,r->{
+        Thread t=new Thread(r,"RoomWindowRead");t.setDaemon(true);return t;
     });
-    static final Map<Integer,Future<Object>> slowRoots=new HashMap<>();
+    static final Map<Future<?>,Integer> pending=new HashMap<>();
+    static final int ACCESS_MS=160;
+    static int slowId;
+    static long slowUntil;
+    static <T> T readWindow(int id,AtomicInteger visited,Callable<T> operation) throws Exception {
+        pending.keySet().removeIf(Future::isDone);
+        if(pending.size()>=3||Collections.frequency(pending.values(),id)>=2)
+            throw new IOException("focused accessibility read pending");
+        Future<T> request=roots.submit(operation);
+        // Avoid permanently losing a window that regularly takes longer
+        // than one interactive budget. Still discard every late result.
+        int budget=id==slowId&&System.nanoTime()<slowUntil&&pending.isEmpty()?500:ACCESS_MS;
+        int last=0;
+        for(;;){
+            try {
+                return request.get(budget,TimeUnit.MILLISECONDS);
+            } catch(TimeoutException slow) {
+                // A large, advancing tree must still be completely checked.
+                int current=visited==null?0:visited.get();
+                if(current>last){last=current;continue;}
+                if(visited!=null)visited.set(-1);
+                pending.put(request,id);
+                slowId=id;slowUntil=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
+                throw new IOException("focused accessibility read pending");
+            }
+        }
+    }
     static Object readRoot(Object owner,boolean active) throws Exception {
         int id=active?-1:((Number)call(owner,"getId")).intValue();
-        slowRoots.values().removeIf(f->f.isDone());
-        if(slowRoots.containsKey(id)||slowRoots.size()>=2)
-            throw new IOException("focused accessibility root pending");
-        Future<Object> request=roots.submit(()->call(owner,active?"getRootInActiveWindow":"getRoot"));
-        try {
-            return request.get(500,TimeUnit.MILLISECONDS);
-        } catch(TimeoutException slow) {
-            slowRoots.put(id,request);
-            throw new IOException("focused accessibility root pending");
-        }
+        return readWindow(id,null,()->call(owner,active?"getRootInActiveWindow":"getRoot"));
     }
 
     static Map<String,Object> focusedWindow(Object ui,Object atm) throws Exception {
@@ -271,7 +287,6 @@ public final class RoomCapture {
         return AUTH_ACTIVITY.matcher(activity).find();
     }
 
-    static boolean focusAuthPrompt,focusEditable,focusAccountChoice,focusAccountIdentity;
     static final Pattern ACCOUNT_IDENTITY=Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
     static boolean credentialInputType(int mode) {
         int cls=mode&15, variation=mode&240;
@@ -293,8 +308,12 @@ public final class RoomCapture {
         if(Boolean.TRUE.equals(shown))return credentialLabel(raw);
         return shown==null&&credentialLabel(raw);
     }
-    static String privateNode(Object node,int depth,StringBuilder xml,Object rect) throws Exception {
-        if(depth>80||++count>1600)throw new IOException("focused privacy tree unavailable");
+    // A timed-out read can complete after a later screenshot. Keep all of
+    // its mutable data local. It cannot update editor identity or append XML.
+    static String privateNode(Object node,int depth,List<Object> nodes,Set<String> flags,AtomicInteger visited) throws Exception {
+        if(depth>80||nodes.size()>=1600||visited.getAndIncrement()<0)
+            throw new IOException("focused privacy tree unavailable");
+        nodes.add(node);
         if(Boolean.TRUE.equals(call(node,"isPassword")))return "credential-field";
         String pkg=value(node,"getPackageName");
         String id=value(node,"getViewIdResourceName");
@@ -307,18 +326,18 @@ public final class RoomCapture {
             String detail=id.replace('_',' ')+" "+description+" "+hint+" "+raw;
             if(authenticationWindow(pkg+"/"+value(node,"getClassName")))return "authentication";
             String prompt=!hint.isEmpty()?hint:!description.isEmpty()?description:raw;
-            focusAuthPrompt|=AUTH_PROMPT.matcher(prompt.trim()).matches()&&(!editable||!Boolean.FALSE.equals(showingHint(node)));
-            focusEditable|=editable;
-            focusAccountChoice|=detail.toLowerCase(Locale.ROOT).contains("choose an account");
-            focusAccountIdentity|=ACCOUNT_IDENTITY.matcher(detail).find();
+            if(AUTH_PROMPT.matcher(prompt.trim()).matches()&&(!editable||!Boolean.FALSE.equals(showingHint(node))))flags.add("prompt");
+            if(editable)flags.add("editable");
+            if(detail.toLowerCase(Locale.ROOT).contains("choose an account"))flags.add("choice");
+            if(ACCOUNT_IDENTITY.matcher(detail).find())flags.add("account");
             if(editable&&credentialField(node,id,description,hint,raw))return "credential-field";
             if(SECRET_VALUE.matcher(detail).find())return "credential-content";
         }
-        if(xml!=null)appendNode(node,xml,rect);
         int size=((Number)call(node,"getChildCount")).intValue();
         for(int i=0;i<size;i++){
+            if(visited.get()<0)throw new IOException("focused privacy tree interrupted");
             Object child=call(node,"getChild",i);
-            if(child!=null){String result=privateNode(child,depth+1,xml,rect);if(!result.isEmpty())return result;}
+            if(child!=null){String result=privateNode(child,depth+1,nodes,flags,visited);if(!result.isEmpty())return result;}
         }
         return "";
     }
@@ -332,10 +351,15 @@ public final class RoomCapture {
         try {
             Object root=focus.get("root");
             if(root==null)return "unverified-focused-window";
-            count=0;focusAuthPrompt=false;focusEditable=false;focusAccountChoice=false;focusAccountIdentity=false;
-            String reason=privateNode(root,0,xml,rect);
+            List<Object> nodes=new ArrayList<>();
+            Set<String> flags=new HashSet<>();
+            AtomicInteger visited=new AtomicInteger();
+            String reason=readWindow((Integer)focus.get("id"),visited,()->privateNode(root,0,nodes,flags,visited));
             if(!reason.isEmpty())return reason;
-            if((focusAuthPrompt&&focusEditable)||(focusAccountChoice&&focusAccountIdentity))return "authentication";
+            if((flags.contains("prompt")&&flags.contains("editable"))||
+                    (flags.contains("choice")&&flags.contains("account")))return "authentication";
+            if(xml!=null)for(Object node:nodes)appendNode(node,xml,rect);
+            focus.put("checkedNodes",nodes);
             return "";
         } catch(Exception unavailable) {
             return "unverified-focused-window";
@@ -345,16 +369,16 @@ public final class RoomCapture {
     static String decoded(String text) throws Exception {
         return new String(Base64.getDecoder().decode(text),"UTF-8");
     }
-    static void editors(Object n,List<Object> found,int depth) throws Exception {
-        if(depth>80||++count>1600)throw new IOException("large tree");
-        if(Boolean.TRUE.equals(call(n,"isPassword")))password=true;
-        if(Boolean.TRUE.equals(call(n,"isEditable"))&&Boolean.TRUE.equals(call(n,"isFocused"))
-                &&Boolean.TRUE.equals(call(n,"isVisibleToUser"))&&Boolean.TRUE.equals(call(n,"isEnabled")))found.add(n);
-        int size=(Integer)call(n,"getChildCount");
-        for(int i=0;i<size&&!password;i++){
-            Object child=call(n,"getChild",i);
-            if(child!=null)editors(child,found,depth+1);
+    static Object editor(Map<String,Object> focus) throws Exception {
+        Object field=null;
+        for(Object n:(List<?>)focus.get("checkedNodes")){
+            if(Boolean.TRUE.equals(call(n,"isEditable"))&&Boolean.TRUE.equals(call(n,"isFocused"))
+                    &&Boolean.TRUE.equals(call(n,"isVisibleToUser"))&&Boolean.TRUE.equals(call(n,"isEnabled"))){
+                if(field!=null)return null;
+                field=n;
+            }
         }
+        return field;
     }
     // This private stdio operation is not an input-method or accessibility
     // service installation. It reuses the existing enrolled Play capture
@@ -368,10 +392,8 @@ public final class RoomCapture {
         if(!component.equals(focus.get("component"))||authenticationWindow(component)||!focusedProtection(focus).isEmpty())return false;
         Object root=focus.get("root");
         if(root==null||!component.startsWith(value(root,"getPackageName")+"/"))return false;
-        List<Object> found=new ArrayList<>();count=0;password=false;
-        editors(root,found,0);
-        if(password||found.size()!=1)return false;
-        Object field=found.get(0);
+        Object field=editor(focus);
+        if(field==null)return false;
         if(!component.startsWith(value(field,"getPackageName")+"/"))return false;
         call(field,"getBoundsInScreen",rect);
         int x=Integer.parseInt(cmd[4]),y=Integer.parseInt(cmd[5]);
@@ -383,10 +405,8 @@ public final class RoomCapture {
         if(bound){
             // Close the last focus race at ACTION_SET_TEXT, including two
             // indistinguishable editors at the same location in one window.
-            found.clear();count=0;password=false;
-            editors(checked.get("root"),found,0);
-            if(password||found.size()!=1||!cmd[8].equals(editorToken)||!cmd[9].matches("[0-9a-f]{64}"))return false;
-            field=found.get(0);
+            field=editor(checked);
+            if(field==null||!cmd[8].equals(editorToken)||!cmd[9].matches("[0-9a-f]{64}"))return false;
             if(!sameEditor(field,traits(field))||windowId(field)!=(Integer)checked.get("id"))return false;
             String draft=Boolean.TRUE.equals(call(field,"isShowingHintText"))?"":value(field,"getText");
             int limit=((Number)call(field,"getMaxTextLength")).intValue();
@@ -448,6 +468,7 @@ public final class RoomCapture {
                     if(Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))throw new IOException("device locked");
                     Map<String,Object> before=focusedWindow(ui,atm);
                     String beforeProtection=focusedProtection(before);
+                    if(beforeProtection.equals("unverified-focused-window"))throw new IOException("focused tree unavailable");
                     int[] geometry=display(dm);
                     long guest=System.currentTimeMillis(),shot=System.nanoTime();
                     bitmap=call(ui,"takeScreenshot");
@@ -469,6 +490,7 @@ public final class RoomCapture {
                     // tentative controls if any node fails the privacy check.
                     StringBuilder nodes=new StringBuilder();
                     String protectedReason=beforeProtection.isEmpty()?focusedProtection(focus,nodes,rect):beforeProtection;
+                    if(protectedReason.equals("unverified-focused-window"))throw new IOException("focused tree unavailable");
                     if(!protectedReason.isEmpty()){clearEditor();attr(xml,"protected",protectedReason);}
                     xml.append('>');
                     if(protectedReason.isEmpty())xml.append(nodes);
@@ -517,8 +539,8 @@ public final class RoomCapture {
                 long ms=(System.nanoTime()-start)/1000000;
                 // Leave scheduling time to the app, even when capture
                 // itself exceeds the frame period. Recheck transitions fast.
-                long period=state.startsWith("locked")?500:meta.length==0?80:50;
-                Thread.sleep(Math.max(Math.min(100,ms/3),Math.max(1,period-ms)));
+                long period=state.startsWith("locked")?500:meta.length==0?32:50;
+                Thread.sleep(Math.max(2,period-ms));
             }
         } finally { call(wrapper,"disconnect"); }
     }

@@ -191,6 +191,33 @@ public class FocusFixture {
             need(RoomCapture.focusedWindow(ui,atm).get("package").equals("android"),"new focus independent of hung RPC");
             need(System.nanoTime()-started<3000000000L,"new focus waited on abandoned root");
         } finally {gate.countDown();}
+        // During a launch the outgoing root may respond but its child RPC
+        // can still stall. A new window must not wait for that old child.
+        java.util.concurrent.CountDownLatch blockedChild=new java.util.concurrent.CountDownLatch(1);
+        Node outgoing=new Node(93,"org.example.launcher"){
+            public Node getChild(int i){
+                try{blockedChild.await(5,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){}
+                return children.get(i);
+            }
+        };
+        outgoing.children.add(new Node(93,"org.example.launcher"));
+        ui.windows.clear();ui.windows.add(new Window(93,1,0,1,outgoing,true,true));
+        Map<String,Object> leaving=RoomCapture.focusedWindow(ui,atm);
+        StringBuilder incomplete=new StringBuilder();
+        started=System.nanoTime();
+        try {
+            need("unverified-focused-window".equals(RoomCapture.focusedProtection(leaving,incomplete,new FakeRect())),
+                 "incomplete tree leaked as public");
+            need(incomplete.length()==0,"partial controls escaped the blocked window");
+            ui.windows.get(0).root=new Node(93,"org.example.launcher");
+            need(RoomCapture.focusedProtection(RoomCapture.focusedWindow(ui,atm)).isEmpty(),
+                 "stale child blocked a new tree at the same window ID");
+            ui.windows.clear();ui.windows.add(new Window(94,3,0,7,new Node(94,"android"),true,true));
+            Map<String,Object> arrived=RoomCapture.focusedWindow(ui,atm);
+            need("android".equals(arrived.get("package"))&&RoomCapture.focusedProtection(arrived).isEmpty(),
+                 "new window lost after child RPC stalled");
+            need(System.nanoTime()-started<1000000000L,"new focus waited for an abandoned child RPC");
+        } finally {blockedChild.countDown();}
         System.out.println("focused-window fixture passed");
     }
 }
