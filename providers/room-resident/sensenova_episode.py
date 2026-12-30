@@ -138,9 +138,9 @@ def project(rows,latest,goal,integrity="complete",target_bytes=DEFAULT_HISTORY_B
         if row.get("domain")!="room":
             if out.get("notExecuted") or out.get("inputStarted") is False:
                 native=False
-            elif out.get("uncertain") or (out.get("ok") is False and out.get("inputStarted") is not True):
+            elif native is not False and (out.get("uncertain") or out.get("ok") is not True):
                 native=None
-        linked=(native is True and admitted and status=="operation-complete" and not owner
+        linked=(native is True and admitted and status in ("operation-complete","input-accepted") and not owner
                 and not (after or {}).get("recoveredAfterReceipt")
                 and ("correlatedReceipt" not in (after or {})
                      or (row.get("operationId") and after["correlatedReceipt"]==row["operationId"])))
@@ -190,7 +190,7 @@ def project(rows,latest,goal,integrity="complete",target_bytes=DEFAULT_HISTORY_B
         same=current_view is not None and current_view in views
         related=any(v in related_views for v in views)
         unchanged=rec["observedEffect"].get("interactionChanged") is False
-        failed=rec["status"]!="operation-complete" or rec.get("executed") is not True
+        failed=rec["status"] not in ("operation-complete","input-accepted") or rec.get("executed") is not True
         return (same,related,unchanged or failed,rec["step"])
     ranked=sorted(records,key=relevance,reverse=True)
     if records:

@@ -52,6 +52,17 @@ assert.match(get('sensenova-operation').textContent,/walk/);assert.match(get('se
 assert.equal(get('sensenova-changes').children.length,1);
 assert.equal(get('sensenova-continue').disabled,false);get('sensenova-continue').onclick();await drain();await drain();
 assert.equal(commands[1].continueFrom,commands[0].commandId);
+const latest=rows.get(commands[1].commandId);
+Object.assign(latest,{status:'input-accepted',outcome:{action:'phone',ok:true},changes:{},actualResult:'Tap accepted'});
+get('sensenova-refresh').onclick();await drain();await drain();
+assert.equal(get('sensenova-status').textContent,'Android accepted input');
+assert.doesNotMatch(get('sensenova-effect').textContent,/succeeded|complete/i);
+assert.equal(get('sensenova-continue').disabled,false);
+Object.assign(latest,{status:'no-change-observed',outcome:{action:'walk',ok:true},actualResult:'No measured physical state change.'});
+get('sensenova-refresh').onclick();await drain();await drain();
+assert.equal(get('sensenova-status').textContent,'No physical change measured');
+assert.doesNotMatch(get('sensenova-effect').textContent,/succeeded|complete/i);
+assert.equal(get('sensenova-continue').disabled,false);
 assert.ok(!calls.some(([path])=>path==='/api/thread'||path.startsWith('/api/phone')));
 ui.setActive(false);globalThis.setTimeout=realTimeout;
 console.log('SenseNova owner UI command, exact text, receipt, continuation and route isolation passed');

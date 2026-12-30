@@ -1728,6 +1728,15 @@ class World:
             if a.get('novaOrigin'):
                 import resident_nova
                 resident_nova.completed(self,a,result_event)
+                status=result_event['status']
+                s['lastOutcome']['goalOutcome']='unverified'
+                if a['action']=='phone':
+                    s['lastOutcome']['receiptStatus']=status
+                elif status in ('no-change-observed','effect-unverified'):
+                    s['lastOutcome'].update(receiptStatus=status,meaning=result_event['observation'])
+                    s['last']=result_event['observation']
+                    if (s.get('lastPhysicalOutcome') or {}).get('id')==a['id']:
+                        s['lastPhysicalOutcome'].update(s['lastOutcome'])
             purpose.resident_event(s,result_event)
         elif not a.get('manualRoomCommand') and not a.get('ownerGarment'):purpose.finished(s,a,error)
         if not a.get('manualRoomCommand') and not a.get('novaOrigin') and tasks.finish(s,a,now,error):
@@ -2348,6 +2357,13 @@ class World:
             if old:
                 if old[0]!=digest: raise ValueError('receipt conflict')
                 return
+            # Explicit non-start or uncertainty outranks transport success.
+            # Never let an empty error string turn a rejection into success.
+            if data.get('inputStarted') is False or data.get('uncertain') is True:
+                reason='Android input did not start' if data.get('inputStarted') is False else 'Android input outcome unknown'
+                data=dict(data,ok=False,error=data.get('error') or reason)
+            if not data['ok'] and (not isinstance(data.get('error'),str) or not data['error'].strip()):
+                data=dict(data,error='Android declined')
             manual=self.device.manual
             if manual and manual['id']==uid and manual['issued'] and image is None:
                 self.device.complete(('Android accepted '+manual['target']) if data['ok'] else str(data.get('error','Declined'))[:160])

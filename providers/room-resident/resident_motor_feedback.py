@@ -66,6 +66,9 @@ def physical_status(work, outcome, *, pending=None, remote=False):
         result["actionInProgress"] = operation
     if outcome:
         row = {k:outcome[k] for k in ("action", "ok", "at", "uncertain") if k in outcome}
+        if outcome.get("receiptStatus") in ("no-change-observed", "effect-unverified"):
+            row.pop("ok",None)
+            row["receiptStatus"]=outcome["receiptStatus"]
         if not remote:
             row["operation"] = outcome.get("id")
         physical = outcome.get("physical") or {}

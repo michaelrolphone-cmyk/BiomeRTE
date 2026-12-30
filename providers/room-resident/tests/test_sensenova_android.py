@@ -59,7 +59,9 @@ class AndroidManual(unittest.TestCase):
         self.assertEqual(nova.status(self.svc,"a"*32)["status"],"awaiting-observation")
         self.pair(dict(changed,afterReceipt=op),15,"blue")
         done=nova.status(self.svc,"a"*32)
-        self.assertEqual(done["status"],"operation-complete");self.assertEqual(done["after"]["correlatedReceipt"],op)
+        self.assertEqual(done["status"],"input-accepted");self.assertEqual(done["after"]["correlatedReceipt"],op)
+        self.assertEqual(done["effect"],"post-input change observed")
+        self.assertEqual(done["goalOutcome"],"unverified")
         self.assertTrue(done["observedChange"]);self.assertTrue(done["outcome"]["ok"]);self.assertEqual(self.world.s["phoneTask"],self.historical)
         self.assertTrue(self.world.s["paused"]);self.assertIsNone(self.world.s.get("residentPendingAndroid"))
     def test_recovery_proven_before_input_replays_same_native_id(self):
@@ -69,7 +71,24 @@ class AndroidManual(unittest.TestCase):
         self.assertEqual(self.pair(self.ui,14)["id"],op)
         self.ack(op,15)
         self.pair(dict(self.ui,lastOperation=op,afterReceipt=op),16)
-        final=nova.status(self.svc,"a"*32);self.assertEqual(final["status"],"operation-complete");self.assertEqual(len(final["dispatchHistory"]),2)
+        final=nova.status(self.svc,"a"*32);self.assertEqual(final["status"],"input-accepted");self.assertEqual(len(final["dispatchHistory"]),2)
+        self.assertEqual(final["effect"],"no interaction change observed")
+    def test_only_pixels_changed_after_accepted_input(self):
+        self.select();op=self.pair(self.ui,12)["id"];self.ack(op)
+        self.pair(dict(self.ui,afterReceipt=op),14,"blue")
+        done=nova.status(self.svc,"a"*32)
+        self.assertEqual(done["status"],"input-accepted")
+        self.assertTrue(done["visualDifference"])
+        self.assertFalse(done["observedChange"])
+        self.assertEqual(done["effect"],"no interaction change observed")
+        self.assertEqual(done["goalOutcome"],"unverified")
+    def test_issued_without_receipt_does_not_establish_delivery(self):
+        self.select();op=self.pair(self.ui,12)["id"]
+        nova.native_receipt(self.world,dict(id=op,target="tap",issued=True,manualAndroidCommand="a"*32),13,None)
+        row=nova.status(self.svc,"a"*32)
+        self.assertFalse(row["executed"])
+        self.assertTrue(row["outcome"]["uncertain"])
+        self.assertFalse(row["outcome"]["ok"])
     def test_uncertain_issued_receipt_never_replayed(self):
         self.select();op=self.pair(self.ui,12)["id"]
         self.world.ack(dict(id=op,ok=False,inputStarted=True,uncertain=True,transportInterrupted=True),13)
@@ -155,7 +174,8 @@ class AndroidManual(unittest.TestCase):
         pending=nova.status(self.svc,"a"*32);self.assertEqual(pending["status"],"awaiting-observation")
         self.assertEqual(pending["correlatedUnavailableReceipt"],op)
         self.assertIsNone(self.pair(dict(self.ui,lastOperation=op),15,"blue"))
-        row=nova.status(self.svc,"a"*32);self.assertEqual(row["status"],"operation-complete");self.assertEqual(row["after"]["recoveredAfterReceipt"],op)
+        row=nova.status(self.svc,"a"*32);self.assertEqual(row["status"],"input-accepted");self.assertEqual(row["after"]["recoveredAfterReceipt"],op)
+        self.assertEqual(row["effect"],"unknown")
         self.assertEqual(len(row["dispatchHistory"]),1)
     def test_actual_protected_after_receipt_not_forwarded(self):
         self.select();op=self.pair(self.ui,12)["id"];self.ack(op)

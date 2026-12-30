@@ -83,6 +83,7 @@ class Delegation(unittest.TestCase):
         self.w.ack({"id":cmd["id"], "ok":True}, self.now)
         accepted = self.view()["latest"]
         self.assertTrue(accepted["executed"])
+        self.assertEqual(accepted["status"], "input-accepted")
         self.assertEqual(accepted["effect"], "unknown")
         self.assertEqual(accepted["goalOutcome"], "unverified")
         # No re-use of a frame which predates input confirmation.
@@ -98,10 +99,37 @@ class Delegation(unittest.TestCase):
         self.assertEqual(prior["parameters"], cmd["input"])
         self.assertIn("labels", prior["device"]["changed"])
         results = self.view()["review"]["results"]
-        self.assertEqual([r["status"] for r in results], ["operation-complete", "no-action-selected"])
+        self.assertEqual([r["status"] for r in results], ["input-accepted", "no-action-selected"])
         self.assertFalse(results[-1]["executed"])
         self.assertEqual(self.choose("tap #"), "idle")
         self.assertEqual(len(self.calls), 2)
+
+    def test_empty_android_failure_stays_a_failure(self):
+        self.delegate("Inspect the catalog")
+        self.assertEqual(self.choose("tap #"), "started")
+        command=self.pair(self.ui)
+        self.w.ack(dict(id=command["id"], ok=False, error=""), self.now+1)
+        view=self.view()
+        self.assertEqual(view["latest"]["status"], "operation-failed")
+        self.assertIn("reported failure",view["lastAttempt"])
+        episode=nova._episode(self.mind["novaGoal"],[view["latest"]],{})
+        self.assertIn("reported failure",episode["summary"]["lastDispatch"])
+        self.assertEqual(view["recentDelivery"]["inputAccepted"],0)
+        self.assertFalse(self.w.s["lastOutcome"]["ok"])
+
+    def test_no_measured_change_cannot_be_a_completed_physical_effect(self):
+        self.delegate("Move to the vanity")
+        goal=self.mind["novaGoal"]
+        activity=dict(id="still",action="walk",target="vanity",novaOrigin=dict(goalId=goal["id"],goalRevision=goal["revision"]))
+        event=dict(kind="action result",action="walk",operation="still",at=self.now,
+                   observation="Arrived",confidence="observed",worldBefore={"x":1,"energy":1},
+                   worldAfter={"x":1,"energy":.99})
+        nova.completed(self.w,activity,event)
+        result=self.view()["latest"]
+        self.assertEqual(result["status"],"no-change-observed")
+        self.assertEqual(result["effect"],"unchanged")
+        self.assertNotIn("Arrived",result["observation"])
+        self.assertEqual(result["goalOutcome"],"unverified")
 
     def test_claim_and_unavailable_are_distinct_from_execution(self):
         self.delegate("Find the selected article")

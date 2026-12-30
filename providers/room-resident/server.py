@@ -1790,6 +1790,10 @@ class Handler(BaseHTTPRequestHandler):
                 state['physicalLOD']=physical_lod_policy()
                 if role=='renderer':
                     with w.lock:
+                        # The clock only stops once the world tick has committed
+                        # scheduled sleep. The renderer needs that same fact to
+                        # reuse the accepted garment without an idle proposal.
+                        state['sleep']={'asleep':w.s.get('sleepBeganAt') is not None}
                         demand=service.render_demand()
                         if demand: state['observer']=demand
 

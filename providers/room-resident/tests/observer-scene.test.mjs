@@ -379,3 +379,20 @@ test('resident uses exact accepted eye basis without owner demand or double pare
     assert.equal(residentEyeExposure(pose,state,{...response,...patch},'portrait','top'),null);
   assert.equal(residentEyeExposure({...pose,bodyClock:121},state,response,'portrait','top'),null);
 });
+
+test('only recent successful uploads of this local camera suppress fallback',t=>{
+  const {channels,advance}=browser(t),src=figure();
+  const send=publisher({resident:true,localSession:'local'});
+  const a={observer:{id:'one'}},b={observer:{id:'two'}};
+  assert.equal(send.publish(src,a,'room'),false);
+  const [channel]=channels;channel.receive({ready:true});channel.receive({ack:true});
+  assert.equal(send.paintedFor(a.observer),false);
+  channel.receive({painted:true,generation:'one'});
+  assert.equal(send.publish(src,a,'room'),true);
+  assert.equal(send.publish(src,b,'room'),false);
+  advance(4100);channel.receive({alive:true});
+  assert.equal(send.publish(src,a,'room'),false);
+  channel.receive({painted:true,generation:'two'});
+  assert.equal(send.paintedFor(b.observer),true);
+  send.stop();
+});
