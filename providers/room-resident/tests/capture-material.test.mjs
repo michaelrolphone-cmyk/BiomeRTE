@@ -412,3 +412,105 @@ test('private replay refines selected keyframes, reuses a held exposure and reje
   await assert.rejects(read(4),/held shutter identity/);
   assert.deepEqual([mounts,reads,restores,drawn.length],[1,2,2,2]);
 });
+
+test('moving keyframes preserve intermediate shutter, corrected drape, holds and exact right endpoint',async()=>{
+  const {captureReplay}=await import('../web/capture_replay.js');
+  const {createHash}=await import('node:crypto');
+  const {sim,room,matrix,drawn,state,a}=fixture();
+  const p=new Float64Array([0,4,0,4,2,0,8,.1,0]);
+  const guide={id:7,m:3,p:p.slice(),prev:p.slice(),radius:[.12,.12,.12],len:[0,Math.hypot(4,2),Math.hypot(4,1.9)]};
+  const geometry=new BufferGeometry();
+  geometry.setAttribute('position',new BufferAttribute(new Float32Array(9),3));
+  sim.hair={groups:[{on:true,it:{k:'HairBraid',o:{visible:true,geometry}},
+    groom:{guides:[guide],render:()=>guide.p.slice()}}],contact:{project(){}}};
+  const initial=[...a.m.p,...a.m.prev].map(v=>v.clone());
+  const restored=[];
+  let pose;
+  const body={captureSimulation:()=>({sim,matrix,locks:{}}),refreshPresentation(){},
+    async updateAsync(){},checkpoint:()=>({pose:pose.slice()}),
+    restoreCheckpoint(row){
+      pose=row.pose;restored.push(pose[0]);
+      matrix.elements[12]=pose[0];
+      [...a.m.p,...a.m.prev].forEach((v,i)=>{v.copy(initial[i]);v.x+=pose[1];});
+      updateAcceptedDense(a);
+      guide.p.set(p);guide.prev.set(p);
+    }};
+  room.prepareCapture=()=>{};
+  for(const part of [room.quiltPhysics,room.textiles])Object.assign(part,{checkpoint:()=>({}),restoreCheckpoint(){}});
+  const lens='rear',requestId='a'.repeat(32),portraitDigest='b'.repeat(64),blobs=new Map();
+  const take=async(frame,clock,x,shift,request=requestId,view=lens)=>{
+    Object.assign(state,{clock,roomRevision:'moving',portraitDigest});
+    pose=[x,shift];
+    const physical=await capturePhysical({room,body,state,captureOnly:true,wall:2});
+    const camera={lens:view,matrix:new Matrix4().makeTranslation(x,2,3).toArray(),focus:2.5,fov:83,near:.012,far:35};
+    const capturedAt=120+frame/24;
+    const raw=Buffer.from(JSON.stringify({version:1,physical,state,camera,capturedAt,requestId:request,frame}));
+    const digest=createHash('sha256').update(raw).digest('hex');
+    blobs.set('/physical/'+digest,raw);
+    return {frame,digest,bytes:raw.length,roomRevision:'moving',portraitDigest,clock,capturedAt,sourceFrame:frame,camera};
+  };
+  const first=await take(0,3,.25,0),middle=await take(1,3.05,.31,.031),last=await take(3,3.2,.28,.01);
+  const frames=[first,middle,{...middle,frame:2},last];
+  const job={lens,portraitDigest,capturePhysical:{version:1,requestId,frames},rayKeyframes:[0,3]};
+  const read=captureReplay({job,body,room,load:async path=>blobs.get(path)});
+  const start=await read(0),mid=await read(1);
+  assert.equal(mid.interpolation,'interpolated');
+  assert.equal(mid.proof,undefined);
+  assert.equal(mid.state.clock,middle.clock);
+  assert.deepEqual(mid.camera,middle.camera);
+  assert.equal(matrix.elements[12],.31);
+  assert.ok(drawn.at(-1).every((v,i)=>Math.abs(v.x-drawn[0][i].x-.031)<1e-7));
+  assert.deepEqual((await read(2)).camera,middle.camera);
+  assert.equal(drawn.length,3);
+  const end=await read(3);
+  assert.deepEqual(restored,[.25,.28,.31,.28]);
+  assert.deepEqual(drawn.at(-1),drawn[1]);
+  assert.equal(end.proof.digest,last.digest);
+  assert.notEqual(start.proof.digest,end.proof.digest);
+  assert.equal(end.proof.reused,false);
+  assert.equal(end.proof.material.interpolatedSources,1);
+  assert.equal(end.proof.material.retainedSources,0);
+  assert.equal(end.proof.material.anchor.points.length,1);
+  assert.equal(JSON.parse(JSON.stringify(end.proof)).material.anchor,undefined);
+  if(process.env.ROOM_CAPTURE_MEASURE==='1')console.log('MEASURE',JSON.stringify({moving:{
+    authoredFaces:start.proof.material.authoredFaces,acceptedFaces:start.proof.material.acceptedFaces,
+    firstMs:start.proof.refinementMs,secondMs:end.proof.refinementMs,
+    lookaheadMs:end.proof.material.lookaheadMs,interpolationMs:end.proof.material.interpolationMs,
+    interpolated:end.proof.material.interpolatedSources,retained:end.proof.material.retainedSources}}));
+
+  // A new owner request can bind the same rig, never the previous camera.
+  const other='c'.repeat(32),front=await take(0,4,.6,.01,other,'front');
+  const options={retainedOnly:true,ownerManifest:{version:1,requestId:other,frames:[front]}};
+  const owner=await read(0,options);
+  assert.equal(owner.proof.requestId,other);
+  assert.equal(owner.proof.digest,front.digest);
+  assert.deepEqual(owner.camera,front.camera);
+  const ownerProof=(await read(0,{ownerManifest:options.ownerManifest})).proof;
+  assert.equal(ownerProof.status,'resolved');
+  const previous=restored.length;
+  assert.equal((await read(0,options)).proof.status,'incomplete');
+  assert.equal(restored.length,previous+1);
+  options.ownerManifest.requestId=requestId;
+  await assert.rejects(read(0,options),/held shutter identity/);
+});
+
+test('interpolation rejects a changed cut, extrapolation or energy increase without drawing or mutating history',()=>{
+  const {sim,room,matrix,state,drawn,snapshot}=fixture();
+  const body={captureSimulation:()=>({sim,matrix})},ctx={body,room,state};
+  const material=refineCaptureMaterial({...ctx,videoAnchor:true});
+  assert.equal(material.status,'resolved');
+  const before=snapshot(),left=material.anchor,right=structuredClone(left);
+  const sample=t=>refineCaptureMaterial({...ctx,between:{left,right,t}});
+  for(const t of [0,1,-.25,1.25])assert.equal(sample(t).status,'discontinuity');
+  right.rows[0].faces[0]++;
+  assert.equal(sample(.5).status,'discontinuity');
+  right.rows[0].faces[0]--;
+  for(let j=1;j<right.rows[0].delta.length;j+=3)right.rows[0].delta[j]-=.00004;
+  const quarter=sample(.25);
+  assert.equal(quarter.status,'interpolated');
+  assert.ok(Math.abs(quarter.articles[0].p[0].y-material.articles[0].p[0].y+.00001)<1e-12);
+  for(let j=1;j<right.rows[0].delta.length;j+=3)right.rows[0].delta[j]+=.05;
+  assert.equal(sample(.5).status,'rejected');
+  assert.equal(drawn.length,1);
+  assert.deepEqual(snapshot(),before);
+});

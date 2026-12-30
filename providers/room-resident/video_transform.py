@@ -54,12 +54,19 @@ class RawFeed(studio.FrameFeed):
                         # This is the exact same restored scene and projection as
                         # the raw raster, not a separately reconstructed model.
                         retained=dict(s.plan,rawReplay=False)
-                        tmp=s.folder/'receiving-retained';stamp=s.folder/'retained.physical.json'
+                        size=int.from_bytes(ray[:4],'little')
+                        if not 0<size<=len(ray)-4:raise ValueError('Invalid owner packet header')
+                        proof=json.loads(ray[4:4+size]).get('refinement') or {}
+                        if s.plan.get('ownerSourceDigest') and proof.get('canonicalDigest')!=s.plan['ownerSourceDigest']:
+                            raise ValueError('Owner canonical source changed')
+                        resolved=proof.get('status')=='resolved'
+                        name='resolved' if resolved else 'retained'
+                        tmp=s.folder/'receiving-retained';stamp=s.folder/(name+'.physical.json')
                         try:
                             with tmp.open('wb') as out:out.write(ray);out.flush();os.fsync(out.fileno())
                             capture_proof.admit(retained,capture_proof.schedule(retained),tmp,0,0,
-                                                raster=d['geometry'],retained=True,stamp_path=stamp)
-                            tmp.replace(s.folder/'retained.bin');studio.fsync_directory(s.folder)
+                                                raster=d['geometry'],retained=not resolved,stamp_path=stamp)
+                            tmp.replace(s.folder/(name+'.bin'));studio.fsync_directory(s.folder)
                         finally:tmp.unlink(missing_ok=True)
                 else:
                     i=s.index-s.plan["rawStart"]
@@ -86,10 +93,9 @@ class RawFeed(studio.FrameFeed):
                         s.index+=1
                         return self.reply(204)
                 w,h=s.plan["width"],s.plan["height"]
-                tmp=s.folder/"raster.tmp"
                 with Image.open(io.BytesIO(base64.b64decode(d["jpeg"],validate=True))) as im:
                     if im.size!=(w,h):raise ValueError("Raw color dimensions mismatch")
-                    im.convert("RGB").save(tmp,format="PNG")
+                    im.convert("RGB").save(s.folder/f"{i:06d}.png")
                 if s.plan.get('controlData'):
                     with Image.open(io.BytesIO(base64.b64decode(d['depth'],validate=True))) as im:
                         if im.size!=(w,h):raise ValueError('Raw depth dimensions mismatch')
@@ -97,7 +103,6 @@ class RawFeed(studio.FrameFeed):
                         metres=(a[:,:,0]*256+a[:,:,1]).astype(np.float32)/1000
                     doc=d['geometry'];doc['index']=i
                     capture_control.write_frame(s.folder/'controls',i,doc,metres,w,h)
-                tmp.replace(s.folder/f"{i:06d}.png")
             s.index+=1
             return self.reply(204)
         except Exception as e:
@@ -105,12 +110,10 @@ class RawFeed(studio.FrameFeed):
             s.failed.set()
             return self.reply(500,str(type(e).__name__).encode())
 
-def raw_frames(data,plan,folder,start,count,width,height,stopped,guides=True,*,trace_indices=None,progress=None,preserve_owner_raster=False,retain_owner_ray=False):
+def raw_frames(data,plan,folder,start,count,width,height,stopped,guides=True,*,preserve_owner_raster=False,retain_owner_ray=False):
     folder.mkdir(exist_ok=True)
     replay=dict(plan,width=width,height=height,controlData="union-v1" if guides else None,rawReplay=True,rawStart=start,rawEnd=start+count)
-    # A raw comparison or clip extraction must not pay for the original
-    # full-resolution keyframe schedule or alter the accepted drape.
-    replay["traceIndices"]=trace_indices if trace_indices is not None else []
+    replay["traceIndices"]=[]
     if preserve_owner_raster:replay['preserveOwnerRaster']=True
     if retain_owner_ray:
         if not preserve_owner_raster or start!=0 or count!=1 or not capture_proof.retained_allowed(plan):
@@ -121,15 +124,10 @@ def raw_frames(data,plan,folder,start,count,width,height,stopped,guides=True,*,t
     with studio.feed(folder,replay,models,handler=RawFeed,data=data) as channel, tempfile.TemporaryDirectory(dir=folder,ignore_cleanup_errors=True) as profile, (folder/"raw-replay.log").open("ab") as log:
         cmd=[chrome,"--headless=new","--enable-logging=stderr","--no-first-run","--disable-extensions","--no-default-browser-check","--disable-sync","--disable-background-networking","--disable-background-timer-throttling","--disable-renderer-backgrounding","--enable-unsafe-swiftshader","--user-data-dir="+profile,f"http://127.0.0.1:{channel.server_port}/#"+channel.key]
         with studio.child(cmd,log) as browser:
-            last=0
             while channel.index<start+count:
                 if stopped():raise RuntimeError("Clip stopped")
                 if channel.failed.is_set() or browser.poll() is not None:raise ValueError("Recorded scene replay failed; see raw replay log")
-                if progress and channel.index>last:
-                    last=channel.index
-                    if progress(last):raise studio.Interrupted()
                 time.sleep(.2)
-    if trace_indices is not None:return  # Studio bundles verified ray PNGs alongside the controls.
     return capture_control.bundle(folder/'controls',dict(width=width,height=height,frames=count,fps=plan['fps'],depthSource='Raster camera true depth'),folder/'controls.zip') if guides else None
 
 def prepare(jobs,job):
@@ -209,11 +207,9 @@ def publish(jobs,job):
         recipe.update(controlsUsed=["depth"],appearanceSeedReceipt=job["referenceReceipt"],productionVideo=True,
                       appearanceAdapterStack=job.get("adapterStack"),appearancePrimaryModel=job.get("lora"),
                       appearanceTriggerPrefix=job.get("triggerPrefix",job.get("trigger","") if job.get("includeTrigger",True) else ""),
-                      appearanceGenerationPrompt=job.get("prompt"),
-                      appearanceCheckpointTrain=job.get("checkpointTrain"),appearanceCheckpointSteps=job.get("checkpointSteps"))
+                      appearanceGenerationPrompt=job.get("prompt"),appearanceCheckpointTrain=job.get("checkpointTrain"),appearanceCheckpointSteps=job.get("checkpointSteps"))
         if job.get("appearanceKeyframes"):
             recipe.update(appearanceKeyframes=True,keyframeReceipt=job["keyframeReceipt"],keyframeInferenceVerified=job.get("keyframeInferenceVerified",False))
-            recipe.update({k:job[k] for k in ("wanWindowPolicy","rayKeyframes","wanMemoryMode","wanOomFallback") if k in job})
     import inference_provenance as provenance
     recorded_job=job
     with contextlib.suppress(OSError,ValueError,KeyError,TypeError):recorded_job=jobs.read(key) or job

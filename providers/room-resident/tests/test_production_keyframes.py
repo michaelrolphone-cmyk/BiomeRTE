@@ -47,7 +47,8 @@ class Keyframes(unittest.TestCase):
                 z.writestr(f"pose/{i:06d}.json",json.dumps(dict(frame=i,width=64,height=96)))
                 b=io.BytesIO();Image.new("L",(64,96),i%200).save(b,format="PNG");z.writestr(f"depth/{i:06d}.png",b.getvalue())
         world=types.SimpleNamespace(db=db,lock=threading.RLock())
-        with patch.object(PhotoJobs,"ensure_worker"):self.assertTrue(auto.queue_ready(world,self.data))
+        with patch.object(PhotoJobs,"ensure_worker"),patch("photo_transform.executable"),patch("photo_transform.model_snapshot"):
+            self.assertTrue(auto.queue_ready(world,self.data))
         key=roll.items(db,uid)["autoPipelineJob"];job=jobs.read(key)
         self.assertTrue(job["appearanceKeyframes"]);self.assertTrue(job["productionVideo"]);self.assertEqual(job["frames"],count)
         return jobs,job
@@ -72,7 +73,7 @@ class Keyframes(unittest.TestCase):
             self.assertEqual(len(kwargs["scene_images"]),3)
             if job.get("sceneDescription"):return job
             return jobs.change(job["id"],sceneDescription="neutral scene",prompt="identity token, neutral scene")
-        def child(jobs,job,args,folder):
+        def child(jobs,job,args,folder,*,resource_profile=None):
             calls.append(args)
             dest=Path(args[args.index("--output")+1]);i=int(dest.name.split(".")[0])
             Image.new("RGB",(job["width"],job["height"]),(i%200,30,60)).save(dest)

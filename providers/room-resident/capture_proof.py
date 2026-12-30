@@ -143,7 +143,14 @@ def receipt(work,plan):
         with (folder/f'{ordinal:06d}{ext}').open('rb') as f:
             if hashlib.file_digest(f,'sha256').hexdigest()!=ray['sha256']:
                 raise ValueError('Ray output differs from physical receipt')
-        rows.append(dict(row,renderMs=ray['renderMs'],sha256=ray['sha256']))
+        stages={}
+        if _number(ray.get('workerSetupMs')):stages['workerSetupMs']=ray['workerSetupMs']
+        if isinstance(ray.get('rayStages'),dict):
+            stages['rayStages']={k:v for k,v in ray['rayStages'].items()
+                                 if k in ('meshBuilds','meshUpdates','meshReuses','materialBuilds',
+                                          'transformUpdates','groomUpdates','importMs','traceMs','controlsMs','pixelReuse')
+                                 and (_number(v) or isinstance(v,bool))}
+        rows.append(dict(row,renderMs=ray['renderMs'],sha256=ray['sha256'],**stages))
     incomplete=any(r['status']=='incomplete' for r in rows)
     reason={}
     if incomplete:
@@ -169,7 +176,11 @@ def validate_result(plan,*,allow_retained_still=False):
         # original material snapshots. Verify against the saved output rows.
         source=result
         frames={r['frame']:r for r in result.get('frames',[])}
-        if not frames or sorted(frames)!=plan.get('rayKeyframes',[0]):
+        if plan.get('kind')=='video' and 'rayKeyframes' not in plan:
+            from native_video_test import keyframe_indices
+            expected=keyframe_indices(plan['frames'])
+        else:expected=plan.get('rayKeyframes',[0])
+        if not frames or sorted(frames)!=expected:
             raise ValueError('Missing retained physical exposures')
         plan=dict(plan,capturePhysical=source)
     else:

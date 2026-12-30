@@ -1,5 +1,5 @@
-// Offline shutter replay for the private renderer. Only raster passes need
-// WebGL. The Android framebuffer and chat history never enter the export.
+// Offline shutter replay for the private renderer. No WebGL context, Android
+// framebuffer, chat history, or browser storage participates in the export.
 import * as T from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {buildBody} from './body.js';
@@ -325,7 +325,12 @@ export async function encode(index,camera,focus,cast,lens,pose,reflectedPoses,re
       // Adjacent material groups on one mesh share all skinning and morphs.
       if(mesh!==bakedMesh){
         bakedMesh=mesh;
-        baked=bakeVertices(mesh);
+        // Mesh identity is meaningful only inside this immutable mount.
+        baked=cast.ownerBuffers?.get(mesh);
+        if(!baked){
+          baked=bakeVertices(mesh);
+          cast.ownerBuffers?.set(mesh,baked);
+        }
       }
       const {position,normal}=baked;
       if(!index&&part.character){
@@ -420,7 +425,7 @@ export function projectReflections(points,camera,mirrors,width,height){
   return result;
 }
 
-export async function createStudio(job,load,{retainStill=null,warmOwner=false}={}){
+export async function createStudio(job,load,{nativeContact=null,retainStill=null,warmOwner=false}={}){
   if(!Number.isSafeInteger(job.frames)||job.frames<1||!Number.isFinite(job.fps)||job.fps<=0 ||
      !(warmOwner?['room','follow','eyes','phone','front','rear']:job.capturePhysical&&job.variant==='view-capture'?['room','follow','eyes','phone']:['front','rear']).includes(job.lens)||!Number.isFinite(job.state?.clock))throw Error('Invalid shutter');
   job=structuredClone(job);
@@ -431,7 +436,7 @@ export async function createStudio(job,load,{retainStill=null,warmOwner=false}={
   const renderer=job.rawReplay?new T.WebGLRenderer({antialias:false,alpha:false}):null;
   if(renderer)scene.background=new T.Color(0x35292a);
   const room=buildBedroom(scene,renderer||{shadowMap:{},domElement:{dataset:{}}},{legacy:!job.state.objects,inventory:job.state.roomInventoryVersion==='college-v1'});
-  const body=buildBody(scene,{capture:true});
+  const body=buildBody(scene,{nativeContact,capture:!!job.capturePhysical});
   // The live checkpoint traverses the actual eye and phone cameras. Attach
   // matching children before enrolling the private rig, in the same order.
   let replay;
@@ -448,7 +453,11 @@ export async function createStudio(job,load,{retainStill=null,warmOwner=false}={
   // Legacy recipes use timeline replay. Geometry deltas are relative
   // to the previous packet sent to Cycles, including across skipped frames.
   const rays=new Map((job.traceIndices??[]).map((frame,ordinal)=>[frame,ordinal]));
-  let cast,next=0,busy=false,mounted=false;
+  let cast,next=0,busy=false,mounted=false,ownerProof=null;
+  let mount=job.capturePhysical;
+  // All cached vertex buffers belong to one restored shutter, one
+  // refinement state and one mesh. A camera change affects projection only.
+  let ownerBuffers=new WeakMap(),ownerUses=0;
   return {
     async warm(){
       if(!warmOwner||mounted||busy)throw Error('Invalid owner source mount');
@@ -456,10 +465,34 @@ export async function createStudio(job,load,{retainStill=null,warmOwner=false}={
       try{await replay(0,{retainedOnly:true});scene.updateMatrixWorld(true);mounted=true;}
       finally{busy=false;}
     },
+    async remount(manifest){
+      if(!warmOwner||!mounted||busy)throw Error('Owner source unavailable');
+      busy=true;
+      try{
+        await replay(0,{retainedOnly:true,ownerManifest:manifest});
+        scene.updateMatrixWorld(true);
+        mount=manifest;
+        ownerProof=null;ownerUses=0;
+        ownerBuffers=new WeakMap();
+      }finally{busy=false;}
+    },
+    async refineOwner(digest){
+      if(!warmOwner||!mounted||busy||digest!==(mount.frames[0].canonicalDigest??mount.frames[0].digest))
+        throw Error('Owner refinement source changed');
+      if(ownerProof)return;
+      busy=true;
+      try{
+        const {proof}=await replay(0,{ownerManifest:mount});
+        if(proof?.status!=='resolved'||proof.digest!==digest)throw Error('Unresolved owner source');
+        ownerProof=proof;
+        ownerBuffers=new WeakMap();
+        scene.updateMatrixWorld(true);
+      }finally{busy=false;}
+    },
     async ownerFrame(shotJob){
       if(!warmOwner||!mounted||busy)throw Error('Owner source not mounted');
-      const source=job.capturePhysical.frames[0],ref=shotJob.capturePhysical.frames[0],shot=ref.camera;
-      if(shotJob.ownerSourceDigest!==source.digest||shotJob.portraitDigest!==job.portraitDigest||
+      const source=mount.frames[0],ref=shotJob.capturePhysical.frames[0],shot=ref.camera;
+      if(shotJob.ownerSourceDigest!==(source.canonicalDigest??source.digest)||shotJob.portraitDigest!==job.portraitDigest||
          ref.clock!==source.clock||ref.capturedAt!==source.capturedAt||ref.portraitDigest!==source.portraitDigest||
          ref.roomRevision!==source.roomRevision||ref.frame!==0||ref.sourceFrame!==0||
          shotJob.lens!==shot.lens||shot.matrix.length!==16||!shot.matrix.every(Number.isFinite))
@@ -479,10 +512,13 @@ export async function createStudio(job,load,{retainStill=null,warmOwner=false}={
         withObserverCutaway(cutaway,()=>{freshCast={...inventory(scene,body,room),video:false}});
         const points=body.posePoints(),pose=projectPose(points,camera,shotJob.width,shotJob.height);
         const reflections=projectReflections(points,camera,freshCast.parts.filter(p=>p.mesh.isReflector).map(p=>p.mesh),shotJob.width,shotJob.height);
-        const proof={version:1,status:'incomplete',requestId:shotJob.capturePhysical.requestId,
+        const proof={version:1,status:ownerProof?'resolved':'incomplete',requestId:shotJob.capturePhysical.requestId,
           frame:0,sourceFrame:0,clock:ref.clock,capturedAt:ref.capturedAt,digest:ref.digest,
-          material:{status:'retained-source'},contact:{status:'retained-source'},reused:true,
-          refinementMs:performance.now()-start};
+          material:ownerProof?.material??{status:'retained-source'},contact:ownerProof?.contact??{status:'retained-source'},
+          reused:ownerProof?ownerUses>0:true,canonicalDigest:source.canonicalDigest??source.digest,
+          refinementMs:ownerProof?(ownerUses?0:ownerProof.refinementMs):performance.now()-start};
+        if(ownerProof)ownerUses++;
+        freshCast.ownerBuffers=ownerBuffers;
         const ray=await encode(0,camera,shot.focus,freshCast,shot.lens,pose,reflections,proof);
         const packet=await captureViewBuffers(renderer,scene,camera,shotJob.width,shotJob.height,paint=>withObserverCutaway(cutaway,paint));
         const raster=JSON.stringify({...packet,geometry:{pose,reflectedPoses:reflections,camera:{lens:shot.lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,near:camera.near,far:camera.far,focus:shot.focus}}});
@@ -516,7 +552,7 @@ export async function createStudio(job,load,{retainStill=null,warmOwner=false}={
           camera.near=shot.near;camera.far=shot.far;camera.fov=shot.fov;
           focus=shot.focus;
         }else{
-          body.update(state,state.clock);
+          if(nativeContact)await body.updateAsync(state,state.clock);else body.update(state,state.clock);
           room.update(state);
           focus=setLens(camera,body,state);
         }

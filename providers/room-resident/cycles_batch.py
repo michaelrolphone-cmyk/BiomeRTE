@@ -53,6 +53,7 @@ def portrait_finish(folder, plan):
 
 
 def main(folder):
+    setup = time.monotonic()
     from cycles_scene import Studio
     plan=json.loads((folder/'plan.json').read_bytes())
     frames=plan['frames']
@@ -78,6 +79,8 @@ def main(folder):
         import remote_cycles
         resume_until=max(resume_until,remote_cycles.verify_ray_resume(folder,plan))
     physical=set(plan.get('rayKeyframes',plan.get('capturePhysical',{}).get('indices',[0]))) if 'capturePhysical' in plan else set()
+    setup_ms=(time.monotonic()-setup)*1000
+    previous=None
     for i in range(frames):
         source=folder/f'{i}.bin'
         # The parent supervises producer failure, process exit and cancellation.
@@ -85,23 +88,38 @@ def main(folder):
         while not source.exists():
             time.sleep(.12)
         dest=folder/f'{i:06d}{ext}'
+        frame=plan['rayKeyframes'][i] if 'rayKeyframes' in plan else i
+        proof=None
+        if frame in physical:
+            proof=json.loads((folder/f'{i}.physical.json').read_bytes())
+            capture=plan['capturePhysical']
+            row=capture['frames'][frame]
+            if (proof['frame']!=frame or proof['requestId']!=capture['requestId'] or
+                    any(row[k]!=proof[k] for k in ('frame','sourceFrame','clock','capturedAt','digest'))):
+                raise ValueError('Cycles shutter identity mismatch')
         if i < resume_until:
-            scene.apply_frame(source,i)
+            scene.apply_frame(source,i,proof=proof)
         else:
             tmp=folder/('frame'+ext)
             started=time.monotonic()
-            if plan.get('controlData'):
-                scene.render(source,tmp,i,controls=folder/'controls')
-            else:
-                scene.render(source,tmp,i)
-            frame=plan['rayKeyframes'][i] if 'rayKeyframes' in plan else i
-            if frame in physical:
+            identity=held=None
+            if proof and proof['status']=='resolved' and not plan.get('controlData'):
+                identity=tuple(proof[k] for k in ('requestId','digest','sourceFrame','clock','capturedAt'))
+                if previous and proof['reused'] and identity==previous[0]:
+                    held=previous[1:]
+            controls=folder/'controls' if plan.get('controlData') else None
+            scene.render(source,tmp,i,controls=controls,proof=proof,held=held)
+            previous=None
+            if proof:
                 # Time only the actual Cycles exposure, excluding queue, replay,
                 # refinement, rendering of other frames, and video encoding.
                 elapsed=(time.monotonic()-started)*1000
-                proof=json.loads((folder/f'{i}.physical.json').read_bytes())
                 measured=dict(geometrySha256=proof['geometrySha256'],renderMs=elapsed,
+                              workerSetupMs=setup_ms if i==resume_until else 0.,
+                              rayStages=scene.frame_stats,
                               sha256=hashlib.sha256(tmp.read_bytes()).hexdigest())
+                if identity:
+                    previous=(identity,dest,measured['sha256'])
                 marker=folder/'render.tmp'
                 marker.write_text(json.dumps(measured,allow_nan=False))
                 marker.replace(folder/f'{i}.render.json')
