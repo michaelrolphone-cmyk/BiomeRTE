@@ -835,11 +835,58 @@ def prepare_scene_description(jobs,job,*,priority=False,scene_images=None):
     prompt=effective_prompt(combined,job.get("trigger",""),job.get("includeTrigger",True))
     return jobs.change(key,sceneDescription=description,prompt=prompt,stage="Scene described; waiting for MFLUX")
 
+def local_photo_grid(width,height):
+    # MFLUX Z-Image's latent grid rounds each requested side down to 16.
+    # Keep the gallery's requested dimensions independent of the model grid.
+    if type(width) is not int or type(height) is not int or min(width,height)<16:
+        raise ValueError("Invalid local photo dimensions")
+    return width//16*16,height//16*16
+
+
+def local_photo_inputs(jobs,job,path,source,*,controls=False):
+    """Prepare explicit grid-aligned model inputs without altering the capture."""
+    from PIL import Image,ImageOps
+    width,height=local_photo_grid(job["width"],job["height"])
+    desired=(job["width"],job["height"])
+    source=Path(source)
+    prepared={"image":source}
+    if controls:prepared.update(depth=path/"depth.png",pose=path/"pose.png")
+    if (width,height)!=desired:
+        for kind,original in list(prepared.items()):
+            target=path/("inference-"+kind+(".jpg" if kind=="image" else ".png"))
+            with Image.open(original) as im:
+                rgb=im.convert("RGB")
+                fitted=ImageOps.fit(rgb,(width,height),method=Image.Resampling.LANCZOS)
+                tmp=target.with_name("."+target.name+".tmp")
+                fitted.save(tmp,format="JPEG" if kind=="image" else "PNG",**({"quality":95} if kind=="image" else {}))
+                os.replace(tmp,target)
+            prepared[kind]=target
+    jobs.change(job["id"],inferenceWidth=width,inferenceHeight=height,inferenceGrid=16)
+    return dict(job,width=width,height=height),prepared
+
+
+def output_photo_rgb(image,job,*,legacy_grid_recovery=False):
+    """Only exact intended size or an explicitly recorded MFLUX grid is valid."""
+    from PIL import Image,ImageOps
+    desired=(job["width"],job["height"]);rgb=image.convert("RGB")
+    if rgb.size==desired:return rgb,None
+    if job.get("executionBackend","local")!="local" or job.get("transformKind")=="video":
+        raise ValueError("Unexpected MFLUX output dimensions")
+    grid=local_photo_grid(*desired)
+    recorded=(job.get("inferenceWidth"),job.get("inferenceHeight"))
+    if rgb.size!=grid or not (recorded==grid and job.get("inferenceGrid")==16 or legacy_grid_recovery):
+        raise ValueError("Unexpected MFLUX output dimensions")
+    # Uniformly scale and center-crop the few grid-rounding pixels; never
+    # stretch the image or modify the original PNG / shutter source.
+    return ImageOps.fit(rgb,desired,method=Image.Resampling.LANCZOS),{"method":"aspect-preserving-center-crop","inferenceWidth":grid[0],"inferenceHeight":grid[1],"outputWidth":desired[0],"outputHeight":desired[1]}
+
+
 def photo_resource_profile(job):
     """Exact configuration fingerprint for the isolated photo subprocess."""
     if job.get("transformKind")=="video":return None
     from model_runtime import workload_profile
     settings={k:job.get(k) for k in ("width","height","steps","strength","model","useControls","adapterStack","checkpointSteps","depthStrength","poseStrength")}
+    settings["width"],settings["height"]=local_photo_grid(job["width"],job["height"])
     settings["snapshot"]=str(model_snapshot())
     settings["promptBytes"]=len(job.get("prompt","").encode("utf-8"))
     return workload_profile("photo",settings)
@@ -859,12 +906,13 @@ def render_result(jobs,job):
         python=Path(executable("mflux-generate-z-image-turbo")).resolve().parent/"python"
         model_path=model_snapshot()
         actual_prompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True))
+        inference,prepared=local_photo_inputs(jobs,job,path,path/"input.jpg",controls=True)
         layers=hf_loras.layers(path,job,adapter)
         import inference_provenance as provenance
-        provenance.capture_local_execution(path,dict(job,prompt=actual_prompt),model_path,layers,python,guidance=0.,scheduler="linear")
+        provenance.capture_local_execution(path,dict(inference,prompt=actual_prompt),model_path,layers,python,guidance=0.,scheduler="linear")
         args=[str(python),str(Path(__file__).with_name("mflux_control_transform.py")),"--model",str(model_path),"--prompt",actual_prompt,
-              "--seed",str(job["seed"]),"--steps",str(job["steps"]),"--width",str(job["width"]),"--height",str(job["height"]),
-              "--image",str(path/"input.jpg"),"--strength",str(job["strength"]),"--depth",str(path/"depth.png"),"--pose",str(path/"pose.png"),
+              "--seed",str(job["seed"]),"--steps",str(job["steps"]),"--width",str(inference["width"]),"--height",str(inference["height"]),
+              "--image",str(prepared["image"]),"--strength",str(job["strength"]),"--depth",str(prepared["depth"]),"--pose",str(prepared["pose"]),
               "--depth-strength",str(job["depthStrength"]),"--pose-strength",str(job["poseStrength"]),"--output",str(path/"result.png")]
         for file,scale in layers:args.extend(["--lora",file,str(scale)])
         run_child(jobs,job,args,path,resource_profile=photo_resource_profile(job));return
@@ -877,12 +925,15 @@ def render_rgb_image(jobs,job,source,result,adapter,*,resource_profile=None):
     model_path=model_snapshot()
     runner=executable("mflux-generate-z-image-turbo")
     layers=hf_loras.layers(path,job,adapter)
+    inference=job
     if job.get("transformKind")!="video":
+        inference,prepared=local_photo_inputs(jobs,job,path,source)
+        source=prepared["image"]
         import inference_provenance as provenance
-        provenance.capture_local_execution(path,dict(job,prompt=prompt),model_path,layers,runner)
+        provenance.capture_local_execution(path,dict(inference,prompt=prompt),model_path,layers,runner)
     args=[runner,"--model",str(model_path),"--base-model","z-image-turbo",
           "--quantize","4","--prompt",prompt,"--seed",str(job["seed"]),"--steps",str(job["steps"]),
-          "--width",str(job["width"]),"--height",str(job["height"]),"--image",str(source),str(job["strength"]),
+          "--width",str(inference["width"]),"--height",str(inference["height"]),"--image",str(source),str(job["strength"]),
           "--mlx-cache-limit-gb","2","--no-exif","--output",str(result)]
     for file,scale in layers:args.extend(["--lora",file,str(scale)])
     run_child(jobs,job,args,path,resource_profile=resource_profile)
@@ -935,16 +986,15 @@ def keyframe_session(jobs,job,adapter,check,*,pinned=None):
                     child.wait()
             with contextlib.suppress(BrokenPipeError):child.stdin.close()
 
-def publish(jobs,job):
+def publish(jobs,job,*,legacy_grid_recovery=False):
     if job.get("transformKind")=="video":
         import video_transform
         return video_transform.publish(jobs,job)
     from PIL import Image
-    key=job["id"];path=jobs.folder(key);source=path/"result.png"
+    key=job["id"];job=jobs.read(key) or job;path=jobs.folder(key);source=path/"result.png"
     master=roll.gallery(jobs.data)/(key+".jpg");poster=roll.gallery(jobs.data)/(key+".poster.jpg")
     with Image.open(source) as image:
-        rgb=image.convert("RGB")
-        if rgb.size!=(job["width"],job["height"]):raise ValueError("Unexpected MFLUX output dimensions")
+        rgb,dimension_fit=output_photo_rgb(image,job,legacy_grid_recovery=legacy_grid_recovery)
         mp=path/"master.jpg";rgb.save(mp,quality=95)
         rgb.thumbnail((480,854));pp=path/"poster.jpg";rgb.save(pp,quality=90)
     pp.replace(poster);mp.replace(master)
@@ -957,6 +1007,8 @@ def publish(jobs,job):
     if "inferenceMs" in recorded_job:recipe["inferenceMs"]=recorded_job["inferenceMs"]
     for field in ("sourcePhysicalStatus","sourcePhysicalReason"):
         if field in recorded_job:recipe[field]=recorded_job[field]
+    if dimension_fit:recipe["dimensionFit"]=dimension_fit
+    if legacy_grid_recovery:recipe["outputRecoveredWithoutInference"]=True
     recipe["inferenceProvenance"]=provenance.freeze(jobs.data,key,recipe,recorded_job)
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         # The new post-processed image is an ordinary new camera-roll
@@ -965,7 +1017,46 @@ def publish(jobs,job):
         db.execute("INSERT OR IGNORE INTO photos(id,image,source) VALUES(?,?,?)",(key,poster.read_bytes(),"mflux"))
         db.execute("INSERT OR IGNORE INTO renders(id,created,recipe,status,completed,phone) VALUES(?,?,?,?,1,0)",
                    (key,job["created"],json.dumps(recipe,separators=(",",":")),"ready"))
-    jobs.change(key,status="complete",stage="Photorealistic copy saved as a new camera-roll photo",stepsCompleted=job["totalSteps"],resultId=key)
+    jobs.change(key,status="complete",stage="Photorealistic copy saved as a new camera-roll photo",stepsCompleted=job["totalSteps"],resultId=key,error="")
+
+def recover_saved_local_dimensions(jobs,key):
+    """Finalize a positively completed old local model output, never rerun it."""
+    from PIL import Image
+    import inference_provenance as provenance
+    check_id(key)
+    with (jobs.root/"worker.lock").open("a+") as guard:
+        fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        job=jobs.read(key);path=jobs.folder(key)
+        if job.get("status")=="complete":return job
+        if (job.get("status")!="failed" or job.get("error")!="ValueError: Unexpected MFLUX output dimensions"
+            or job.get("executionBackend","local")!="local" or job.get("transformKind")=="video"
+            or job.get("stopRequested") or job.get("localPhotoClaim") or job.get("photoRentalRequested")):
+            raise ValueError("Not an unclaimed completed local dimension failure")
+        source=job["sourceCaptureId"];check_id(source)
+        with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db:
+            if db.execute("SELECT status FROM renders WHERE id=?",(source,)).fetchone()!=("ready",):
+                raise ValueError("Original photo is not ready")
+            existing=db.execute("SELECT recipe,status FROM renders WHERE id=?",(key,)).fetchone()
+            if existing and (existing[1]!="ready" or json.loads(existing[0]).get("sourceCaptureId")!=source):
+                raise ValueError("Existing result identity differs")
+        log=(path/"run.log").read_text(errors="replace")
+        if ("Width and height should be multiples of 16. Rounding down." not in log
+            or "Image saved successfully at: "+str(path/"result.png") not in log
+            or job["totalSteps"] not in provenance._log_evidence(path,"run.log")["completedDenoiseCounts"]):
+            raise ValueError("No completed local inference receipt")
+        execution=json.loads((path/"inference-execution.json").read_text())
+        wanted={"jobId":key,"backend":"local","width":job["width"],"height":job["height"],
+                "seed":job["seed"],"configuredSteps":job["steps"],"strength":job["strength"]}
+        if execution.get("jobId")!=key or not any(all(row.get(k)==v for k,v in wanted.items()) for row in execution.get("executions",[])):
+            raise ValueError("Saved inference configuration differs")
+        with Image.open(path/"result.png") as im:
+            if im.format!="PNG" or im.size!=local_photo_grid(job["width"],job["height"]):
+                raise ValueError("Saved inference size differs")
+            im.verify()
+        with Image.open(path/"input.jpg") as im:im.verify()
+        publish(jobs,job,legacy_grid_recovery=True)
+        return jobs.read(key)
+
 
 def worker(data,mode="normal"):
     # The yield exception is needed only by a worker, not by clients importing
@@ -1116,4 +1207,9 @@ def worker(data,mode="normal"):
                         if trainer.resume_after_checkpoint_test(job["checkpointTrain"],key,pending[0]["id"] if pending else None):break
                         time.sleep(.5)
 
-if __name__=="__main__":worker(Path(sys.argv[1]),sys.argv[2] if len(sys.argv)>2 else "normal")
+if __name__=="__main__":
+    if len(sys.argv)>3 and sys.argv[2]=="finalize-local-dimensions":
+        jobs=PhotoJobs(Path(sys.argv[1]))
+        for key in sys.argv[3:]:
+            j=recover_saved_local_dimensions(jobs,key);print(json.dumps({"id":key,"status":j["status"],"resultId":j.get("resultId")}),flush=True)
+    else:worker(Path(sys.argv[1]),sys.argv[2] if len(sys.argv)>2 else "normal")
