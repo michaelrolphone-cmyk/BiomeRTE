@@ -236,6 +236,16 @@ def inference_view(mind,depth):
         if (ident in recent or r.get('continuation')) and not r.get('retired'):
             if r.get('continuation'):base['continuation']=r['continuation']
             section=active if ident in recent else reminders
+            # Some old unselected records contain only the literal boolean
+            # text "true" as a continuation, with no source, plan or outcome.
+            # Keep the intention itself accessible; repeatedly injecting its
+            # unverified premises is not evidence or a substantive reminder.
+            if (section is reminders and not base['sources'] and not r.get('plan')
+                    and not r.get('outcomes') and r.get('continuation') in (True,'true')):
+                base.pop('description',None)
+                base.pop('continuation',None)
+                base['contextLookupId']='intention:'+ident
+                base['provenance']='Unselected personal intention with no linked source or outcome; full authored wording available by explicit recall.'
             section.append(base)
         else:
             history.append(base)

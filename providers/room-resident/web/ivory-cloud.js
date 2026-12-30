@@ -702,7 +702,11 @@ export function patternWear(sim){
               return local;
             };
             const staticAudit=()=>{
-              const local=focus(),audit=auditOutfit(ms,seams,surfaceTriangles(local),{collectSites:true});
+              const local=focus(),audit=auditOutfit(ms,seams,surfaceTriangles(local),{collectSites:true,patchSpacing:policy.spacingM/2});
+              // A local disk certificate is only a geometric proof for
+              // this actual trial. Failed patches and cross-patch pairs
+              // still run the original exact intersection predicate.
+              report.fittedSelfCertificate=audit.patchCertificate;
               if(local.originalFaces)for(const pair of audit.examples.body)pair.b[1]=local.originalFaces[pair.b[1]];
               return audit;
             };
