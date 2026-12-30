@@ -140,6 +140,12 @@ class FieldAuthor(unittest.TestCase):
                 for expected in ("Write conversationally.", "Use vivid language.", "Natural phrasing.", "Prefer plain words."):
                     self.assertIn(expected, guide["content"])
                 self.assertNotIn("Unrelated instructions.", guide["content"])
+                for statement in ("request to compose its literal field value, not to operate a device",
+                                  "native wrapper attempts to write exactly that value",
+                                  "those verbs in the goal or purpose describe its work, not yours",
+                                  "You do not need device access or someone to type for you",
+                                  "detail necessary to compose the actual field value is missing"):
+                    self.assertIn(statement, guide["content"])
                 context = json.loads(observation["content"])
                 self.assertEqual(context["fieldRequest"], req)
                 self.assertEqual(context["decisionEvidence"]["android"]["focusWindow"], "example-window")
