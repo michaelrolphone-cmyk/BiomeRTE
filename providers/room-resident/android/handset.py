@@ -376,7 +376,7 @@ def verify_window(adb,state,component,*,command=None,evidence=None):
     The caller must separately enforce owner/model input permissions."""
     stream=getattr(getattr(adb,"__self__",None),"capture_stream",None)
     if not stream or not state.get("focusWindow"):raise Declined("Focused Android window unavailable")
-    try:capture=stream.take(__import__("time").monotonic())
+    try:capture=stream.verify_frame(__import__("time").monotonic())
     except (EOFError,OSError,RuntimeError,ValueError) as exc:raise Declined("Focused Android window unavailable") from exc
     if capture[0]!=component or not capture[4]:raise Declined("Android focused window changed")
     fresh=observation(adb,component,None,capture=capture)

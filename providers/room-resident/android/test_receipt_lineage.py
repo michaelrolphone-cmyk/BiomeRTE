@@ -17,9 +17,16 @@ class ReceiptLineage(unittest.TestCase):
     def test_stream_packet_carries_same_lineage_and_does_not_change_action_args(self):
         q=bridge.Handset('test','play','emulator-5580');self.addCleanup(q.worker.shutdown)
         q.refresh_at=float('inf');q.inventory=['example'];q.receipt={'id':'one','ok':True}
-        q.capture_stream=Mock();q.capture_stream.take.return_value=('example/.A',720,1280,b'',b'')
+        q.capture_stream=Mock();q.capture_stream.synchronize.return_value=1
+        from live_capture import Frame
+        before=Frame(('example/.A',720,1280,b'',b'\xff\xd8pixel\xff\xd9'))
+        after=Frame(tuple(before));after.sync_generation=1
+        q.capture_stream.take.side_effect=[before,after]
         with patch.object(bridge,'call',return_value=(200,{},b'{}')) as call,patch.object(handset,'observation',return_value={'package':'example','sensitive':False,'blocked':'','view':'a'*64}):
-            q.acknowledge();q.poll()
-            q.capture_stream.take.assert_called_once_with(q.after_input)
+            q.acknowledge();q.receipt_barrier["job"].result(timeout=2);q.poll()
+            q.capture_stream.take.assert_called_once_with()
             payload=call.call_args.args[3];size=int.from_bytes(payload[:4],'big')
+            self.assertIsNone(json.loads(payload[4:4+size])['afterReceipt'])
+            q.poll();payload=call.call_args.args[3];size=int.from_bytes(payload[:4],'big')
             self.assertEqual(json.loads(payload[4:4+size])['afterReceipt'],'one')
+            q.acknowledge();q.capture_stream.synchronize.assert_called_once()

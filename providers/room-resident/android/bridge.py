@@ -282,6 +282,7 @@ class Handset:
         self.pending = False
         self.issuing = None
         self.last_observed_receipt = None
+        self.receipt_barrier = None
         self.bridge_instance = uuid.uuid4().hex
         self.last_operation = None
         self.lifecycle = None
@@ -402,9 +403,42 @@ class Handset:
             self.receipt=None
             self.last_operation=None
         else:
-            self.last_observed_receipt=self.receipt["id"]
-        self.after_input=time.monotonic()
+            self.begin_receipt_barrier(self.receipt["id"])
         self.pending = False
+
+    def begin_receipt_barrier(self,uid):
+        # A repeated receipt or duplicate command cannot create another marker.
+        pending=self.receipt_barrier
+        if self.last_observed_receipt==uid or (pending and pending["id"]==uid):return
+        stream=getattr(self,"capture_stream",None)
+        if not stream:
+            self.last_observed_receipt=uid
+            self.receipt_barrier=None
+            return
+        self.receipt_barrier=dict(id=uid,after=time.monotonic(),stream=None,job=None)
+        self.arm_receipt_barrier(stream)
+
+    def arm_receipt_barrier(self,stream):
+        pending=self.receipt_barrier
+        if pending and pending["stream"] is not stream:
+            pending.update(stream=stream,job=self.worker.submit(stream.synchronize,time.monotonic()))
+
+    def correlate_receipt(self,stream,capture,*,snapshot_started=None):
+        pending=self.receipt_barrier
+        if not pending:return
+        if stream is None:
+            # Only a checked snapshot begun after the ACK can replace a
+            # retired stream's independent marker.
+            if snapshot_started is None or snapshot_started<=pending["after"]:return
+        else:
+            self.arm_receipt_barrier(stream)
+            job=pending["job"]
+            if not job or not job.done() or not capture[4]:return
+            try:generation=job.result()
+            except (EOFError,OSError,RuntimeError,ValueError):return
+            if type(generation) is not int or getattr(capture,"sync_generation",0)<generation:return
+        self.last_observed_receipt=pending["id"]
+        self.receipt_barrier=None
 
     def confirm_launch(self, package):
         # am start can return success while the launcher, chooser or a login
@@ -418,6 +452,65 @@ class Handset:
             if active.partition("/")[0] == package:
                 return
         raise handset.Declined("Requested app is not in the foreground. Check the screen.")
+
+    def verify_command(self,cmd,state,component,interaction_validation):
+        handset.validate(cmd,state)
+        if state.get("focusWindow"):
+            if cmd.get("interactionProof"):
+                interaction_validation.update(status="rejected",reason="Fresh native window proof not established",
+                    selectedView=cmd["interactionProof"].get("observedView"),currentView=state.get("view"))
+            handset.verify_window(self.adb,state,component,command=cmd,evidence=interaction_validation)
+        elif cmd.get("interactionProof"):
+            raise handset.Declined("Focused Android window unavailable for visual interaction proof")
+        elif component != handset.focus(self.adb):
+            raise handset.Declined("Android foreground changed")
+
+    def streaming_receipt(self,cmd,state,component):
+        # Validate the actual paired window and issue the one admitted input
+        # independently of the public frame publisher.
+        uid=cmd["id"];target=cmd.get("target");validation={};evidence={};started=False
+        begin=time.monotonic();validated=None;refresh=False
+        try:
+            self.verify_command(cmd,state,component,validation)
+            if target in ("tap","hold","swipe") and "input" in cmd:
+                points=[list(map(int,handset.position(cmd["input"],suffix,state)))
+                        for suffix in (("", "2") if target=="swipe" else ("",))]
+                evidence.update(touchPixels=points,displaySize=[state["width"],state["height"]])
+            validated=time.monotonic()
+            if target=="install":
+                package=cmd["input"].get("package")
+                if self.physical or not catalog or package not in state["catalog"]:
+                    raise handset.Declined("Not in the phone catalog")
+                started=True
+                if catalog.install(package,self.adb) is False:raise handset.Declined("Install declined")
+                refresh=True
+            else:
+                started=True
+                result=self.perform_input(cmd,state)
+                if isinstance(result,dict):
+                    if result.get("editorVerified") is True:
+                        evidence.update({k:result[k] for k in
+                            ("editorVerified","editorId","editorOperationId","editorTextDigest")})
+                elif result:self.confirm_launch(result)
+                refresh=state.get("package")==handset.PLAY or result==handset.PLAY
+            receipt=dict(id=uid,ok=True,**evidence)
+        except handset.Uncertain as error:
+            receipt=dict(id=uid,ok=False,uncertain=True,error=str(error),**evidence)
+        except handset.Declined as error:
+            receipt=dict(id=uid,ok=False,inputStarted=started,error=str(error),**evidence)
+            if started and target not in ("type","replace"):receipt["uncertain"]=True
+        except (OSError,RuntimeError,subprocess.TimeoutExpired):
+            receipt=dict(id=uid,ok=False,inputStarted=started,retryableBeforeInput=not started,
+                         uncertain=started,transportInterrupted=True,error="Android input transport interrupted",**evidence)
+        except (TypeError,KeyError,ValueError):
+            receipt=dict(id=uid,ok=False,inputStarted=started,error="Android input failed. Check the screen.",**evidence)
+        if validation:receipt["interactionValidation"]=validation
+        end=time.monotonic()
+        # Only operation timing metadata; never typed strings, URLs or pixels.
+        print("Android input timing "+json.dumps(dict(id=uid,target=target,ok=receipt["ok"],
+            started=started,validationSeconds=(validated or end)-begin,nativeSeconds=end-validated if validated else 0,
+            totalSeconds=end-begin),separators=(",",":")),flush=True)
+        return dict(receipt=receipt,refresh=refresh)
 
     def dispatch(self, cmd, state, component, *, streaming=False):
         # Older resident revisions may emit an unsolicited foreground return.
@@ -443,19 +536,13 @@ class Handset:
                 self.receipt=dict(id=uid, ok=False, error="Another Android installation is still running")
                 self.acknowledge()
             return
+        if streaming and self.mode in ("play","physical") and getattr(self,"capture_stream",None):
+            self.issuing=(uid,self.worker.submit(self.streaming_receipt,cmd,state,component),{})
+            return
         input_started=False
         interaction_validation={}
         try:
-            handset.validate(cmd, state)
-            if state.get("focusWindow"):
-                if cmd.get("interactionProof"):
-                    interaction_validation.update(status="rejected",reason="Fresh native window proof not established",
-                        selectedView=cmd["interactionProof"].get("observedView"),currentView=state.get("view"))
-                handset.verify_window(self.adb,state,component,command=cmd,evidence=interaction_validation)
-            elif cmd.get("interactionProof"):
-                raise handset.Declined("Focused Android window unavailable for visual interaction proof")
-            elif component != handset.focus(self.adb):
-                raise handset.Declined("Android foreground changed")
+            self.verify_command(cmd,state,component,interaction_validation)
             if cmd.get("target") == "install":
                 package = cmd["input"].get("package")
                 if self.physical or not catalog or package not in state["catalog"]:
@@ -542,8 +629,13 @@ class Handset:
         if self.issuing and self.issuing[1].done():
             uid,job,evidence=self.issuing
             try:
-                if job.result()==handset.PLAY:self.refresh_at=0
-                self.receipt=dict(id=uid,ok=True,**evidence)
+                result=job.result()
+                if isinstance(result,dict) and "receipt" in result:
+                    self.receipt=result["receipt"]
+                    if result.get("refresh"):self.refresh_at=0
+                else:
+                    if result==handset.PLAY:self.refresh_at=0
+                    self.receipt=dict(id=uid,ok=True,**evidence)
             except handset.Declined as exc:
                 self.receipt=dict(id=uid,ok=False,uncertain=True,error=str(exc),**evidence)
             except (OSError,RuntimeError,ValueError,subprocess.TimeoutExpired):
@@ -596,7 +688,7 @@ class Handset:
             self.refresh_at = time.monotonic() + 20
         if stream:
             try:
-                capture=stream.take(getattr(self,"after_input",0))
+                capture=stream.take()
             except EOFError:
                 # A warmed stream may fail long after its launch cooldown.
                 # Retire it first, establish a new recovery window measured
@@ -617,6 +709,7 @@ class Handset:
                          catalog=catalog.apps() if catalog else [])
             self.app_identity_inventory.update(state,self.inventory,self.inventory_generation)
             if state["package"]==handset.PLAY:self.refresh_at=min(self.refresh_at,time.monotonic()+3)
+            self.correlate_receipt(stream,capture)
             reply=self.publish_play(state,frame)
             cmd=reply.get("command")
             ticket=reply.get("ownerPreview")
@@ -629,16 +722,14 @@ class Handset:
                     finally:self.after_input=time.monotonic()+.08
                 else:
                     call(self.token,"POST","/api/owner-preview",capture[4],"image/jpeg",view=ticket)
-            if cmd:
-                try:self.dispatch(cmd,state,component,streaming=True)
-                finally:self.after_input=time.monotonic()
+            if cmd:self.dispatch(cmd,state,component,streaming=True)
             return
         return self.poll_snapshot()
 
     def poll_snapshot(self):
         component = handset.focus(self.adb)
         if component.startswith(handset.PLAY + "/"):self.refresh_at=min(self.refresh_at,time.monotonic()+3)
-        started=time.time()
+        started=time.time();started_mono=time.monotonic()
         png = self.capture() if component and not handset.authentication(component) else None
         state = handset.observation(self.adb, component, png)
         if handset.focus(self.adb) != component:
@@ -661,6 +752,7 @@ class Handset:
                 state["view"]=hashlib.sha256(("nodes/"+state["view"]).encode()).hexdigest()
         if paired:
             state.update(capturedAt=started,captureSource="checked-snapshot")
+            if frame is not None:self.correlate_receipt(None,None,snapshot_started=started_mono)
             cmd=self.publish_play(state,frame).get("command")
         else:
             cmd=self.post("/api/handset",state).get("command")

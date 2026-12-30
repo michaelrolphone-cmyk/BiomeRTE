@@ -366,14 +366,14 @@ class FocusedWindows(unittest.TestCase):
         capture=(component,720,1280,xml,b'\xff\xd8fixture\xff\xd9')
         state=handset.observation(phone.adb,component,None,capture=capture)
         self.assertEqual(state['focusWindow']['resumedPackage'],'org.example.launcher')
-        phone.capture_stream.take.return_value=capture
+        phone.capture_stream.verify_frame.return_value=capture
         self.assertEqual(handset.verify_window(phone.adb,state,component),component)
         public=phone_control.observation(dict(state,device='play',apps=[],catalog=[]))
         self.assertEqual(public['focusWindow']['package'],'com.android.systemui')
         self.assertEqual(public['focusWindow']['windowId'],22)
         self.assertNotIn('nativeComponent',public)
         changed=(component,720,1280,xml.replace(b'Wi-Fi',b'Bluetooth'),capture[4])
-        phone.capture_stream.take.return_value=changed
+        phone.capture_stream.verify_frame.return_value=changed
         with self.assertRaises(handset.Declined):handset.verify_window(phone.adb,state,component)
         bad=dict(state,focusWindow=dict(state['focusWindow'],package='org.example.launcher'),device='play',apps=[],catalog=[])
         with self.assertRaises(ValueError):phone_control.observation(bad)

@@ -40,6 +40,7 @@ class Frame(tuple):
     timing=None
     state=None
     reason=None
+    sync_generation=0
 
 
 def _read(stream,size):
@@ -136,6 +137,7 @@ class Capture:
         self.clock=StreamClock()
         self.sync_after=0
         self.sync_id=None
+        self.sync_generation=self.completed_sync=0
         self.superseded=0
         self.latest=None
         self.editor_latest=None
@@ -160,9 +162,14 @@ class Capture:
                     if data[0]=="@sync":
                         if data[3].decode().split()[1]==self.sync_id:
                             self.sync_id=None
-                            self.latest=None
+                            self.completed_sync=self.sync_generation
+                            self.lock.notify_all()
                         continue
                     now=time.monotonic()
+                    # Every packet following an acknowledged native marker is
+                    # independently identifiable. The marker never consumes
+                    # or invalidates the public publisher's current slot.
+                    data.sync_generation=self.completed_sync
                     if self.latest and self.latest[1][4]:
                         self.superseded+=1
                     if data[4]:
@@ -188,26 +195,42 @@ class Capture:
         # Do not hold the reader condition across a potentially blocking
         # stdin flush. Edit writes share only this separate writer lock.
         with self.lock:
-            if after<=self.sync_after:return
+            if after<=self.sync_after:return self.sync_generation
         with self.writer:
             with self.lock:
-                if after<=self.sync_after:return
+                if after<=self.sync_after:return self.sync_generation
                 if self.dead:raise EOFError("Android capture disconnected")
                 self.sync_after=after
                 self.sync_started=time.monotonic()
+                self.sync_generation+=1
+                generation=self.sync_generation
                 self.sync_id=ident=uuid.uuid4().hex
             try:
                 self.proc.stdin.write(f"sync {ident}\n".encode())
                 self.proc.stdin.flush()
             except (ValueError,OSError) as exc:
                 raise EOFError("Android capture synchronization failed") from exc
+            return generation
+
+    def verify_frame(self,after):
+        """Non-consuming native proof after an authenticated stream marker."""
+        generation=self.synchronize(after)
+        with self.lock:
+            ready=self.lock.wait_for(lambda:self.dead or (
+                self.editor_latest and self.editor_latest[0]>after and
+                getattr(self.editor_latest[1],"sync_generation",0)>=generation),timeout=3)
+            if self.dead or not ready:raise EOFError("Fresh Android input proof unavailable")
+            return self.editor_latest[1]
 
     def take(self,after=0):
-        if after:self.synchronize(after)
+        # Only publication consumes this slot. A proof on another thread is
+        # not a reason to stop publishing real, unmodified paired frames.
+        generation=self.synchronize(after) if after else 0
         with self.lock:
             lower=max(after,time.monotonic()-.35)
             ready=self.lock.wait_for(
-                lambda:self.dead or (not getattr(self,"sync_id",None) and self.latest and self.latest[0]>lower),timeout=3)
+                lambda:self.dead or (self.latest and self.latest[0]>lower and
+                    (not after or getattr(self.latest[1],"sync_generation",0)>=generation)),timeout=3)
             now=time.monotonic()
             age=now-(self.started if self.last_frame is None else self.last_frame)
             # Invalidate the old view promptly. Allow a cold Android process to
@@ -222,7 +245,7 @@ class Capture:
                 print(f"Play capture reset: {reason}, {age:.1f}s without a frame",flush=True)
                 raise EOFError("Android capture unavailable")
             if not ready:
-                if getattr(self,"sync_id",None) and now-self.sync_started>=limit:
+                if after and getattr(self,"sync_id",None) and now-self.sync_started>=limit:
                     raise EOFError("Android input synchronization interrupted")
                 return empty("unavailable","timeout")
             _,data=self.latest
@@ -240,7 +263,7 @@ class Capture:
             return stamp,data
 
     def selection(self,component):
-        data=self.take(time.monotonic()+.08)
+        data=self.verify_frame(time.monotonic()+.08)
         if data[0]!=component:raise handset.Declined("Editor changed")
         return data[3]
 

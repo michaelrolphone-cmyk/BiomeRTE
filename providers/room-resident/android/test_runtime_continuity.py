@@ -77,8 +77,21 @@ class RuntimeContinuity(unittest.TestCase):
             self.assertEqual(phone.receipt["touchPixels"],[[613,987]])
             self.assertTrue(phone.receipt["ok"])
             self.assertEqual(phone.receipt["interactionValidation"]["status"],"verified")
+            # A returned input ACK is not yet a correlated frame. The
+            # publisher kept taking ordinary frames without a blocking marker.
+            self.assertIsNone(phone.last_observed_receipt)
+            phone.capture_stream.take.assert_called_with()
+            phone.capture_stream.synchronize.return_value=1
+            # The marker request has already been submitted; set its actual
+            # result deterministically in the neutral fixture.
+            from concurrent.futures import Future
+            from live_capture import Frame
+            marker=Future();marker.set_result(1)
+            phone.receipt_barrier["job"]=marker
+            captured=Frame(("android/@window-4",720,1280,b"xml",b"jpeg"))
+            captured.sync_generation=1
+            phone.correlate_receipt(phone.capture_stream,captured)
             self.assertEqual(phone.last_observed_receipt,"a")
-            self.assertGreater(phone.capture_stream.take.call_args.args[0],0)
 
     def test_capture_runs_while_launcher_inventory_waits(self):
         phone=self.phone()

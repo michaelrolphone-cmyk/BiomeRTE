@@ -66,7 +66,7 @@ def stream(original, after, status="ok"):
     instance.lock = threading.Condition()
     instance.proc = Mock()
     instance.receipts = {}
-    instance.take = Mock(return_value=original)
+    instance.verify_frame = Mock(return_value=original)
     instance.editor_frame = Mock(side_effect=[(1, original), (3, after)])
 
     def write(data):
