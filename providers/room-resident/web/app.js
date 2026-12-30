@@ -1726,6 +1726,7 @@ async function observeRoom(){
   // do not identify their exact accepted scene and cannot safely replace it.
   // Resident eye/phone streams and native sensor timing remain independent.
   let cooldown=0,socketRetry=0;
+  const signedRelay=key==='signed-in-site';
   async function connected(useWS){
     const abort=new AbortController();
     let ws,ended=false,ready=false,timer,last,changing=false,pending,decoding=false;
@@ -1797,7 +1798,7 @@ async function observeRoom(){
     document.addEventListener('visibilitychange',stop);
     world.addEventListener('roomvisibility',stop);
     try{
-      activity(6500);
+      activity(signedRelay?2200:6500);
       if(useWS){
         ws=new WebSocket('wss://'+location.host+'/api/live');
         ws.binaryType='arraybuffer';
@@ -1810,7 +1811,7 @@ async function observeRoom(){
       }else{
         const c=controls();last=JSON.stringify(c);
         const r=await api('/api/observer',{method:'POST',signal:abort.signal,
-          headers:{'Content-Type':'application/json'},body:JSON.stringify({...c,waitForFrame:true,stream:true})});
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({...c,waitForFrame:true,stream:true,...(signedRelay?{window:13}:{})})});
         if(!r.headers.get('Content-Type')?.startsWith('application/x-room-stream')){
           await r.body?.cancel();return false;
         }
@@ -1835,7 +1836,15 @@ async function observeRoom(){
   // Keep one request in flight. Switching cameras discards late frames.
   while(true){
     if(viewHidden()){await wait(300);continue}
-    if(key!=='signed-in-site'&&typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=cooldown){
+    // Signed HTTP carries current capture acknowledgements and pan controls.
+    // Use a short stream only after showing a real first frame. A gateway
+    // that buffers or rejects it returns to the single-envelope path.
+    if(signedRelay&&frame&&shownCaptureSource&&performance.now()>=cooldown){
+      if(await connected(false)){await wait(30);continue}
+      cooldown=performance.now()+30000;
+      if(viewHidden())continue;
+    }
+    if(!signedRelay&&typeof WebSocket!=='undefined'&&location.protocol==='https:'&&performance.now()>=cooldown){
       const useWS=performance.now()>=socketRetry;
       if(await connected(useWS)){await wait(120);continue}
       if(viewHidden())continue;
