@@ -18,6 +18,17 @@ test('cold origin and accepted shared intervals preserve current ownership and p
  assert.equal(await c.sample(current,false,request),current);
  assert.deepEqual(seen.map(x=>x.physicalElapsed),[0,0,H,2*H,.06]);
 });
+test('replaying an interrupted recording leaves frame zero for the current pose',async()=>{
+ const c=new PhysicalRecovery(),recording={id:'v',framesRecorded:0};
+ const incoming={...current,physicalElapsed:H,recording,videoFrame:0};
+ const sample=async q=>({mode:'sample',state:{...incoming,physicalElapsed:q.physicalElapsed}});
+ const old=await c.sample(incoming,true,sample);
+ assert.equal(old.recording,null);assert.equal(old.videoFrame,null);assert.equal(old.viewCapture,null);
+ c.accepted(old);
+ const recovered=await c.sample(incoming,false,sample);
+ assert.equal(recovered.videoFrame,0);assert.equal(recovered.recording,recording);
+ assert.equal(recovered.shutter,true);assert.equal(recovered.viewCapture,incoming.viewCapture);
+});
 test('new owner never consumes old sampled or accepted interval',async()=>{
  const c=new PhysicalRecovery(),old=await c.sample(current,true,async q=>({mode:'sample',state:{...current,physicalElapsed:q.physicalElapsed}}));c.accepted(old);
  const next={...current,actionId:'b'};

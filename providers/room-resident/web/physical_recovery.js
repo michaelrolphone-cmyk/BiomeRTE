@@ -34,7 +34,11 @@ export class PhysicalRecovery {
    // shutter on a prior recovered pose. The owner request remains queued.
    return {...current,...sampled,clock:reconstructed?sampled.clock:this.clock+sampled.physicalElapsed,physicalRecoveryStep:step,
      observer:current.observer,observerVideo:current.observerVideo,viewCapture:pending?null:current.viewCapture,
-     shutter:pending?null:sampled.shutter,physicalRecoveryPending:pending,physicalRecoveryReconstructed:reconstructed};
+     shutter:pending?null:sampled.shutter,
+     // A video frame (including zero) is a separate shutter in the main loop.
+     // The current recording is still owned by the server during replay.
+     ...(pending?{recording:null,videoFrame:null}:{}),
+     physicalRecoveryPending:pending,physicalRecoveryReconstructed:reconstructed};
  }
  accepted(state){
    if(this.key&&recoveryOwner(state)===this.key&&state.physicalElapsed===this.requested){
