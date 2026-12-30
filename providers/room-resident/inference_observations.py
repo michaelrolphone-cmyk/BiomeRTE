@@ -97,6 +97,26 @@ def eye(service, now):
     return image, row['revision'], row['capturedAt'], row['material']
 
 
+def handset_visual_allowed(service, now):
+    """A resident-held physical display, never an owner-private preview."""
+    import resident_phone,resident_sleep
+    w=service.world
+    return bool(resident_phone.held(w.s) and not w.s.get("paused")
+                and not resident_sleep.asleep(w,now) and w.device.live_observation()
+                and getattr(w.device,"session",None) and not getattr(w.device,"manual",None))
+
+def handset_visual(service, device, now):
+    """Independent pixels are observation-only; native targets remain absent."""
+    slot=getattr(service,"owner_android_display",None)
+    if not slot or not device or (device.get("device"),device.get("physical"))!=("physical",True):
+        return None,None
+    if not handset_visual_allowed(service,now):return None,None
+    from owner_android_display import explicitly_protected
+    if explicitly_protected(device):return None,None
+    slot.request_model(now,True)
+    frame,evidence=slot.model_visual(service.world.device.session,now)
+    return frame,evidence
+
 def handset(service, device, now):
     """Select one current, identity-paired native handset frame under World.lock.
 
@@ -106,6 +126,9 @@ def handset(service, device, now):
     no old owner preview, protected image or unbound screenshot is admitted.
     """
     def unavailable(reason):
+        frame,evidence=handset_visual(service,device,now)
+        if frame and evidence:
+            return frame,dict(evidence,nativePairingReason=reason)
         return None, {'status': 'unavailable', 'reason': reason}
     if not device:
         return unavailable('No eligible resident handset observation.')
@@ -128,7 +151,7 @@ def handset(service, device, now):
         return unavailable('Handset image capture clock does not match the observed device.')
     # Legacy transports identify the screenshot by its view receipt; if no
     # actual capture clock was supplied, do not invent one from server receipt.
-    evidence = {'status': 'current-paired-frame',
+    evidence = {'status': 'current-paired-frame','paired':True,'targetAuthority':True,
                 'ageSeconds': round(now-stamp, 3),
                 'timeBasis': 'capture' if captured is not None else 'receipt'}
     if type(device.get('frameSequence')) is int:

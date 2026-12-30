@@ -105,6 +105,10 @@ def readiness(service,now=None):
         ui,frame,meta=_meta(service,now);p=world.s.get("residentPendingAndroid") or {}
         active=pending_row(world)
         eye=motor.readiness(service,now)
+        if resident_phone.held(world.s) and not meta["matched"] and not meta["protected"]:
+            from inference_observations import handset_visual
+            visual,evidence=handset_visual(service,ui,now)
+            if visual and evidence:meta["independentVisual"]=evidence
         meta.update(brainPaused=bool(world.s.get("paused")),nativePending=bool(p),manualPending=bool(p.get("manualAndroidCommand")),
                     ownerInputBusy=bool(world.device.manual or world.device.await_next),commandId=(active or {}).get("id"),
                     roomEyeReady=eye["eyeMatchesRoom"],canEvaluate=bool((resident_phone.held(world.s) and meta["matched"]) or (eye["eyeMatchesRoom"] and not eye["bodyBusy"])))
@@ -133,12 +137,14 @@ def capture(service,now=None,*,resident=False):
         if activity.get("action")=="phone":raise ValueError("An existing native Android input is active")
         ui,frame,meta=_meta(service,now)
         result={"meta":meta,"residentGoal":resident}
+        post_ready=True
         if resident:
             # A matched image from before the bridge receipt cannot inform
             # the next input. Keep independent room capabilities available.
             receipt=_input_feedback(world)
             if receipt:result["lastInput"]=receipt
-            native_busy = native_busy or not _post_input_ready(meta,receipt)
+            post_ready=_post_input_ready(meta,receipt)
+            native_busy = native_busy or not post_ready
         # Room and Android are independent observed resources. Holding the
         # phone supplies a new capability; it does not replace bodily choices.
         eye=motor.readiness(service,now)
@@ -148,6 +154,19 @@ def capture(service,now=None,*,resident=False):
             result["room"]=room
         if resident_phone.held(world.s) and meta["matched"] and not native_busy:
             result.update(ui=deepcopy(ui),frame=bytes(frame))
+        result["androidAvailability"]={k:meta.get(k) for k in ("connected","matched","captureState","captureReason","protected","blocked","package","frameSequence","capturedAt","observedAt")}
+        result["androidAvailability"].update(postInputReady=bool(post_ready),inputBusy=bool(native_busy),
+            held=resident_phone.held(world.s),pairedUsable="ui" in result)
+        if resident and "ui" not in result and resident_phone.held(world.s) and not meta["protected"]:
+            # Actual display appearance during a pairing/focus transition.
+            # It supplies no native view, semantic controls or input binding.
+            from inference_observations import handset_visual
+            pixels,evidence=handset_visual(service,ui,now)
+            if pixels and evidence:
+                result["handsetVisual"]={"frame":bytes(pixels),"evidence":evidence}
+                result["androidAvailability"]["visualAvailable"]=True
+                if "room" in result:
+                    result["room"]["telemetry"]["handsetVisualEvidence"]=evidence
         if not resident and "room" not in result and "ui" not in result:
             raise ValueError("No current matched physical view or physically available authenticated Android viewport")
         return result
@@ -474,30 +493,46 @@ def safe_operation(ui,target,data,*,editor_focus=None,navigation_binding=None):
 
 
 def choose_domain(provider,snapshot,goal,stages):
-    """Model chooses between actually available physical and Android faculties."""
-    room=snapshot.get("room");ui=snapshot.get("ui")
-    if not room:return "android"
-    if not ui:return "room"
+    """Model chooses between genuinely available physical and input faculties."""
+    room=snapshot.get("room");ui=snapshot.get("ui");visual=snapshot.get("handsetVisual")
+    if not room:
+        if ui:return "android"
+        # No available physical or native input operation. Do not spend a
+        # decision call merely to confuse source availability with a yield.
+        if visual or ((snapshot.get("androidAvailability") or {}).get("connected") and not (snapshot.get("androidAvailability") or {}).get("protected")):
+            return "await-observation"
+        return "none"
+    if not ui and not visual:return "room"
     import resident_interface
-    body,_=sp.build_request({"android":ui},"Mixed physical and Android goal","verify",
-                           images={"room":room["eye"],"android":snapshot["frame"]})
+    images={"room":room["eye"]}
+    if ui:images["android"]=snapshot["frame"]
+    elif visual:images["android-visual"]=visual["frame"]
+    body,_=sp.build_request({"android":ui or {}},"Mixed physical and Android goal","verify",images=images)
     from sensenova_media import pair_geometry
-    pair_geometry(body,"android",snapshot["meta"])
+    if ui:pair_geometry(body,"android",snapshot["meta"])
     pair_geometry(body,"room",room.get("telemetry",{}).get("eyeObservation"))
-    body["state"]={**sp.view_fields(body),
-                   "eyeObservation":room.get("telemetry",{}).get("eyeObservation"),
-                   "body":room["facts"]["body"],"phoneAccess":snapshot["meta"]["phoneAccess"],
-                   "roomCapabilities":resident_interface.capability_effects(room["available"]),
-                   "android":{"package":ui.get("package"),"view":ui["view"],"actions":pc.targets(ui),"inventory":snapshot.get("inventory"),
-                              "controls":_model_controls(body,snapshot),"lastInput":snapshot.get("lastInput"),**_window(snapshot)},
-                   "goalEpisode":snapshot.get("goalEpisode")}
-    android="Choose an actual Android touch, key or app control while the phone is held."
-    if _editor(snapshot):
-        android+=" You can also ask Quinn to draft text in the focused field without submitting."
-    options=[_option({"domain":"room"},"Choose a native bodily or room operation based on the real room view."),
-             _option({"domain":"android"},android),
-             _option({"domain":"none"},"No meaningful next operation in the available observations."),
-             _option({"domain":"done"},__import__("resident_delegation").completion(snapshot.get("goalEpisode")))]
+    state={**sp.view_fields(body),"eyeObservation":room.get("telemetry",{}).get("eyeObservation"),
+           "body":room["facts"]["body"],"phoneAccess":snapshot["meta"]["phoneAccess"],
+           "roomCapabilities":resident_interface.capability_effects(room["available"]),
+           "goalEpisode":snapshot.get("goalEpisode")}
+    options=[_option({"domain":"room"},"Choose a native bodily or room operation based on the real room view.")]
+    if ui:
+        state["android"]={"package":ui.get("package"),"view":ui["view"],"actions":pc.targets(ui),
+                         "inventory":snapshot.get("inventory"),"controls":_model_controls(body,snapshot),
+                         "lastInput":snapshot.get("lastInput"),**_window(snapshot)}
+        android="Choose an actual Android touch, key or app control while the phone is held."
+        if _editor(snapshot):
+            android+=" You can also ask Quinn to draft text in the focused field without submitting."
+        options.append(_option({"domain":"android"},android))
+    else:
+        state["androidVisualObservation"]=deepcopy(visual["evidence"])
+        state["androidAvailability"]=deepcopy(snapshot.get("androidAvailability") or {})
+        state["lastInput"]=snapshot.get("lastInput")
+        options.append(_option({"domain":"await-observation"},
+            "Continue observing the handset while the native paired controls are temporarily unavailable. The independent image is actual appearance, not a verified input target or completed goal."))
+    options.extend([_option({"domain":"none"},"No meaningful next operation in the available observations."),
+                    _option({"domain":"done"},__import__("resident_delegation").completion(snapshot.get("goalEpisode")))])
+    body["state"]=state
     candidates={r["id"]:r for r in options}
     import resident_delegation as delegation
     purpose=delegation.focus(goal,snapshot.get("goalEpisode"))
@@ -515,7 +550,7 @@ def select(provider,snapshot,goal):
     episode=snapshot.get("goalEpisode") or {}
     focused=delegation.focus(goal,episode)
     stages=[];domain=choose_domain(provider,snapshot,goal,stages)
-    if domain in ("none","done"):
+    if domain in ("none","done","await-observation"):
         # Do not yield a live goal on the basis of a screen that has since
         # been replaced by a different window during inference.
         if snapshot.get("ui"):_fresh_selection(snapshot,goal)

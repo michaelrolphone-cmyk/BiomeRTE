@@ -1,4 +1,4 @@
-"""Owner-only physical video presentation. Never a paired device observation."""
+"""Independent physical display. Pixel-only observations never authorize native input."""
 from __future__ import annotations
 import math,re
 
@@ -19,12 +19,13 @@ class OwnerAndroidDisplay:
     """All methods are called under the service's existing world lock."""
     def __init__(self):
         self.session=None;self.mode=None;self.bridge=None
-        self.requested=0.;self.sequence=0;self.latest=None
+        self.requested=0.;self.model_requested=0.;self.sequence=0;self.latest=None
         self.native_protected=False;self.protection_reason=""
         self.owner_block=None;self.owner_block_at=0.
 
     def attach(self,session,mode):
         self.session=session;self.mode=mode;self.bridge=None;self.sequence=0
+        self.model_requested=0.
         self.latest=None;self.native_protected=False;self.protection_reason=""
         self.owner_block=None;self.owner_block_at=0.
 
@@ -32,9 +33,15 @@ class OwnerAndroidDisplay:
         if self.session==session:self.attach(None,None)
 
     def request(self,now):self.requested=now
-    def active(self,session,now):
+    def request_model(self,now,allowed):
+        self.model_requested=now if allowed else 0.
+    def model_active(self,session,now):
         return bool(session and session==self.session and self.mode=="physical" and
-                    self.requested and now-self.requested<FRAME_SECONDS)
+                    self.model_requested and 0<=now-self.model_requested<FRAME_SECONDS)
+    def active(self,session,now):
+        owner=bool(session and session==self.session and self.mode=="physical" and
+                   self.requested and 0<=now-self.requested<FRAME_SECONDS)
+        return owner or self.model_active(session,now)
 
     def paired(self,state,jpeg,received):
         if self.mode!="physical":return
@@ -99,13 +106,34 @@ class OwnerAndroidDisplay:
         if not (isinstance(foreground,str) and re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+",foreground)):foreground=None
         record=dict(source=source,capturedAt=captured,sourceReceivedAt=source_received,
                     receivedAt=received,width=width,height=height,frameSequence=sequence,
-                    clock=state.get("clock") or "native source",foregroundHint=foreground)
+                    clock=state.get("clock") or "native source",foregroundHint=foreground,
+                    osProtectionChecked=state.get("osProtectionChecked") is True)
         for k in ("sourceSession","sourcePTS","sourceSequence","foregroundObservedAt"):
             if state.get(k) is not None:record[k]=state[k]
         self.bridge=instance;self.sequence=sequence
         self.owner_block=None
         self.latest=(record,jpeg)
         return True
+
+    def model_visual(self,session,now):
+        """Actual independently acquired pixels; never a native target map."""
+        if (not self.model_active(session,now) or self.native_protected or self.owner_block
+                or not self.latest):return None,None
+        record,jpeg=self.latest
+        # A known, independently measured public OS focus is required for
+        # resident vision. Owner-only display may also show a focus hand-off
+        # with no verified component. OS secure layers remain authoritative.
+        stamp=record.get("foregroundObservedAt")
+        if (record.get("osProtectionChecked") is not True or not record.get("foregroundHint") or not real_number(stamp)
+                or not 0<=now-stamp<FRAME_SECONDS
+                or not 0<=now-record["capturedAt"]<FRAME_SECONDS):return None,None
+        result={k:record[k] for k in ("source","capturedAt","sourceReceivedAt","clock","foregroundHint",
+                    "foregroundObservedAt","sourceSession","sourcePTS","sourceSequence","frameSequence","osProtectionChecked") if k in record}
+        result.update(status="current-unpaired-visual",paired=False,targetAuthority=False,nativePrivacyVerified=False,
+                      screenSize=[record["width"],record["height"]],
+                      ageSeconds=round(now-record["capturedAt"],3),
+                      meaning="Actual independent native display pixels and separately measured OS focus; accessibility and native input target identity are not verified. This is appearance, not a control map or action/result receipt.")
+        return jpeg,result
 
     def choose(self,meta,frame,now,busy):
         # Explicitly confirmed protected/locked frames always win over an
@@ -128,7 +156,7 @@ class OwnerAndroidDisplay:
         if now-record["capturedAt"]>=OWNER_FRAME_TARGET_SECONDS or (frame and record["capturedAt"]<stamp):
             return paired()
         # Actual current video pixels only. No view ID, target bounds, paired
-        # device state, model observation, or action/receipt attribution.
+        # device state or action/receipt attribution.
         out=dict(android=True,at=now,view=None,unpaired=True,waiting=False,stale=False,
                  sensitive=False,blocked="unpaired",captureState="unpaired",busy=True,
                  validFor=max(0,record["capturedAt"]+OWNER_FRAME_TARGET_SECONDS-now),**record)

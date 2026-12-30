@@ -2020,6 +2020,8 @@ class Handler(BaseHTTPRequestHandler):
                     slot=service.owner_android_display;at=time.time()
                     if state.get('sessionId')!=w.device.session:return self.reply(409)
                     meta,frame=android_display(service,at)
+                    from inference_observations import handset_visual_allowed
+                    slot.request_model(at,handset_visual_allowed(service,at))
                     return self.reply(200,dict(active=slot.active(w.device.session,at),
                         needed=slot.needed(meta,frame,at,bool(w.device.manual or w.device.await_next)),
                         protected=slot.native_protected))

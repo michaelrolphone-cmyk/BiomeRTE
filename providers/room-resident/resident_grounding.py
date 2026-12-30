@@ -167,7 +167,18 @@ def summary(context):
             # A retained frame identity cannot establish the current foreground.
             if 'package' in phone:
                 phone['lastReportedPackage'] = phone.pop('package')
-            phone['screenEvidence'] = 'Current screen contents unknown.'
+            visual=context.get('androidImageEvidence') or {}
+            from owner_android_display import explicitly_protected
+            if (visual.get('attached') is True and visual.get('status')=='current-unpaired-visual'
+                    and visual.get('paired') is False and visual.get('targetAuthority') is False
+                    and visual.get('osProtectionChecked') is True and not explicitly_protected(ui)):
+                phone['visualObservation'] = _pick(visual,'source','capturedAt','ageSeconds','foregroundHint',
+                    'foregroundObservedAt','frameSequence','screenSize','paired','targetAuthority')
+                phone['screenEvidence'] = 'Current independent actual display attached. Native control identity and action applicability remain unverified.'
+                phone['imageAttached']=True
+                phone['controlEvidence']='No paired native controls; visual pixels are not input coordinates or an action receipt.'
+            else:
+                phone['screenEvidence'] = 'Current screen contents unknown.'
         else:
             if ui.get('focusWindow'):
                 phone['focusWindow'] = ui['focusWindow']

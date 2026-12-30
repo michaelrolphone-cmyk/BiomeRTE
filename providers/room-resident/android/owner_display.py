@@ -217,7 +217,11 @@ class OwnerDisplay:
                   foregroundObservedAt=time.time())
         jpeg=b""
         if frame:
+            # Both video and checked screenshot branches call protection()
+            # first. This independently measured OS check does not invent
+            # an accessibility-tree or native-control proof.
             jpeg=frame["jpeg"];meta.update({k:v for k,v in frame.items() if k!="jpeg"})
+            meta["osProtectionChecked"]=True
         else:meta.update(capturedAt=time.time(),source="physical-display-status")
         encoded=json.dumps(meta,separators=(",",":")).encode()
         self.call("/api/handset/owner-display",len(encoded).to_bytes(4,"big")+encoded+jpeg,

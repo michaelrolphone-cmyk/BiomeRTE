@@ -71,7 +71,9 @@ def packet(stream):
         receipt=_read(stream,m).decode("ascii")
         if re.fullmatch(r"@sync [a-f0-9]{32}",receipt):
             return ("@sync",0,0,receipt.encode(),b"")
-        if re.fullmatch(r"@state (?:locked keyguard|transition (?:display|focus)|unavailable (?:worker|screenshot))",receipt):
+        if receipt=="@work accessibility":
+            return ("@work",0,0,receipt.encode(),b"")
+        if re.fullmatch(r"@state (?:locked keyguard|transition (?:display|focus|accessibility)|unavailable (?:worker|screenshot))",receipt):
             _,state,reason=receipt.split()
             return empty(state,reason)
         if not re.fullmatch(r"@edit [a-f0-9]{32} (?:ok|rejected)",receipt):
@@ -146,6 +148,7 @@ class Capture:
         self.started=time.monotonic()
         self.last_frame=None
         self.last_packet=None
+        self.native_read_at=None
         self.failure="worker exited"
         self.thread=threading.Thread(target=self.read,daemon=True)
         self.thread.start()
@@ -156,6 +159,13 @@ class Capture:
                 data=packet(self.proc.stdout)
                 with self.lock:
                     self.last_packet=time.monotonic()
+                    if data[0]=="@work":
+                        # Actual in-progress status, not a new observation.
+                        # Do not consume or revoke a recent valid paired
+                        # frame merely because its replacement is working.
+                        self.native_read_at=self.last_packet
+                        self.lock.notify_all()
+                        continue
                     if data[0]=="@edit":
                         _,ident,status=data[3].decode().split()
                         self.receipts[ident]=(status,time.monotonic())
@@ -168,6 +178,7 @@ class Capture:
                             self.lock.notify_all()
                         continue
                     now=time.monotonic()
+                    self.native_read_at=None
                     # Every packet following an acknowledged native marker is
                     # independently identifiable. The marker never consumes
                     # or invalidates the public publisher's current slot.
@@ -242,8 +253,15 @@ class Capture:
             # and system UI launch. Preserve the functioning stream through
             # that period without extending the lifetime of any pixels.
             changing=ready and self.latest and getattr(self.latest[1],"state",None)=="transition"
+            # A live native accessibility read emits a real transition
+            # heartbeat until the documented interaction deadline or its
+            # next measured tree progress. Replacing that live attempt at
+            # the ordinary no-frame age would lose genuine work. Other
+            # empty/stalled capture states retain existing recovery.
+            native_at=getattr(self,"native_read_at",None)
+            native_read=bool(native_at is not None and 0<=now-native_at<3 and not ready)
             limit=15 if self.last_frame is None or changing else 9
-            if self.dead or age>=limit:
+            if self.dead or (age>=limit and not native_read):
                 reason=self.failure if self.dead else ("empty packets" if ready else "no packets")
                 print(f"Play capture reset: {reason}, {age:.1f}s without a frame",flush=True)
                 raise EOFError("Android capture unavailable")
@@ -253,6 +271,7 @@ class Capture:
                     raise EOFError("Android capture packet stream stalled")
                 if after and getattr(self,"sync_id",None) and now-self.sync_started>=limit:
                     raise EOFError("Android input synchronization interrupted")
+                if native_read:return empty("transition","accessibility")
                 return empty("unavailable","timeout")
             _,data=self.latest
             self.latest=None

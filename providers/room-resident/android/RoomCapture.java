@@ -163,37 +163,50 @@ public final class RoomCapture {
         return ((Number)call(node,"getWindowId")).intValue();
     }
 
-    // A getChild() on the app we just left can block just as long as
-    // getRoot(). Allow one fresh read on the same window (its children can
-    // change during navigation), reserving a worker for a new window.
-    // Only the capture thread touches pending. Binder may ignore interrupts.
+    // Android's AccessibilityInteractionClient waits up to 5000ms for an
+    // interaction result (AOSP API 34/35 TIMEOUT_INTERACTION_MILLIS). A
+    // short polling interval is for publishing truthful unpaired status,
+    // not for discarding and reissuing a still-pending native query.
     static final ExecutorService roots=Executors.newFixedThreadPool(3,r->{
         Thread t=new Thread(r,"RoomWindowRead");t.setDaemon(true);return t;
     });
     static final Map<Future<?>,Integer> pending=new HashMap<>();
-    static final int ACCESS_MS=160;
-    static int slowId;
-    static long slowUntil;
+    static final int ACCESS_POLL_MS=160, ANDROID_INTERACTION_MS=5000;
+    static DataOutputStream stageOutput;
     static <T> T readWindow(int id,AtomicInteger visited,Callable<T> operation) throws Exception {
         pending.keySet().removeIf(Future::isDone);
-        if(pending.size()>=3||Collections.frequency(pending.values(),id)>=2)
+        // A genuinely unresponsive Binder call can ignore interrupts. One
+        // unresolved native query for that same window is enough; leave
+        // capacity for a newer observed window without duplicating work.
+        if(pending.size()>=3||pending.containsValue(id))
             throw new IOException("focused accessibility read pending");
         Future<T> request=roots.submit(operation);
-        // Avoid permanently losing a window that regularly takes longer
-        // than one interactive budget. Still discard every late result.
-        int budget=id==slowId&&System.nanoTime()<slowUntil&&pending.isEmpty()?500:ACCESS_MS;
+        long began=System.nanoTime(),progress=began;
         int last=0;
         for(;;){
             try {
-                return request.get(budget,TimeUnit.MILLISECONDS);
+                T result=request.get(ACCESS_POLL_MS,TimeUnit.MILLISECONDS);
+                long elapsed=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-began);
+                if(elapsed>ACCESS_POLL_MS)
+                    System.err.println("Room accessibility "+(visited==null?"root":"tree")+" completed "+elapsed+"ms");
+                return result;
             } catch(TimeoutException slow) {
-                // A large, advancing tree must still be completely checked.
+                long now=System.nanoTime();
+                // Every progressing child read earns the actual platform
+                // interaction window. No stale root or partial privacy
+                // tree can be published, even when it is expensive.
                 int current=visited==null?0:visited.get();
-                if(current>last){last=current;continue;}
-                if(visited!=null)visited.set(-1);
-                pending.put(request,id);
-                slowId=id;slowUntil=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
-                throw new IOException("focused accessibility read pending");
+                if(current>last){last=current;progress=now;}
+                if(TimeUnit.NANOSECONDS.toMillis(now-progress)>=ANDROID_INTERACTION_MS){
+                    if(visited!=null)visited.set(-1);
+                    pending.put(request,id);
+                    System.err.println("Room accessibility "+(visited==null?"root":"tree")+" native wait expired");
+                    throw new IOException("focused accessibility native wait expired");
+                }
+                // The independent display can remain current while no
+                // validated native target exists. This is status, not
+                // a fake screenshot or a completed input marker.
+                if(stageOutput!=null)notice(stageOutput,"@work accessibility");
             }
         }
     }
@@ -425,6 +438,7 @@ public final class RoomCapture {
 
     public static void main(String[] args) throws Exception {
         DataOutputStream out=new DataOutputStream(new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
+        stageOutput=out;
         System.setOut(System.err);
         Object wrapper=Class.forName("com.android.uiautomator.core.UiAutomationShellWrapper").getConstructor().newInstance();
         call(wrapper,"connect");
