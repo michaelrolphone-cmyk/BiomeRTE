@@ -40,12 +40,10 @@ A like, follow or repost does not establish endorsement, authorship or intent.
 Describe visible content separately from tentative interpretations. Leave
 unsupported interpretations empty. Return only the requested JSON."""
 STUDY = RULES + """
-Describe the actual video's subject, action, setting, visible objects and meaningful content in one or two natural concrete sentences.
-The full paired images include the outer TikTok player. Ignore this transport layer: usernames, engagement counters and icons, profile avatars, playback controls, navigation, buttons, and app chrome are not the video's subject or objects. If a video actually depicts a phone or interface as its subject, describe that depicted content, not the outer player.
-Use authored captions, text inside the video, and content-relevant effect or sound labels for meaning; do not recite interface labels. Never quote song lyrics, imitate music, or invent speech. Do not repeat audio availability or source disclaimers; visual analysis concerns actual visual/caption evidence only.
-Describe the perceived mood, atmosphere and presentation tone naturally and concisely when apparent from the content (for example playful movement, an upbeat setting, or reflective wording). These are qualities of the presentation, not facts about a person's private emotional state. Leave unsupported qualities empty. Do not add uncertainty or confidence commentary.
-For a followed profile describe advertised work or themes, not the friend's own content. For reposts or likes describe the original clip without attributing it to the friend. Give at most one brief phrase for each requested interpretation.
-List physical or meaningful objects within the depicted content, with short consistent names, actual supplied frame indices and plain visual context. Never inventory outer player controls or chrome. Mark visibility clear or uncertain. Do not infer ownership from appearance or repetition. For a directly visible ownership statement only, provide its exact brief excerpt as ownershipClaim; otherwise leave it empty."""
+You are writing a useful memory of the video itself. What happens, what does it communicate, and how is it presented? Give one or two natural concrete sentences describing the subject, action and setting. Read authored captions, actual hashtags and in-video text for their specific meaning; include the actual meaningful hashtag words and displayed track title, artist or sound choice when legible, and how these choices relate to the content. Music and effects help explain the presentation; do not invent unreadable values. Do not quote song lyrics or invent speech.
+In the objects list, name specific depicted things (e.g. a blue water bottle, knitted sweater, or purple ambient lighting) and their role in the scene. A digital effect that transforms the video is part of its presentation. Text is meaningful for what it says, not a generic object called text, captions, hashtags, or an overlay. The app interface delivers the video; its generic label for music credits, engagement rail and navigation are not the video subject; the actual track/artist/sound choice is useful content. If the actual subject is a demonstration of a phone or an interface, describe what the demonstration communicates.
+Describe the perceived mood, atmosphere and presentation tone naturally. Give the requested section-specific interpretation as a brief useful phrase. For a followed profile describe its advertised work or themes; for reposts or likes describe the original clip without attributing it to the friend. Leave a genuinely unsupported field empty. No routine commentary about the source or audio availability.
+For each depicted thing, provide a short specific name, plain context, actual supplied frame indices and visibility. If an ownership statement is directly visible, give its exact brief excerpt as ownershipClaim, otherwise leave this empty."""
 COMPACT = RULES + """
 Condense actual subject, action, presentation mood, atmosphere, tone, topics and meaningful objects into a concise profile overview. Ignore outer app/transport interface and routine disclaimer prose. Where speech interpretation is available, use meaningful speech content separately from visual observations. Keep only supported
 themes. Retain conflicting actual observations and meaningful exceptions without uncertainty/disclaimer prose. Avoid claims
@@ -367,7 +365,10 @@ def analyze(service, handle, section, item, check):
     config = brain.read_config(service.data)
     content_fields=("description",*fields)
     if section!="following":content_fields+=("mood","atmosphere","tone")
-    description_schema = _object({key: dict(type="string") for key in content_fields})
+    field_meanings = {"description": "Concrete subject, actions, setting and specific communicated meaning of the video; not descriptions of player chrome or generic screen text.",
+                      "mood": "Presentation mood conveyed by the content.", "atmosphere": "Atmosphere of the depicted scene.",
+                      "tone": "Presentation tone of the video.", **FIELDS}
+    description_schema = _object({key: dict(type="string",description=field_meanings[key]) for key in content_fields})
     context = dict(source=label, interpret={k: FIELDS[k] for k in fields})
 
     def descriptions(answer):
@@ -379,7 +380,7 @@ def analyze(service, handle, section, item, check):
 
     def study(indices):
         schema=_object(dict(description_schema["properties"],objects=dict(type="array",items=_object(dict(
-            name=dict(type="string"),context=dict(type="string"),visibility=dict(type="string",enum=["clear","uncertain"]),
+            name=dict(type="string",description="Specific thing depicted in the scene, not a generic category of screen text or app interface."),context=dict(type="string",description="Concrete role, appearance or placement of that thing in the depicted scene."),visibility=dict(type="string",enum=["clear","uncertain"]),
             frames=dict(type="array",items=dict(type="integer",enum=indices)),ownershipClaim=dict(type="string"))))))
         try:
             # The model needs ordered frame indices, not raw source hashes,
