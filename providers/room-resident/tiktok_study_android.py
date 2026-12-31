@@ -1767,16 +1767,25 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     profile, item = self._watch(opened,key)
                     if section=='posts':
                         profile, item['commentFrames']=self._public_creator_comments(profile,handle)
-            except StudyUnavailable:
-                # A private or unavailable item does not invalidate its
-                # neighbors. Only go back from a recognized detail screen.
-                profile = self._read()[0]
+            except StudyUnavailable as exc:
+                # A transient failure opening or observing an earlier
+                # visible item is not permission to silently jump to a later
+                # tile. Recover navigation and retry that unresolved item
+                # from the measured section beginning. Only an actual
+                # displayed inaccessible-content state can be recorded as a
+                # genuine unavailable item, never a successful observation.
+                profile=self._read()[0]
                 if profile['package'] not in PACKAGES or not (
                         _movie(profile) or _header(profile) or
                         any(HIDDEN.fullmatch(_label(n)) for n in profile['nodes'])):
                     raise
-                incomplete = True
-                item = None
+                inaccessible=any(HIDDEN.fullmatch(_label(n)) for n in profile['nodes'])
+                if not inaccessible:
+                    try:self._return_from_item(profile,section,handle)
+                    except StudyUnavailable:pass
+                    raise exc
+                incomplete=True
+                item=None
             # Normally return before Qwen starts. A navigation failure
             # after genuine complete playback must not discard that capture.
             return_error=None
