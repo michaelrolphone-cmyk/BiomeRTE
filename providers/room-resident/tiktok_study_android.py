@@ -111,6 +111,10 @@ def dispatch(world, now, frame):
     elif ticket.get('interactionProof') and not android.rebind(ticket,ui,frame):
         ticket['waitingReason']='Measured Android navigation target changed; reobserve'
         return
+    navigation=ticket.get('readOnlyNavigation')
+    if navigation and ticket['input']!=_readonly_profile_point(ui,frame,navigation):
+        ticket['waitingReason']='Measured read-only profile navigation changed; reobserve'
+        return
     nomination=ticket.get('ownerFollow')
     if nomination:
         from tiktok_study import follow_request
@@ -402,6 +406,28 @@ def _tiles(ui, frame, section):
     return sorted(cells, key=lambda row:(row[1]['y'], row[1]['x']))
 
 
+def _readonly_profile_point(ui,frame,binding):
+    if not isinstance(binding,dict) or not frame:return None
+    section=binding.get('section');handle=binding.get('handle')
+    if section not in TABS or not re.fullmatch(HANDLE,handle or ''):return None
+    if binding.get('kind')=='tab':
+        if _header(ui)!=handle:return None
+        node=_tab(ui,section)
+    elif binding.get('kind')=='tile':
+        if _header(ui) not in (None,handle) or not _active(ui,section):return None
+        node=_one(n for key,n,_ in _tiles(ui,frame,section) if key==binding.get('key'))
+    else:return None
+    if not node or node.get('editable'):return None
+    data=dict(x=node['x'],y=node['y'])
+    import phone_control as android
+    hit=android.control(ui,'tap',data)
+    # Do not allow a measured read-only destination to overlap an actual
+    # distinct external-effect control. No accessibility hit is mandatory.
+    if hit and hit!=node and _label(hit) in ('follow','follow back','unfollow','like','share','send',
+                    'post','repost','message','remove','requested','friends','following'):return None
+    return data if android.resident_effect_safe(ui,'tap',data) else None
+
+
 def _clock(ui):
     for n in ui['nodes']:
         match = re.fullmatch(r'(?:playback |video )?(?:progress[,:]? )?(\d+):([0-5]\d)\s*(?:/|of)\s*(\d+):([0-5]\d)', _label(n))
@@ -554,7 +580,7 @@ class Browser:
                 raise StudyUnavailable(error)
             pair = self._read(newer=True)
 
-    def _send(self, ui, target, *, search=False, owner_follow=None, visual_navigation=False, **data):
+    def _send(self, ui, target, *, search=False, owner_follow=None, visual_navigation=False, readonly_navigation=None, **data):
         import phone_control as android
         self.check()
         if target == 'open':
@@ -606,6 +632,10 @@ class Browser:
                 if not auth or auth[0] is not None or auth[2]:
                     raise StudyUnavailable('Explicit nomination no longer authorizes a new follow')
                 ticket['ownerFollow']=dict(owner_follow)
+            if readonly_navigation:
+                if not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')) or data!=_readonly_profile_point(ui,self.last_pair[2],readonly_navigation):
+                    raise StudyUnavailable('Exact read-only profile navigation proof unavailable')
+                ticket['readOnlyNavigation']=dict(readonly_navigation)
             if target in android.TOUCH:
                 # Obtain the original authenticated paired JPEG, if still
                 # exactly the observation whose measured target we selected.
@@ -614,11 +644,11 @@ class Browser:
                     from android import interaction_proof
                     frame=self.last_pair[2]
                     visual=owner_follow.get('visual') if owner_follow else None
-                    control=None if visual else android.control(ui,target,data)
+                    control=None if visual or readonly_navigation else android.control(ui,target,data)
                     proof=interaction_proof.create(ui,frame,target,data,
                          boxes=[visual['box']] if visual else (),control=control)
                     if proof:ticket['interactionProof']=proof
-            if (visual_navigation or owner_follow and owner_follow.get('visual')) and not ticket.get('interactionProof'):
+            if (visual_navigation or readonly_navigation or owner_follow and owner_follow.get('visual')) and not ticket.get('interactionProof'):
                 raise StudyUnavailable('Measured visible navigation proof unavailable')
             w.study_input = ticket
         try:
@@ -1100,6 +1130,19 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         finally:
             if capture: capture.stop(valid=False)
 
+    def _tap_readonly_profile(self,pair,handle,section,node,*,key=None):
+        ui,frame=pair
+        # Prefer the existing named-control route. A proven tab or keyed
+        # visible tile may have no unambiguous native clickable center.
+        try:return self._tap(ui,node)
+        except StudyUnavailable as exc:
+            if not str(exc).startswith('Ambiguous measured navigation target'):raise
+        binding=dict(kind='tab' if key is None else 'tile',handle=handle,section=section)
+        if key is not None:binding['key']=key
+        data=_readonly_profile_point(ui,frame,binding)
+        if not data:raise StudyUnavailable('Measured '+binding['kind']+' target unavailable')
+        return self._send(ui,'tap',readonly_navigation=binding,**data)
+
     def items(self, handle, section, known, *, requested=False):
         if not re.fullmatch(HANDLE, handle) or section not in (*TABS,'following'):
             raise ValueError('Invalid study subject or section')
@@ -1108,10 +1151,12 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if section == 'following':
             pair = self._list(ui)
         elif not _active(ui,section):
-            pair = self._wait(self._tap(ui,_tab(ui,section)), lambda v:_active(v,section))
+            pair = self._wait(self._tap_readonly_profile(pair,handle,section,_tab(ui,section)),
+                              lambda v:_active(v,section))
         incomplete = False
         for page, (key,node,followed) in self._pages(pair, section, subject=handle, known=known):
-            opened = self._tap(page[0],node)
+            opened = (self._tap_readonly_profile(page,handle,section,node,key=key)
+                      if section in TABS else self._tap(page[0],node))
             try:
                 if followed:
                     profile, frame = self._wait(opened,lambda v:_header(v) == followed)
