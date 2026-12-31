@@ -16,7 +16,7 @@ import tiktok_study_notes as notes
 
 SECTIONS = ("posts", "likes", "reposts", "following")
 HANDLE = re.compile(r"@[\w.]+",re.UNICODE)
-TABLES = ("tiktok_study_follow_requests", "tiktok_study_requests", "tiktok_study_items", "tiktok_study_scans", "tiktok_study_profiles", "tiktok_study_cache")
+TABLES = ("tiktok_study_follow_requests", "tiktok_study_requests", "tiktok_study_items", "tiktok_study_item_identity", "tiktok_study_scans", "tiktok_study_profiles", "tiktok_study_cache")
 
 
 class Interrupted(Exception):
@@ -35,6 +35,13 @@ def initialize(db):
         """CREATE TABLE IF NOT EXISTS tiktok_study_items(
             handle TEXT, section TEXT, item TEXT, note INTEGER UNIQUE, analysis TEXT,
             PRIMARY KEY(handle,section,item))""",
+        """CREATE TABLE IF NOT EXISTS tiktok_study_item_identity(
+            handle TEXT, section TEXT, item TEXT, cover BLOB, variation REAL,
+            PRIMARY KEY(handle,section,item))""",
+        """CREATE TRIGGER IF NOT EXISTS tiktok_study_identity_delete
+            AFTER DELETE ON tiktok_study_items BEGIN
+              DELETE FROM tiktok_study_item_identity WHERE handle=OLD.handle AND section=OLD.section AND item=OLD.item;
+            END""",
         """CREATE TABLE IF NOT EXISTS tiktok_study_scans(
             handle TEXT, section TEXT, status TEXT, attempted REAL, finished REAL,
             PRIMARY KEY(handle,section))""",
@@ -162,13 +169,15 @@ class Study:
             db.execute("INSERT OR REPLACE INTO tiktok_study_cache VALUES(?,?)",
                        (digest, json.dumps(result, allow_nan=False)))
 
-    def retain(self, handle, section, item):
+    def retain(self, handle, section, item, identity=None):
         self.check()
         analysis = notes.analyze(self.service, handle, section, item, self.check)
         with self.transaction() as db:
             ident = notes.write_fact(self.world.vault, handle, section, item, analysis, self.clock())
             db.execute("INSERT INTO tiktok_study_items VALUES(?,?,?,?,?)",
                        (handle, section, item["key"], ident, json.dumps(analysis, allow_nan=False)))
+            if identity:
+                db.execute("INSERT OR REPLACE INTO tiktok_study_item_identity VALUES(?,?,?,?,?)", (handle,section,item["key"],identity[0],identity[1]))
         self.added += 1
 
     def scan(self, browser, handle, section, position):
@@ -179,6 +188,10 @@ class Study:
                           status='pending',attempted=excluded.attempted""", (handle, section, self.clock()))
             known = {r[0] for r in db.execute(
                 "SELECT item FROM tiktok_study_items WHERE handle=? AND section=?", (handle, section))}
+            identities=db.execute("""SELECT x.item,x.cover,x.variation FROM tiktok_study_item_identity x
+                                      JOIN tiktok_study_items i ON i.handle=x.handle AND i.section=x.section AND i.item=x.item
+                                      WHERE x.handle=? AND x.section=?""",(handle,section)).fetchall()
+        browser.cover_identities=android._CoverIdentities(identities)
         before = self.failures
         status = "complete"
         self.section_errors.setdefault(handle,{}).pop(section,None)
@@ -195,7 +208,7 @@ class Study:
                     continue
                 self.status("analyzing", friend=position, section=section, retained=len(known))
                 try:
-                    self.retain(handle, section, item)
+                    self.retain(handle, section, item, browser.cover_identities.record(key))
                 except Interrupted:
                     raise
                 except Exception as exc:

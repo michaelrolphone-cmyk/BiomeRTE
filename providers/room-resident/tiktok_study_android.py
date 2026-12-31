@@ -368,7 +368,62 @@ def _contacts(ui, mutual):
     return [row for row,state in _contact_rows(ui) if not mutual or state=='mutual']
 
 
-def _tiles(ui, frame, section, *, verified_top=None):
+def _cover_descriptor(image,box):
+    x1,y1,x2,y2=[round(v*d/1000) for v,d in zip(box,image.size*2)]
+    w,h=x2-x1,y2-y1
+    return image.crop((x1+w//6,y1+h//4,x2-w//6,y2-h//4)).convert('RGB').resize((8,8),Image.Resampling.BOX).tobytes()
+
+
+def _cover_distance(a,b):
+    return sum(abs(x-y) for x,y in zip(a,b))/len(a) if a and len(a)==len(b) else float('inf')
+
+
+class _CoverIdentities:
+    """Operational tile identity; no frame, text, or semantic memory storage.
+
+    Native post IDs remain exact. For covers, measured repeat variation and
+    unique reciprocal nearest correspondence avoid exact JPEG hash drift.
+    Ambiguous covers remain independent new candidates, never silently skipped.
+    """
+    def __init__(self,records=()):
+        self.records={key:bytes(cover) for key,cover,variation in records if cover}
+        self.variation=max((float(v) for _,cover,v in records if cover),default=0.)
+        self.last=None
+    def resolve(self,ui,rows,covers):
+        observed=[(i,k,covers[id(n)]) for i,(k,n,_) in enumerate(rows) if k and id(n) in covers]
+        shape=(ui.get('view'),tuple((n.get('bounds'),n.get('label')) for _,n,_ in rows))
+        if self.last and self.last[0]==shape:
+            prior=self.last[1]
+            if len(prior)==len(observed):
+                for i,(_,_,value) in enumerate(observed):
+                    d=_cover_distance(prior[i],value)
+                    alternatives=[_cover_distance(a,value) for j,a in enumerate(prior) if j!=i]+[_cover_distance(prior[i],a) for j,(_,_,a) in enumerate(observed) if j!=i]
+                    # Actual same viewport and reciprocal distinct measured
+                    # features establish noise; no fixed similarity threshold.
+                    if d<float('inf') and (not alternatives or d<min(alternatives)):
+                        self.variation=max(self.variation,d)
+        self.last=(shape,[a for _,_,a in observed])
+        previous=dict(self.records);mapped={}
+        for i,legacy,value in observed:
+            if legacy in previous:mapped[i]=legacy;continue
+            distances=sorted((_cover_distance(value,a),key) for key,a in previous.items())
+            if not distances:continue
+            d,key=distances[0]
+            if d>self.variation or len(distances)>1 and distances[1][0]<=d:continue
+            # Don't borrow another visible tile's identity even if two
+            # authored covers happen to be nearly identical.
+            if any(j!=i and _cover_distance(other,previous[key])<=d for j,_,other in observed):continue
+            mapped[i]=key
+        for i,legacy,value in observed:
+            key=mapped.get(i,legacy)
+            if key not in self.records:self.records[key]=value
+        return [(mapped.get(i,k),n,f) for i,(k,n,f) in enumerate(rows)]
+    def record(self,key):
+        value=self.records.get(key)
+        return (value,self.variation) if value else None
+
+
+def _tiles(ui, frame, section, *, verified_top=None, covers=None):
     """Native post ID when exposed, otherwise the visible cover and stable label.
 
     Mask view totals and relative dates. Never use a screen position, rank or
@@ -406,6 +461,7 @@ def _tiles(ui, frame, section, *, verified_top=None):
                                 r'\bpinned\b', '', label).strip(' ,.')
                 cover = bytes(v//24 for v in patch.tobytes())
                 key = _hash('cover', stable, cover.hex())
+                if covers is not None:covers[id(n)]=_cover_descriptor(image,box)
             cells.append((key, n, None))
     return sorted(cells, key=lambda row:(row[1]['y'], row[1]['x']))
 
@@ -559,7 +615,17 @@ def _readonly_profile_point(ui,frame,binding):
         if _header(ui) not in (None,handle):return None
         top=_visual_posts_top(ui,frame,handle,binding.get('visualPosts')) if section=='posts' else None
         if top is None and not _active(ui,section):return None
-        node=_one(n for key,n,_ in _tiles(ui,frame,section,verified_top=top) if key==binding.get('key'))
+        covers={}
+        rows=_tiles(ui,frame,section,verified_top=top,covers=covers)
+        node=_one(n for key,n,_ in rows if key==binding.get('key'))
+        if node is None and binding.get('cover'):
+            # A measured unchanged native point + actual cover identity can
+            # rebind across observed JPEG variation; never guess another tile.
+            try:reference=bytes.fromhex(binding['cover'])
+            except (TypeError,ValueError):return None
+            node=_one(n for _,n,_ in rows if n.get('bounds')==binding.get('bounds')
+                      and {'x':n['x'],'y':n['y']}==binding.get('point')
+                      and id(n) in covers and _cover_distance(covers[id(n)],reference)<=binding.get('variation',0.))
     else:return None
     if not node or node.get('editable'):return None
     data=dict(x=node['x'],y=node['y'])
@@ -1309,7 +1375,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             ui, frame = snapshot
             if section in ROWS:
                 return _contacts(ui, False)
-            return _tiles(ui,frame,section,verified_top=self._section_top(ui,section,subject))
+            covers={}
+            rows=_tiles(ui,frame,section,verified_top=self._section_top(ui,section,subject),covers=covers)
+            resolver=getattr(self,'cover_identities',None)
+            return resolver.resolve(ui,rows,covers) if resolver else rows
 
         def advance(snapshot, rows, *, reverse=False, limit=None):
             ui=snapshot[0]
@@ -1351,6 +1420,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 after=[(k,n.get('bounds')) for k,n,_ in entries(pair)]
                 if before==after and set(_study_list_region(pair[0]).get('nativeActions',())).intersection(('up','backward')):
                     raise StudyUnavailable('Native list still offers backward scrolling without moving; beginning not reached')
+        # Observe the actual same measured grid twice before assigning
+        # navigation aliases; this measures local JPEG/cover variation, not
+        # a fixed image similarity threshold or guessed item rank.
+        if section in TABS and getattr(self,'cover_identities',None):
+            entries(pair)
+            fresh=self._read(newer=True)
+            if active(fresh[0]):pair=fresh;entries(pair)
         seen, previous, stalled, partial = set(), None, 0, set()
         scroll_limit=None
         while True:
@@ -1378,7 +1454,20 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             previous = viewport
             current_rows = rows
             while True:
-                candidates=[k for k,_,_ in current_rows if k and k not in seen and k not in known]
+                viewport_region=_study_list_region(pair[0])
+                region_bounds=viewport_region.get('bounds')
+                actions=set(viewport_region.get('nativeActions',()))
+                heights=[n['bounds'][3]-n['bounds'][1] for _,n,_ in current_rows if n.get('bounds')]
+                full_height=max(heights,default=0)
+                def complete_tile(node):
+                    # A clipped visible cell has a different cover crop.
+                    # When actual forward scrolling remains possible, read
+                    # the complete measured tile on its next viewport.
+                    # At a genuine endpoint use what the platform displays.
+                    if section not in TABS or not region_bounds or not actions.intersection(('forward','down')):return True
+                    box=node.get('bounds')
+                    return not (box and box[3]-box[1]<full_height and box[3]==region_bounds[3])
+                candidates=[k for k,n,_ in current_rows if k and k not in seen and k not in known and complete_tile(n)]
                 if not candidates:break
                 key=candidates[0]
                 seen.add(key)
@@ -1925,7 +2014,16 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 if not str(exc).startswith('Ambiguous measured navigation target'):raise
         binding=dict(kind='tab' if key is None else 'tile',handle=handle,section=section)
         if key is not None:
-            binding['key']=key
+            # Canonical durable identities and current measured tile keys
+            # are separate. The latter alone identifies this native point.
+            covers={}
+            raw=_tiles(ui,frame,section,verified_top=self._section_top(ui,section,handle),covers=covers)
+            current=_one((k,n) for k,n,_ in raw if n is node or n==node)
+            if not current:raise StudyUnavailable('Measured current tile unavailable')
+            binding['key']=current[0]
+            if id(current[1]) in covers:
+                resolver=getattr(self,'cover_identities',None)
+                binding.update(cover=covers[id(current[1])].hex(),variation=resolver.variation if resolver else 0.,bounds=node.get('bounds'),point={'x':node['x'],'y':node['y']})
             if section=='posts' and self.visual_posts:binding['visualPosts']=self.visual_posts
         data=_readonly_profile_point(ui,frame,binding)
         if not data:raise StudyUnavailable('Measured '+binding['kind']+' target unavailable')
