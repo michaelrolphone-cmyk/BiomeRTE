@@ -20,6 +20,7 @@ _OTHER = {"activities", "activity", "new followers", "system notifications",
           "message requests", "new activity", "friend suggestions", "suggested accounts",
           "friends", "following", "follow back", "follow", "search", "requests",
           "new messages", "new message", "create group chat", "suggested friends"}
+_SUGGESTIONS = {"suggested accounts", "suggested friends", "people you may know"}
 _BADGE = re.compile(r"\b(?:unread|new messages?|\d+\+? (?:new|unread) messages?)\b", re.I)
 _SEND = {"send", "send message"}
 _RECEIPT = re.compile(r"(?:seen|read|sent|delivered|sending(?:…|\.\.\.)?|failed to send|not sent|tap to retry)"
@@ -75,7 +76,21 @@ def _region(ui):
     regions = [r for r in ui.get("scrollRegions", ())
                if not set(r["nativeActions"]) & {"left", "right"}
                and "pager" not in r["label"].lower()]
+    if _inbox(ui):
+        # USB TikTok reports both the entire tab host (forward/backward
+        # switches tabs) and the list between the toolbar and tab bar.
+        tabs = [n for n in ui["nodes"] if _tab(n)]
+        inside = [r for r in regions if not any(_inside(r["bounds"], n) for n in tabs)]
+        if inside:
+            regions = inside
     return max(regions, key=lambda r: r["bounds"][3]-r["bounds"][1], default=None)
+
+
+def _recommendations(ui):
+    # The same recycler continues with suggested people below the last
+    # conversation. Its native forward action then means more suggestions.
+    return min((n["y"] for n in ui["nodes"] if not n.get("clickable")
+                and study._label(n) in _SUGGESTIONS), default=None)
 
 
 def _row_label(node):
@@ -90,8 +105,12 @@ def _inbox_rows(ui):
     """
     region = _region(ui)
     box = region["bounds"] if region else [0, 0, 1000, 1000]
+    end = _recommendations(ui)
+    # Keep category titles alongside their children until we know the row
+    # name. Dropping "System notifications" early promotes its preview to a
+    # fictitious conversation.
     controls = [n for n in ui["nodes"] if not n.get("editable") and _inside(box, n)
-                and not _tab(n) and study._label(n) not in _TITLE | _OTHER]
+                and not _tab(n) and (end is None or n["y"] < end)]
     candidates = []
     for node in controls:
         if not node.get("clickable"):
@@ -106,6 +125,16 @@ def _inbox_rows(ui):
         children.sort(key=lambda n: (n["y"], n["x"]))
         labels = [_row_label(n) for n in children]
         raw = _row_label(node)
+        if (labels and labels[0].casefold() in _OTHER | _TITLE | _SUGGESTIONS
+                or raw.casefold() in _OTHER | _TITLE | _SUGGESTIONS):
+            continue
+        if bounds and len(children) > 1:
+            # Passive avatar descriptions and trailing badges are siblings
+            # of the two left-aligned name/preview lines, not message text.
+            left = children[0]["bounds"][0]
+            column = [n for n in children if n["bounds"][0] == left]
+            if len(column) >= 2:
+                labels = [_row_label(n) for n in column]
         if not labels or (raw and ("," in raw or "\n" in raw) and not raw.startswith(labels[0])):
             labels = re.split(r"\n|,\s+", raw, maxsplit=1) + labels
         elif len(labels) == 1:
@@ -118,7 +147,7 @@ def _inbox_rows(ui):
         handle = (tagged[2] if tagged else name if re.fullmatch(study.HANDLE, name) else None)
         if tagged:
             name = tagged[1]
-        if name.casefold() in _TITLE | _OTHER or _META.fullmatch(name):
+        if name.casefold() in _TITLE | _OTHER | _SUGGESTIONS | {"button"} or _META.fullmatch(name):
             continue
         # Require evidence this is a conversation, not a screen toolbar or
         # recommended account. A handle in a *preview* never identifies a peer.
@@ -252,7 +281,9 @@ def _turns(ui, name, handle):
 def _key(item):
     if "direction" in item:
         return item["direction"], item["text"]
-    return item.get("handle"), item["name"], item["preview"]
+    # An unread count, relative timestamp or a new preview can change
+    # between two adjacent pages. Match the route separately from its text.
+    return item.get("handle"), item["name"]
 
 
 def _overlap(before, after):
@@ -292,7 +323,7 @@ def dispatch(world, now, frame):
 
     dev = world.device
     owner_read = bool(getattr(world, "dm_owner_read", False))
-    if (not getattr(world, "dm_active", False) or world.s.get("paused") or dev.manual
+    if (not getattr(world, "dm_active", False) or (world.s.get("paused") and not owner_read) or dev.manual
             or dev.session != ticket["session"] or bool(ticket.get("ownerRead")) != owner_read):
         return decline("Conversation no longer owns Android")
     if owner_read:
@@ -447,7 +478,7 @@ class Browser(study.Browser):
         with w.lock:
             self.check()
             if (not w.dm_active or getattr(w, "dm_input", None) or study._busy(w)
-                    or w.s.get("paused") or w.device.manual):
+                    or (w.s.get("paused") and not self.owner_read) or w.device.manual):
                 raise Unavailable("Android is in use")
             ticket = dict(id=uid, action="phone", target=target, **plan, package=ui["package"],
                           session=self.session, bridge=self.bridge, generation=w.sleep_generation,
@@ -519,11 +550,17 @@ class Browser(study.Browser):
                 raise Unavailable("TikTok list changed")
             viewport = tuple((n["label"], n["x"], n["y"]) for n in ui["nodes"])
             if viewport in visited:
-                if (_region(ui) or {}).get("nativeActions") and self._can_move(ui, older):
+                # TikTok can leave both scroll actions advertised even at a
+                # physical edge. A swipe with a new receipt and an unchanged
+                # inbox must not discard the conversations already observed.
+                # Keep the stronger thread-end check before sending a reply.
+                if verify is not _inbox and (_region(ui) or {}).get("nativeActions") and self._can_move(ui, older):
                     raise Unavailable("TikTok list stopped before its native endpoint")
                 return
             visited.add(viewport)
             yield ui
+            if verify is _inbox and not older and _recommendations(ui) is not None:
+                return
             if not self._can_move(ui, older):
                 return
             region = _region(ui)
@@ -550,8 +587,10 @@ class Browser(study.Browser):
             common = _overlap(rows, incoming)
             if rows and incoming and not common:
                 raise Unavailable("TikTok inbox pages did not overlap")
+            if common:
+                rows[-common:] = incoming[:common]
             rows.extend(incoming[common:])
-        if not rows and not any(re.fullmatch(r"(?:no (?:direct )?messages(?: yet)?|no conversations(?: yet)?|"
+        if not rows and _recommendations(page) is None and not any(re.fullmatch(r"(?:no (?:direct )?messages(?: yet)?|no conversations(?: yet)?|"
                                             r"your inbox is empty|start a (?:new )?chat)", study._label(n))
                                 for n in page["nodes"]):
             raise Unavailable("No TikTok conversation rows or empty inbox visible")

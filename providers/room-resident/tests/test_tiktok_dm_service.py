@@ -172,8 +172,10 @@ class ServiceTests(unittest.TestCase):
         with patch("resident_sleep.asleep", return_value=True) as sleep, \
              patch.object(self.w, "tick"), patch.object(self.app, "display", b.display), \
              patch("tiktok_dm_qwen.replies", return_value=["Good morning"]) as qwen:
+            self.w.s["paused"] = True
             self.assertTrue(self.request("scan")["active"])
             rows = sweep()
+            self.assertTrue(self.w.s["paused"])
             self.assertEqual(len(rows["conversations"]), 3)
             self.assertTrue(rows["status"]["asleep"])
             self.assertTrue(rows["checkedAt"])
@@ -194,6 +196,8 @@ class ServiceTests(unittest.TestCase):
             self.assertFalse(any(v[1] in ('type', 'replace') for v in b.trace))
             self.assertEqual(self.w.db.execute('SELECT COUNT(*) FROM tiktok_dm_sends').fetchone()[0], 0)
             sleep.return_value = False
+            self.assertFalse(tiktok_dm.admit(self.app))
+            self.w.s["paused"] = False
             self.w.sleep_generation += 1
             self.app.thought_budget = object()
             sweep()

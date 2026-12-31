@@ -54,7 +54,7 @@ def handle(service, data):
                 return {"error": str(exc)}
             if not row["enabled"]:
                 service.dm_baselines.discard(ident)
-            elif not row["initialized"] and resident_sleep.asleep(w):
+            elif not row["initialized"] and (resident_sleep.asleep(w) or w.s.get("paused")):
                 # Establish the selected thread now, so later arrivals during
                 # sleep are still new when resident engagement resumes.
                 service.dm_baselines.add(ident)
@@ -68,7 +68,7 @@ def handle(service, data):
             return {"error": "Unknown conversation action."}
         status = dict(service.dm_status, asleep=resident_sleep.asleep(w))
         queued = bool(service.dm_requested or service.dm_baselines)
-        if w.s.get("paused") or w.device.manual:
+        if w.device.manual:
             status["phase"] = "Waiting for control of the paired phone"
         elif not w.device.live_observation():
             status["phase"] = "Waiting for the paired Android phone"
@@ -86,7 +86,7 @@ def handle(service, data):
 
 def _available(service, owner_read=False):
     w = service.world
-    if service.stop.is_set() or w.s.get("paused") or w.device.manual:
+    if service.stop.is_set() or (w.s.get("paused") and not owner_read) or w.device.manual:
         return False
     return owner_read or not (resident_sleep.asleep(w) or service.model_priority.active
                               or service.brain.get("imagePriority") or service.brain.get("captionPriority"))
@@ -106,7 +106,7 @@ class Sweep:
     def check(self):
         w = self.world
         with w.lock:
-            if (not w.dm_active or self.paused != w.s.get("pauseTime")
+            if (not w.dm_active or (not self.owner_read and self.paused != w.s.get("pauseTime"))
                     or self.session != w.device.session or not _available(self.service, self.owner_read)):
                 raise Interrupted()
             if not self.owner_read and (self.revision != self.service.dm_revision

@@ -770,7 +770,7 @@ class Browser:
             self.check()
             with world.lock:
                 dev, now = world.device, time.time()
-                if world.s.get('paused') or dev.manual or dev.await_next:
+                if (world.s.get('paused') and not getattr(self, 'owner_read', False)) or dev.manual or dev.await_next:
                     raise StudyUnavailable('Android in owner use')
                 ui = dev.current(now)
                 if self.bridge and (self.session != dev.session or

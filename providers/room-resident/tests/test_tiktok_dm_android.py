@@ -178,6 +178,43 @@ class Messages(unittest.TestCase):
         self.assertEqual(self.browser.open_thread(row), "@lee")
         return row
 
+    def test_usb_inbox_stops_before_suggestions_and_skips_service_rows(self):
+        from unittest.mock import patch
+        def passive(label, x, y, width=200):
+            return dict(node(label, x, y, width, 18), clickable=False)
+        nodes = [node("Inbox", 700, 921), passive("Inbox", 463, 68),
+                 node("Button", 500, 305, 1000, 78), passive("Lee", 350, 293),
+                 passive("Icon", 107, 305), passive("hello", 350, 318),
+                 node("Button", 500, 709, 1000, 78), passive("System notifications", 350, 697),
+                 passive("Official update", 350, 720), passive("3d", 805, 721, 40),
+                 passive("Suggested accounts", 215, 780),
+                 node("Button", 500, 839, 1000, 78), passive("Suggested user", 350, 828),
+                 passive("Mutual friends", 350, 851), node("Follow back", 767, 838)]
+        regions = [dict(bounds=[0,0,1000,948], nativeActions=["forward","backward"], label="View"),
+                   dict(bounds=[0,92,1000,894], nativeActions=["forward"], label="RecyclerView")]
+        ui = dict(self.bridge.ui, nodes=nodes, scrollRegions=regions)
+        self.assertEqual(dm._region(ui), regions[1])
+        self.assertFalse(self.browser._can_move(ui, True))
+        with patch.object(self.browser, "_navigate", return_value=ui), \
+             patch.object(self.browser, "_send", side_effect=AssertionError("scrolled into suggestions")):
+            _, rows = self.browser.inbox()
+        self.assertEqual(rows, [dict(name="Lee",handle=None,preview="hello",unread=False)])
+
+    def test_sticky_scroll_actions_leave_the_measured_rows_selectable(self):
+        from unittest.mock import patch
+        b = self.bridge
+        b.page = "inbox"
+        b.paint()
+        b.ui["scrollRegions"][0]["nativeActions"] = ["up", "down"]
+        self.browser.account = "@sophia"
+        with patch.object(self.browser, "_send", return_value=(b.ui, b.jpeg)) as swipe, \
+             patch.object(self.browser, "_navigate", side_effect=lambda: self.browser._edge(b.ui,True,dm._inbox)):
+            own, rows = self.browser.inbox()
+        self.assertEqual(own, "@sophia")
+        self.assertEqual([r["name"] for r in rows], ["Sam", "Lee"])
+        self.assertEqual(swipe.call_count, 2)
+        self.assertEqual(dm._overlap(rows, [dict(rows[-1],preview="changed")]), 1)
+
     def test_inbox_notification_and_paginated_rows_do_not_open_threads(self):
         self.assertTrue(dm.has_alert(self.bridge.ui))
         self.assertFalse(dm.has_alert(dict(self.bridge.ui, package="org.biomerte.room")))
