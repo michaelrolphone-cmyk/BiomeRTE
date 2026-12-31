@@ -1070,7 +1070,23 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if _active(ui,'posts'):
             self.visual_posts=None
             return pair
+        # A paired frame delivered immediately after a profile transition
+        # can precede the fully rendered native selected-grid icon. Use
+        # the actual current observation, not a long model call about that
+        # now-displaced frame. The existing structural detector determines
+        # whether selection is positively established.
+        current=self._read()
+        if _header(current[0])==handle:
+            pair=current
+            ui,frame=pair
         observed=_observed_selected_grid(ui,frame)
+        if not observed:
+            fresh=self._read(newer=True)
+            if _header(fresh[0])==handle:
+                pair=fresh
+                ui,frame=pair
+                observed=_observed_selected_grid(ui,frame)
+            else:return None
         if observed:
             self.visual_posts=dict(handle=handle,mode='observed-grid-structure',region=observed['region'],surface=observed['surface'])
             return pair
