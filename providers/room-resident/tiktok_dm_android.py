@@ -20,7 +20,7 @@ _OTHER = {"activities", "activity", "new followers", "system notifications",
           "message requests", "new activity", "friend suggestions", "suggested accounts",
           "friends", "following", "follow back", "follow", "search", "requests",
           "new messages", "new message", "create group chat", "suggested friends",
-          "activity & new followers"}
+          "activity & new followers", "new followers has moved.", "contacts"}
 _SUGGESTIONS = {"suggested accounts", "suggested friends", "people you may know"}
 _BADGE = re.compile(r"\b(?:unread|new messages?|\d+\+? (?:new|unread) messages?)\b", re.I)
 _SEND = {"send", "send message"}
@@ -150,10 +150,6 @@ def _inbox_rows(ui):
             name = tagged[1]
         if name.casefold() in _TITLE | _OTHER | _SUGGESTIONS | {"button"} or _META.fullmatch(name):
             continue
-        # The USB accessibility row announces "New followers" followed
-        # by a status sentence in the same label, above the preview.
-        if not handle and name.casefold().startswith("new followers ") and name.endswith("."):
-            continue
         # Require evidence this is a conversation, not a screen toolbar or
         # recommended account. A handle in a *preview* never identifies a peer.
         if not (handle or len(labels) > 1 or name != labels[0]):
@@ -165,6 +161,21 @@ def _inbox_rows(ui):
                    preview=preview, unread=unread)
         candidates.append((node, row))
     return sorted(candidates, key=lambda item: item[0]["y"])
+
+
+def _profile_handle(ui, own=False):
+    """Read the profile's native username even when decorated by TikTok."""
+    # The paired phone can append a single non-word glyph to the handle.
+    # Preserve every username character, including a final zero. Ask the
+    # profiler to check the stats, personal controls and uniqueness as usual.
+    nodes = []
+    for n in ui["nodes"]:
+        if n["y"] < 360 and n.get("clickable"):
+            match = re.fullmatch(r"[^\w@.]?(" + study.HANDLE + r")[^\w@.]?", study._label(n))
+            if match:
+                n = dict(n, label=match[1])
+        nodes.append(n)
+    return study._header(dict(ui, nodes=nodes), own)
 
 
 def _composer(ui):
@@ -179,7 +190,10 @@ def _heading(ui, name, handle=None):
     region = _region(ui)
     top = (region or {}).get("bounds", [0, 0])[1]
     title = [n for n in ui["nodes"] if n["y"] < (top or 200) and not n.get("editable")]
-    matching = [n for n in title if _row_label(n).casefold() in {name.casefold(), handle}]
+    # The inbox can add a direction mark absent from the thread toolbar.
+    # Keep the stored route unchanged and verify the actual profile below.
+    labels = {name.strip("\u200e\u200f").casefold(), handle}
+    matching = [n for n in title if _row_label(n).strip("\u200e\u200f").casefold() in labels]
     if not matching:
         return None
     if any(re.fullmatch(r"\d+ (?:members|participants)", study._label(n)) for n in title):
@@ -510,6 +524,9 @@ class Browser(study.Browser):
                 if getattr(w, "dm_input", None) is ticket:
                     del w.dm_input
 
+    def _own_profile_identity(self, ui):
+        return _profile_handle(ui, own=True) or super()._own_profile_identity(ui)
+
     def _navigate(self):
         # Leave an opened thread (and any focused keyboard) before public
         # profile navigation. A message body is not an app error or a tab.
@@ -637,8 +654,8 @@ class Browser(study.Browser):
             # link, verify its TikTok profile, and return to this same thread.
             point = android.named_control_input(ui, "tap", ui["nodes"].index(title), {})
             pair = self._send(ui, "tap", verify=heading, **point)
-            profile = self._wait(pair, study._header)[0]
-            handle = study._header(profile)
+            profile = self._wait(pair, _profile_handle)[0]
+            handle = _profile_handle(profile)
             ui = self._wait(self._send(profile, "back"), heading)[0]
         if not handle or handle == self.account or expected and handle != expected:
             raise Unavailable("Selected peer does not match the TikTok account")

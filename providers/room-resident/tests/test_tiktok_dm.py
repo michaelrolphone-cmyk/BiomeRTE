@@ -220,6 +220,22 @@ class Flow(unittest.TestCase):
             self.assertEqual(self.phone.opened, ["@first"])
             self.qwen.assert_not_called()
 
+    def test_restart_resumes_unfinished_owner_selection_only(self):
+        self.w.dm_active = False
+        self.w.s["paused"] = True
+        with patch("resident_sleep.asleep", return_value=True), patch(
+                "tiktok_dm_android.Browser", return_value=self.phone):
+            self.call("set", id=self.second, enabled=True)
+            del self.s.dm_enabled
+            self.assertTrue(self.call("list")["active"])
+            self.assertEqual(self.s.dm_baselines, {self.second})
+            self.assertTrue(dm.admit(self.s))
+            self.s.dm_worker.join(3)
+            self.assertEqual(self.phone.opened, ["@first", "@second"])
+            self.assertTrue(self.call("history", id=self.second)["conversation"]["initialized"])
+            self.assertFalse(dm.admit(self.s))
+            self.qwen.assert_not_called()
+
     def test_wake_does_not_upgrade_owner_scan_or_lose_concurrent_selection(self):
         self.w.dm_active = False
         with patch("resident_sleep.asleep", return_value=True) as sleep, \

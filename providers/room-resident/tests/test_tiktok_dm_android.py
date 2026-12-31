@@ -178,14 +178,26 @@ class Messages(unittest.TestCase):
         self.assertEqual(self.browser.open_thread(row), "@lee")
         return row
 
+    def test_native_decorated_profile_handle_takes_precedence_over_ocr(self):
+        from unittest.mock import patch
+        ui = dict(self.bridge.ui, nodes=profile("@sophia0\u200b", True))
+        with patch.object(dm.study.Browser, "_own_profile_identity", return_value="@sophiao") as ocr:
+            self.assertEqual(self.browser._own_profile_identity(ui), "@sophia0")
+            ocr.assert_not_called()
+        self.assertIsNone(dm._profile_handle(ui))
+        ui["nodes"].append(node("@else", 380, 132))
+        self.assertIsNone(dm._profile_handle(ui, own=True))
+
     def test_usb_inbox_stops_before_suggestions_and_skips_service_rows(self):
         from unittest.mock import patch
         def passive(label, x, y, width=200):
             return dict(node(label, x, y, width, 18), clickable=False)
         nodes = [node("Inbox", 700, 921), passive("Inbox", 463, 68),
+                 node("Button", 500, 198, 1000, 78), passive("Contacts", 350, 183),
+                 passive("Find friends", 350, 207),
                  node("Button", 500, 305, 1000, 78), passive("Lee", 350, 293),
                  passive("Icon", 107, 305), passive("hello", 350, 318),
-                 node("Button", 500, 389, 1000, 86), passive("New followers More info.", 350, 373),
+                 node("Button", 500, 389, 1000, 86), passive("New followers has moved.", 350, 373),
                  passive("Follower alert", 350, 397),
                  node("Button", 500, 472, 1000, 78), passive("Activity & new followers",350,461),
                  passive("Activity alert",350,484),
@@ -245,6 +257,12 @@ class Messages(unittest.TestCase):
         self.assertEqual(self.reserved, [self.bridge.trace[-1][-1]])
         self.assertTrue(dm.acknowledge(self.bridge.world, self.reserved[0], True))
         self.assertFalse(dm.acknowledge(self.bridge.world, "study-"+"a"*32, True))
+
+    def test_toolbar_without_inbox_direction_mark_requires_same_peer(self):
+        self.select()
+        heading = dm._heading(self.bridge.ui, "\u200eLee")
+        self.assertEqual(heading[0]["label"], "Lee")
+        self.assertIsNone(dm._heading(self.bridge.ui, "\u200eSam"))
 
     def test_wrong_peer_profile(self):
         self.bridge.peer = "@double"

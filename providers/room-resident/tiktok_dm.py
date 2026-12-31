@@ -24,9 +24,12 @@ def _initialize(service):
     if not hasattr(service, "dm_enabled"):
         db = service.world.db
         memory.initialize(db)
-        service.dm_enabled = any(row["enabled"] for row in memory.conversations(db))
+        selected = [row for row in memory.conversations(db) if row["enabled"]]
+        service.dm_enabled = bool(selected)
         service.dm_requested = False
-        service.dm_baselines = set()
+        # A restart can interrupt the first read requested by an owner
+        # selection. Resume only those incomplete reads, never a reply.
+        service.dm_baselines = {row["id"] for row in selected if not row["initialized"]}
         service.dm_revision = 0
         service.dm_due = 0
         service.dm_status = {"phase": "Ready"}

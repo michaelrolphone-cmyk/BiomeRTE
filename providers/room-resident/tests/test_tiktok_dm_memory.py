@@ -198,6 +198,21 @@ class ConversationTests(unittest.TestCase):
         self.assertFalse(rows[1]["visible"])
         self.assertEqual(dm.history(self.db, self.ident), [incoming("older chat")])
 
+    def test_switch_account_hides_stale_previews_and_keeps_selection_separate(self):
+        rows = [dict(name="Sam", handle="@sam"), dict(name="Other")]
+        dm.discover(self.db, "@sophia", rows)
+        dm.set_enabled(self.db, self.ident, True)
+        current = dm.discover(self.db, "@different", rows[:1])[0]
+        visible, saved = dm.conversations(self.db)
+        self.assertEqual(visible, current)
+        self.assertFalse(visible["enabled"])
+        self.assertTrue(saved["enabled"])
+        self.assertFalse(saved["visible"])
+        self.assertEqual(saved["id"], self.ident)
+        restored = dm.discover(self.db, "@sophia", rows)[0]
+        self.assertTrue(restored["enabled"])
+        self.assertEqual(restored["id"], self.ident)
+
     def test_unverified_routes_and_account_isolation(self):
         name = dict(name="Same name")
         peer = dm.discover(self.db, "@sophia", [name])[0]

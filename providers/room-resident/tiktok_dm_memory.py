@@ -83,7 +83,9 @@ def discover(db, account, rows):
         by_key[key] = i
         if peer:
             by_name[name].append(i)
-    db.execute("UPDATE tiktok_dm_threads SET position=NULL WHERE account=?", (account,))
+    # A single paired phone shows one inbox at a time. Preserve past
+    # selections and history under their own account, never as live rows.
+    db.execute("UPDATE tiktok_dm_threads SET position=NULL WHERE position IS NOT NULL")
     ordinals = Counter()
     result = []
     for position, row in enumerate(rows):
