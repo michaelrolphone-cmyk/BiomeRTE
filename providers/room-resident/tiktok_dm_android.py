@@ -386,6 +386,10 @@ def thread_changed(device, watched):
     return bool(visible and visible[-1]["direction"] == "in" and not _tail(history, visible))
 
 
+class _NavigationChanged(Unavailable):
+    """The paired frame changed before a navigation command was issued."""
+
+
 def dispatch(world, now, frame):
     """World.handset owns the lock and transaction until command handoff."""
     ticket = getattr(world, "dm_input", None)
@@ -419,8 +423,12 @@ def dispatch(world, now, frame):
     except Exception:
         return decline("Conversation interrupted")
     target, data = ticket["target"], ticket["input"]
-    if not android.rebind(ticket, ui, frame) or not android.resident_effect_safe(ui, target, data):
+    if not android.rebind(ticket, ui, frame):
+        if not ticket.get("reserve") and target in ("back", "tap", "swipe"):
+            ticket["navigationChanged"] = True
         return decline("Measured Android control changed")
+    if not android.resident_effect_safe(ui, target, data):
+        return decline("Android control unavailable")
     reserve = ticket.get("reserve")
     hit = android.control(ui, target, data)
     if owner_read and target == "tap" and hit and hit.get("editable"):
@@ -569,6 +577,8 @@ class Browser(study.Browser):
                     with w.lock:
                         if "ok" in ticket:
                             if not ticket["ok"]:
+                                if ticket.get("navigationChanged") and not ticket.get("issued"):
+                                    raise _NavigationChanged(ticket["error"])
                                 raise Unavailable(ticket.get("error", "Android input declined"))
                             break
                         event = self.service.phone_ready
@@ -583,6 +593,21 @@ class Browser(study.Browser):
         return _profile_handle(ui, own=True) or super()._own_profile_identity(ui)
 
     def _navigate(self):
+        # While leaving a chat, a presence change or an animating tab can
+        # invalidate the measured target before dispatch. Replan from a
+        # newer paired frame. Never replay an issued gesture, edit or Send.
+        deadline = None
+        while True:
+            try:
+                return self._navigate_once()
+            except _NavigationChanged:
+                if deadline is None:
+                    deadline = time.monotonic() + android.TIMEOUT
+                if time.monotonic() >= deadline:
+                    raise
+                self._read(newer=True)
+
+    def _navigate_once(self):
         # Leave an opened thread (and any focused keyboard) before public
         # profile navigation. A message body is not an app error or a tab.
         ui = self._read()[0]

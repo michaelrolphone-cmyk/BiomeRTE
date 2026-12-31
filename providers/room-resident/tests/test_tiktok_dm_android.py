@@ -310,6 +310,30 @@ class Messages(unittest.TestCase):
         ui["nodes"].append(dict(node("Lee sent a message", 260, 366), clickable=False))
         self.assertEqual(dm._turns(ui, "\u200eLee", "@lee"), [incoming("Lee sent a message")])
 
+    def test_owner_refresh_from_open_thread_replans_after_unissued_back(self):
+        from unittest.mock import patch
+        self.select()
+        b = self.bridge
+        b.world.dm_owner_read = True
+        browser = dm.Browser(b, lambda: None)
+        before = len(b.trace)
+        rebind = android.rebind
+        refused = []
+        def transition(ticket, ui, frame):
+            if not refused:
+                self.assertEqual(ticket["target"], "back")
+                refused.append(ticket["id"])
+                b.paint()
+                return False
+            return rebind(ticket, ui, frame)
+        with patch.object(android, "rebind", side_effect=transition):
+            account, rows = browser.inbox()
+        self.assertEqual((account, len(rows)), ("@sophia", 3))
+        issued = b.trace[before:]
+        self.assertEqual([t for _, t, _, _ in issued].count("back"), 1)
+        self.assertNotIn(refused[0], [uid for _, _, _, uid in issued])
+        self.assertEqual(b.page, "later")
+
     def test_wrong_peer_profile(self):
         self.bridge.peer = "@double"
         with self.assertRaises(dm.Unavailable):
