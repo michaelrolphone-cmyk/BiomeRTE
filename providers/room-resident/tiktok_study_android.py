@@ -1142,6 +1142,30 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         def anchor(rows):
             return {k for k,_,_ in rows if k}
 
+        # A profile page can retain its previous scroll offset across
+        # navigation, a restarted study, or a new section attempt. Begin
+        # at the measured native upper endpoint, not whichever items are
+        # currently displayed. Already indexed identities remain deduplicated.
+        pair=self._wait(pair,active)
+        while True:
+            self.check()
+            ui=pair[0]
+            region=_study_list_region(ui)
+            if not set(region.get('nativeActions',())).intersection(('up','backward')):
+                break
+            rows=entries(pair)
+            before=[(k,n.get('bounds')) for k,n,_ in rows]
+            pair,_=advance(pair,rows,reverse=True)
+            after=[(k,n.get('bounds')) for k,n,_ in entries(pair)]
+            if before==after and set(_study_list_region(pair[0]).get('nativeActions',())).intersection(('up','backward')):
+                # Use the actual full measured reverse extent when the
+                # smaller overlapping gesture did not move the viewport.
+                region=_study_list_region(pair[0])
+                left,top,right,bottom=region['bounds']
+                pair=self._wait(self._send(pair[0],'swipe',x=(left+right)//2,y=top+1,x2=(left+right)//2,y2=bottom-1),active)
+                after=[(k,n.get('bounds')) for k,n,_ in entries(pair)]
+                if before==after and set(_study_list_region(pair[0]).get('nativeActions',())).intersection(('up','backward')):
+                    raise StudyUnavailable('Native list still offers backward scrolling without moving; beginning not reached')
         seen, previous, stalled, partial = set(), None, 0, set()
         scroll_limit=None
         while True:
@@ -1167,14 +1191,14 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 partial.add('adjacent viewport has no shared item anchor')
             stalled = stalled + 1 if previous == viewport else 0
             previous = viewport
-            confirmed = {k for k,_,_ in _contacts(ui, True)} if mutual else set()
             current_rows = rows
-            for key in keys:
-                if key in seen or key in known:
-                    continue
+            while True:
+                candidates=[k for k,_,_ in current_rows if k and k not in seen and k not in known]
+                if not candidates:break
+                key=candidates[0]
                 seen.add(key)
-                if mutual and key not in confirmed:
-                    state=_one(state for row,state in _contact_rows(ui) if row[0]==key)
+                if mutual and key not in {k for k,_,_ in _contacts(pair[0],True)}:
+                    state=_one(state for row,state in _contact_rows(pair[0]) if row[0]==key)
                     if state=='unverified':partial.add('mutual relationship unverified')
                     continue
                 current = _one(row for row in current_rows if row[0] == key)
