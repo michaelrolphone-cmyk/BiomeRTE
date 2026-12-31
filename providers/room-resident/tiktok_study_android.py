@@ -628,23 +628,50 @@ def _clock(ui):
             return int(percent[1]), 100
 
 
+def _player_media_labels(ui):
+    # Actual content-related media labels only, not generic navigation.
+    labels=[]
+    for n in ui['nodes']:
+        label=_label(n)
+        media=(n['x']>=765 and label.startswith('sound') or
+               n.get('clickable') and re.match(r'^(?:sound|effect)(?:\s*[:·-]\s*|\s+)',label) or
+               re.match(r'^(?:sound|effect)\s*[:·-]\s*\S',label))
+        if media and label not in ('sound','effect','sound button','effect button','sound tab','effect tab'):
+            labels.append(n['label'])
+    return labels
+
+
+def _player_content_text(ui,creator):
+    # The playback identity/interaction rail is transport evidence.
+    # Keep actual authored captions, including expandable text.
+    name=creator.removesuffix(' profile')
+    out=[];media=set(_player_media_labels(ui))
+    controls=r"(?:like|unlike|like video|video liked|comments?|read or add comments|add comment|share|save|favorite|follow|following|follow back|repost|remove repost|send|back|home|friends|profile|search|more|more options|see more|see less|expand|collapse|play|pause|next|previous|mute|unmute|report)"
+    count=r"(?:[\d.,]+[kmb]?\s+(?:likes?|comments?|shares?|saves?|reposts?|views?)|(?:likes?|comments?|shares?|saves?|reposts?|views?)\s+[\d.,]+[kmb]?)"
+    for n in ui['nodes']:
+        if n['x']>=770 or not 540<n['y']<930 or n.get('editable'):continue
+        label=_label(n)
+        if not label or label in (creator,name) or re.fullmatch(re.escape(name)+r"\s*(?:[·•]\s*)?\d+\s*(?:[dhm]|days?|hours?|minutes?)(?:\s+ago)?",label):continue
+        if re.fullmatch(controls,label) and (n.get('clickable') or re.search(r'\b(?:button|tab)$',n['label'].casefold())):continue
+        if re.fullmatch(count,label) and (n.get('clickable') or n['x']>=670):continue
+        if n['label'] in media:continue
+        if re.fullmatch(r'(?:playback |video )?(?:progress[,:]? )?\d+:[0-5]\d\s*(?:/|of)\s*\d+:[0-5]\d',label):continue
+        out.append(n['label'])
+    return '\n'.join(dict.fromkeys(out))
+
+
 def _movie(ui):
     # An opened media player needs its own identity, not the grid title.
     nodes = ui['nodes']
     rail = [n for n in nodes if n['x'] >= 765]
-    if not any(re.match(r'^(?:un)?like video\b|^like$|^video liked$|^read or add comments\b|^comments?$',
-                        _label(n)) for n in rail):
+    if not any(re.match(r'^(?:un)?like video\b|^like$|^video liked$|^read or add comments\b|^comments?$', _label(n)) for n in rail):
         return
     creator = _one(_label(n) for n in rail if _label(n).endswith(' profile'))
     if not creator:
-        creator = _one(_label(n) for n in nodes if n['y'] > 540 and n['x'] < 770
-                       and re.fullmatch(HANDLE, _label(n)))
-    if not creator:
-        return
-    caption = [n['label'] for n in nodes if n['x'] < 770 and 540 < n['y'] < 930
-               and not n.get('editable') and ':' not in _label(n)[:3]]
+        creator = _one(_label(n) for n in nodes if n['y'] > 540 and n['x'] < 770 and re.fullmatch(HANDLE, _label(n)))
+    if not creator:return
     sound = [_label(n) for n in rail if _label(n).startswith('sound')]
-    return (creator, tuple(sound)), '\n'.join([creator, *caption, *sound])
+    return (creator, tuple(sound)), _player_content_text(ui,creator)
 
 
 def _sample(frame):
@@ -1439,7 +1466,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         import tiktok_study_audio as audio
         ui, frame = self._wait(pair, _movie)
         identity, text = _movie(ui)
-        playback = _Playback(ui['capturedAt']); visible={}
+        playback = _Playback(ui['capturedAt']); visible={};media={}
         audio_id=hashlib.sha256(repr((key,identity,self.bridge,self.session)).encode()).hexdigest()
         capture=audio.start_for_study(self.service,ui,audio_id)
         try:
@@ -1458,8 +1485,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 evidence = playback.feed(stamp, frame, clock)
                 # Retain visible text only at actually retained frames, including
                 # changing captions. They are screen labels, never a transcript.
-                visible[stamp]=movie[1]
+                visible[stamp]=movie[1];media[stamp]=_player_media_labels(ui)
                 visible={t:visible[t] for t,_ in playback.frames if t in visible}
+                media={t:media[t] for t,_ in playback.frames if t in media}
                 if evidence:
                     sources=[dict(index=i,capturedAt=t,offsetSeconds=t-playback.start,
                                   sha256=hashlib.sha256(jpeg).hexdigest())
@@ -1471,6 +1499,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     capture=None
                     return ui, dict(key=key, text=text, frames=[_url(jpeg) for _,jpeg in playback.frames],
                                     frameSources=sources,visibleTextSamples=captions,
+                                    mediaLabels=list(dict.fromkeys(label for labels in media.values() for label in labels)),
                                     audio=dict(status='unavailable',reason='no paired digital speech source'),
                                     _audioCapture=received,audioIdentity=audio_id,audioClipEnd=playback.last,
                                     playback=evidence, watchedSeconds=round(playback.last-playback.start,3),
@@ -1497,6 +1526,28 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         data=_readonly_profile_point(ui,frame,binding)
         if not data:raise StudyUnavailable('Measured '+binding['kind']+' target unavailable')
         return self._send(ui,'tap',readonly_navigation=binding,**data)
+
+    def _return_from_item(self,profile,section,handle):
+        def returned(v):
+            return (self._section_top(v,section,handle) is not None if section in TABS else _active(v,section))
+        try:
+            return self._wait(self._send(profile,'back'),returned)
+        except StudyUnavailable as exc:
+            if str(exc) not in ('Observed Android navigation target changed; reobserve',
+                    'Measured Android navigation target changed; reobserve','Expected TikTok screen was not verified'):
+                raise
+            fresh=self._read(newer=True)
+            if returned(fresh[0]):return fresh
+            # Reobserve the actual same player/detail before retrying a
+            # failed navigation proof, never a different app/profile.
+            now=fresh[0];before=_movie(profile);after=_movie(now)
+            same=(now.get('package')==profile.get('package') and
+                  now.get('focusWindow')==profile.get('focusWindow'))
+            if same and before and after and before[0]==after[0]:
+                return self._wait(self._send(now,'back'),returned)
+            if same and section=='following' and _header(profile) and _header(now)==_header(profile):
+                return self._wait(self._send(now,'back'),returned)
+            raise
 
     def items(self, handle, section, known, *, requested=False):
         if not re.fullmatch(HANDLE, handle) or section not in (*TABS,'following'):
@@ -1537,8 +1588,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     raise
                 incomplete = True
                 item = None
-            # Return before Qwen starts. No video loops while it is analyzing.
-            self._wait(self._send(profile,'back'),lambda v:self._section_top(v,section,handle) is not None if section in TABS else _active(v,section))
+            # Normally return before Qwen starts. A navigation failure
+            # after genuine complete playback must not discard that capture.
+            return_error=None
+            try:self._return_from_item(profile,section,handle)
+            except StudyUnavailable as exc:
+                if not item:raise
+                return_error=exc
             if item:
                 from pathlib import Path
                 import tiktok_study_audio as audio
@@ -1549,6 +1605,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     self.check()
                     item['audio']=audio.transcribe(captured,Path.home()/'.local/share/biome-room/auxiliary-speech/v1.9.6',self.check)
                 yield item
+            if return_error:raise return_error
         if incomplete:
             raise StudyUnavailable('One or more items could not be fully observed')
 
