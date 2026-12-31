@@ -221,16 +221,22 @@ class Study:
         with self.transaction() as db:
             initialize(db)
         handles = {}
-        try:
-            for handle in browser.friends():
-                self.check()
-                if not isinstance(handle, str) or not HANDLE.fullmatch(handle.lower()):
-                    raise ValueError("Missing friend identity")
-                handles.setdefault(handle.lower(), len(handles) + 1)
-        except Interrupted:
-            raise
-        except Exception as exc:
-            self.failed(exc)
+        # An explicit, owner-selected debugging nomination is serviced
+        # before optional roster traversal; ordinary mutual discovery
+        # resumes automatically after the existing review-defer marker clears.
+        from pathlib import Path
+        test_priority=(Path(self.service.data)/'profile-study-review-defer.json').is_file()
+        if not test_priority:
+            try:
+                for handle in browser.friends():
+                    self.check()
+                    if not isinstance(handle, str) or not HANDLE.fullmatch(handle.lower()):
+                        raise ValueError("Missing friend identity")
+                    handles.setdefault(handle.lower(), len(handles) + 1)
+            except Interrupted:
+                raise
+            except Exception as exc:
+                self.failed(exc)
         self.friends = len(handles)
         # A requested account stays eligible even if the Friends tab is
         # empty or unavailable. Reuse a verified mutual route when possible.

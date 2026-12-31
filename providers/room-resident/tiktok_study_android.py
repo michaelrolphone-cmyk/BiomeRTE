@@ -507,7 +507,7 @@ class Browser:
                 raise StudyUnavailable(error)
             pair = self._read(newer=True)
 
-    def _send(self, ui, target, *, search=False, owner_follow=None, **data):
+    def _send(self, ui, target, *, search=False, owner_follow=None, visual_navigation=False, **data):
         import phone_control as android
         self.check()
         if target == 'open':
@@ -563,6 +563,8 @@ class Browser:
                     control=android.control(ui,target,data)
                     proof=interaction_proof.create(ui,frame,target,data,control=control)
                     if proof:ticket['interactionProof']=proof
+            if visual_navigation and not ticket.get('interactionProof'):
+                raise StudyUnavailable('Measured visible navigation proof unavailable')
             w.study_input = ticket
         try:
             deadline = time.monotonic()+20
@@ -598,6 +600,58 @@ class Browser:
             raise StudyUnavailable('Overlapping controls')
         return self._send(ui, 'tap', search=search, **data)
 
+    def _visible_navigation(self, ui, labels, region):
+        # The exact paired JPEG used for this view. No screenshot substitution
+        # and no coordinates retained from a previous observed application.
+        if not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):return None
+        import tempfile,subprocess,json
+        from pathlib import Path
+        # Platform OCR is local; only exact requested navigation labels and
+        # measured bounds leave the OCR process. No inference or network.
+        swift=r'''
+import Foundation
+import Vision
+let url=URL(fileURLWithPath:CommandLine.arguments[1])
+let wanted=Set(CommandLine.arguments.dropFirst(2).map{$0.lowercased()})
+let req=VNRecognizeTextRequest()
+try VNImageRequestHandler(url:url).perform([req])
+var rows:[[Double]]=[]
+for row in req.results ?? [] {
+ guard let text=row.topCandidates(1).first?.string.trimmingCharacters(in:.whitespacesAndNewlines).lowercased(),wanted.contains(text) else {continue}
+ let b=row.boundingBox
+ rows.append([Double(b.midX)*1000,Double(1-b.midY)*1000])
+}
+let data=try JSONSerialization.data(withJSONObject:rows)
+print(String(data:data,encoding:.utf8)!)
+'''
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                path=Path(directory)/'paired.jpg';path.write_bytes(self.last_pair[2])
+                r=subprocess.run(['/usr/bin/swift','-e',swift,str(path),*labels],capture_output=True,text=True,timeout=25)
+                if r.returncode:return None
+                rows=json.loads(r.stdout)
+        except (OSError,ValueError,subprocess.TimeoutExpired):return None
+        x0,y0,x1,y1=region
+        points={(round(x),round(y)) for x,y in rows if x0<=x<=x1 and y0<=y<=y1}
+        return next(iter(points)) if len(points)==1 else None
+
+    def _navigation_tab(self,ui,labels,region):
+        import phone_control as android
+        x0,y0,x1,y1=region
+        candidates=[]
+        for i,n in enumerate(ui['nodes']):
+            if x0<=n['x']<=x1 and y0<=n['y']<=y1 and _label(n) in labels:
+                i=android.canonical_control_index(ui,i)
+                if ui['nodes'][i] not in candidates:candidates.append(ui['nodes'][i])
+        node=_one(candidates)
+        if node and android.control(ui,'tap',dict(x=node['x'],y=node['y']))==node:
+            return self._tap(ui,node)
+        point=self._visible_navigation(ui,labels,region)
+        if not point:return None
+        # Only a measured nav label on the exact camera pair, with native
+        # local pixel/control proof and existing operation authorization.
+        return self._send(ui,'tap',visual_navigation=True,x=point[0],y=point[1])
+
     def _self(self):
         pair = self._read()
         ui = pair[0]
@@ -612,6 +666,11 @@ class Browser:
             if ui['package'] not in PACKAGES or ui['view'] in visited:
                 raise StudyUnavailable('Cannot reach own profile')
             visited.add(ui['view'])
+            nav_signature=tuple(sorted((_label(n),n['x'],n['y'],bool(n.get('focused')))
+                for n in ui['nodes'] if n.get('editable') or n['y']>845))
+            state_key=('nav',ui.get('surface'),nav_signature)
+            if state_key in visited:raise StudyUnavailable('Repeated unchanged native navigation surface')
+            visited.add(state_key)
             try:
                 _guard(ui, search=True)
             except Hidden:
@@ -636,10 +695,9 @@ class Browser:
                     raise StudyUnavailable('TikTok account changed')
                 self.account = own
                 return ui
-            profile = _one(n for n in ui['nodes'] if n['y'] > 845 and n['x'] > 680
-                           and _label(n) in ('profile','me'))
+            profile = self._navigation_tab(ui,('profile','me'),(680,845,1000,1000))
             if profile:
-                pair = self._wait(self._tap(ui, profile), lambda v:_header(v, True))
+                pair = self._wait(profile, lambda v:_header(v, True))
             else:
                 # The native receipt already returns a newer paired frame.
                 # Reinspect it in this loop rather than rejecting a normal
@@ -769,11 +827,25 @@ class Browser:
     def _requested_profile(self, handle, *, relationship=False):
         """Use the native Users tab. Neither a query nor a result card proves identity."""
         import phone_control as android
-        ui = self._self()
-        home = _one(n for n in ui['nodes'] if n['y'] > 820 and _label(n) == 'home')
-        if home:
-            ui, _ = self._wait(self._tap(ui, home), lambda v:_search_button(v) and not _header(v, True))
-        ui, _ = self._wait(self._tap(ui, _search_button(ui)), _search_field, search=True)
+        pair=self._read()
+        ui=pair[0]
+        if relationship and not self.account:
+            ui=self._self()
+        elif _header(ui)==handle:
+            return pair
+        # Reuse the actual current search surface instead of walking Back
+        # through the user's prior search or re-opening our own profile.
+        if not _search_field(ui):
+            if ui['package'] not in PACKAGES:
+                ui=self._self()
+            if _header(ui,True) and not _search_button(ui):
+                home=self._navigation_tab(ui,('home',),(0,820,320,1000))
+                if home:ui,_=self._wait(home,lambda v:_search_button(v) or _search_field(v))
+            if not _search_field(ui):
+                button=_search_button(ui)
+                search_pair=self._tap(ui,button) if button else self._navigation_tab(ui,('search','search tiktok'),(0,0,1000,230))
+                if not search_pair:raise StudyUnavailable('Visible TikTok Search control unavailable')
+                ui,_=self._wait(search_pair,_search_field,search=True)
         field = _search_field(ui)
         if not field.get('focused'):
             ui, _ = self._wait(self._tap(ui, field, search=True),
