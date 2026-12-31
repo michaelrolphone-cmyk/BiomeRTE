@@ -3506,8 +3506,23 @@ def loop(service):
                     done=resident_dream.progress(mind,night).get('finished',False)
                     import tiktok_study
                     studying=tiktok_study.admit(service,night,now,bool(running))
-                    launch=[] if studying else controller.plan(pending,night=True,done=done)
-                    service.brain.update(status='TikTok study' if studying else ('sleeping' if done else 'sleep review'),
+                    # Explicit owner-selected temporary profile-test priority.
+                    # Do not interrupt existing inference or the study's own
+                    # Qwen analysis; resume ordinary review after real evidence.
+                    defer=False
+                    marker=Path(service.data)/'profile-study-review-defer.json'
+                    if marker.is_file():
+                        try:
+                            request=json.loads(marker.read_text())
+                            handle,added=request['handle'],request['added']
+                            relation=world.db.execute('SELECT status FROM tiktok_study_follow_requests WHERE handle=? AND added=?',(handle,added)).fetchone()
+                            item=world.db.execute('SELECT 1 FROM tiktok_study_items WHERE handle=? AND note IS NOT NULL LIMIT 1',(handle,)).fetchone()
+                            if relation and relation[0] in ('following','mutual','requested') and item:
+                                marker.unlink(missing_ok=True)
+                            else:defer=True
+                        except (OSError,ValueError,KeyError,TypeError):defer=False
+                    launch=[] if studying or defer else controller.plan(pending,night=True,done=done)
+                    service.brain.update(status='TikTok study' if studying else ('sleep review temporarily deferred' if defer else ('sleeping' if done else 'sleep review')),
                                          parallelCapacity=1,activeInferences=len(running))
                 else:
                     if not day_started:
