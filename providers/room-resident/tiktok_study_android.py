@@ -458,6 +458,19 @@ def _readonly_profile_point(ui,frame,binding):
     if not isinstance(binding,dict) or not frame:return None
     section=binding.get('section');handle=binding.get('handle')
     if section not in TABS or not re.fullmatch(HANDLE,handle or ''):return None
+    if binding.get('kind')=='visual-tab':
+        if section!='posts' or _header(ui)!=handle or not _eligible(ui):return None
+        evidence=binding.get('visualPosts')
+        if not isinstance(evidence,dict) or evidence.get('handle')!=handle:return None
+        from android import interaction_proof
+        data=evidence.get('point');proof=evidence.get('proof')
+        if not isinstance(data,dict) or interaction_proof.verify(proof,ui,frame,'tap',data).get('status')!='verified':return None
+        stats=_following(ui);region=_study_list_region(ui)
+        if not stats or not region or not stats['y']<data['y']<=region['bounds'][1]:return None
+        import phone_control as android
+        hit=android.control(ui,'tap',data)
+        if hit and _label(hit) in ('follow','follow back','unfollow','like','share','send','post','repost','message','remove','requested','friends','following'):return None
+        return data if android.resident_effect_safe(ui,'tap',data) else None
     if binding.get('kind')=='tab':
         if _header(ui)!=handle:return None
         node=_tab(ui,section)
@@ -947,33 +960,47 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if section!='posts' or not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):return None
         return _visual_posts_top(ui,self.last_pair[2],subject,self.visual_posts)
 
-    def _observe_default_posts(self,pair,handle):
+    def _observe_default_posts(self,pair,handle,*,allow_navigation=True):
         ui,frame=pair
         if _header(ui)!=handle:return None
+        if _active(ui,'posts'):
+            self.visual_posts=None
+            return pair
         import brain
         import tiktok_study_notes as notes
         from android import interaction_proof
         box_schema=notes._object({k:dict(type='number',minimum=0,maximum=1) for k in ('x1','y1','x2','y2')})
-        schema=notes._object(dict(selected=dict(type='string',enum=['posts','unknown']),box=box_schema))
+        schema=notes._object(dict(state=dict(type='string',enum=['selected','unselected','unknown']),box=box_schema))
         answer=notes._ask(self.service,self.check,brain.read_config(self.service.data),
-            'Inspect this actual current TikTok profile screenshot. Identify only whether the Posts/video grid tab is visibly selected (grid icon and selected underline/highlight), not a repost, likes, or relationship control. If unsure return unknown. Give the normalized visible selected tab icon rectangle, top-left origin. Do not guess a coordinate or use another screen.',
-            dict(field='selected default profile tab',exactProfile=handle),schema,[_url(frame)],lane='tiktok-study-navigation')
-        if not isinstance(answer,dict) or answer.get('selected')!='posts':return None
+            'Inspect this actual TikTok profile screenshot. Locate the visible Posts/video grid tab icon (not Reposts/arrows, Likes/heart, or any relationship control). Give its normalized icon rectangle, top-left origin, and whether this exact icon is selected (visible underline/highlight) or unselected. If not visible or unsure return unknown. Never guess a location or infer selection from the grid contents.',
+            dict(field='visible Posts profile tab',exactProfile=handle),schema,[_url(frame)],lane='tiktok-study-navigation')
+        if not isinstance(answer,dict) or answer.get('state') not in ('selected','unselected'):return None
         box=answer.get('box')
         if not isinstance(box,dict) or not all(isinstance(box.get(k),(int,float)) and 0<=box[k]<=1 for k in ('x1','y1','x2','y2')):return None
         point=dict(x=round(500*(box['x1']+box['x2'])),y=round(500*(box['y1']+box['y2'])))
-        stats=_following(ui)
+        stats=_following(ui);region=_study_list_region(ui)
         if not (stats and box['x1']<box['x2'] and box['y1']<box['y2'] and stats['y']<point['y']):return None
-        # Actual visible native grid geometry must be below this visual
-        # selected tab; no synthetic tile or guessed coordinates.
-        if not _tiles(ui,frame,'posts',verified_top=point['y']):return None
+        if region and point['y']>region['bounds'][1]:return None
+        if answer['state']=='unselected' and (not allow_navigation or not region):return None
+        if answer['state']=='selected' and not (_tiles(ui,frame,'posts',verified_top=point['y']) or
+                any(re.fullmatch(EMPTY['posts'],_label(n)) for n in ui['nodes'])):return None
         proof=interaction_proof.create(ui,frame,'tap',point,boxes=[box])
         if not proof:return None
         evidence=dict(handle=handle,point=point,proof=proof)
         fresh=self._read()
         if _header(fresh[0])!=handle or _visual_posts_top(fresh[0],fresh[1],handle,evidence) is None:return None
-        self.visual_posts=evidence
-        return fresh
+        if answer['state']=='selected':
+            self.visual_posts=evidence
+            return fresh
+        # Same-profile tab navigation only, bound to the paired pixels and
+        # measured tab strip. Selection itself needs independent readback.
+        binding=dict(kind='visual-tab',handle=handle,section='posts',visualPosts=evidence)
+        data=_readonly_profile_point(fresh[0],fresh[1],binding)
+        if not data:return None
+        opened=self._send(fresh[0],'tap',readonly_navigation=binding,**data)
+        until=opened[0]['capturedAt']+.65
+        opened=self._wait(opened,lambda v:_header(v)==handle and v['capturedAt']>=until)
+        return self._observe_default_posts(opened,handle,allow_navigation=False)
 
     def _pages(self, pair, section, *, mutual=False, subject=None, known=()):
         """Re-anchor every item on the current viewport after back or analysis.

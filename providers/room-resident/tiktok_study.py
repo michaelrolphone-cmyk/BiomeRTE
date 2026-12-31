@@ -185,6 +185,7 @@ class Study:
         with self.transaction() as db:
             db.execute("""UPDATE tiktok_study_scans SET status=?,finished=?
                           WHERE handle=? AND section=?""", (status, self.clock(), handle, section))
+        return status
 
     @staticmethod
     def snapshot(db, handle):
@@ -280,37 +281,41 @@ class Study:
                     self.service.tiktok_active_subject=None
         explicit = set(requested)
         queue = []
+        terminal = {"complete", "private"}
         for handle, position in handles.items():
             with self.transaction() as db:
                 progress = {s: (status, at) for s, status, at in db.execute(
                     "SELECT section,status,attempted FROM tiktok_study_scans WHERE handle=?", (handle,))}
-            # Resume a reduction interrupted after its last observation.
-            if len(progress) == len(SECTIONS) and all(st != 'pending' for st, _ in progress.values()):
+            # Resume the first unresolved section; previous verified coverage
+            # remains usable. Refresh a fully covered profile in the same
+            # Posts, Likes, Reposts, Following order.
+            first = next((i for i,s in enumerate(SECTIONS)
+                          if progress.get(s,("new",0))[0] not in terminal),None)
+            if first is None:
+                first=0
                 self.try_compact(handle, position)
-            for index, section in enumerate(SECTIONS):
-                status, last = progress.get(section, ("new", 0))
-                priority = {"pending": 0, "new": 1, "incomplete": 2}.get(status, 3)
-                # New nominations precede large existing backlogs. Completed
-                # sections participate in the ordinary refresh rotation.
-                if handle in explicit and status == "new":
-                    priority = -1
-                queue.append((priority, last, position, index, handle))
-        remaining = dict.fromkeys(handles, len(SECTIONS))
-        for _, _, position, index, handle in sorted(queue):
-            self.replan_if_changed()
-            with self.world.lock:
-                self.manual = None if handle in mutuals else handle
-                self.service.tiktok_active_subject = (handle, SECTIONS[index], bool(self.manual))
-            try:
-                self.check()
-                self.scan(browser, handle, SECTIONS[index], position)
-                remaining[handle] -= 1
-                if not remaining[handle]:
-                    self.try_compact(handle, position)
-            finally:
+            status,last=progress.get(SECTIONS[first],("new",0))
+            priority={"pending":0,"new":1,"incomplete":2}.get(status,3)
+            if handle in explicit and status=="new":priority=-1
+            queue.append((priority,last,position,handle,first))
+        for _, _, position, handle, first in sorted(queue):
+            for section in SECTIONS[first:]:
+                self.replan_if_changed()
                 with self.world.lock:
-                    self.service.tiktok_active_subject = None
-                    self.manual = None
+                    self.manual = None if handle in mutuals else handle
+                    self.service.tiktok_active_subject = (handle, section, bool(self.manual))
+                try:
+                    self.check()
+                    outcome=self.scan(browser, handle, section, position)
+                finally:
+                    with self.world.lock:
+                        self.service.tiktok_active_subject = None
+                        self.manual = None
+                # A failed navigation or incomplete list is not coverage.
+                # Keep existing later notes, but never bypass this section.
+                if outcome not in terminal:
+                    break
+            self.try_compact(handle, position)
         self.status("retry pending" if self.failures else "refresh scheduled")
         return len(handles)
 
