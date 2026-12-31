@@ -77,20 +77,40 @@ def dispatch(world, now, frame):
         return
     dev = world.device
     ui = dev.current(now)
-    if (not resident_sleep.asleep(world, now) or world.s.get('paused')
-            or world.sleep_generation != ticket['generation'] or _busy(world)
-            or world.s.get('pauseTime') != ticket['pausedAt']
-            or dev.manual or dev.await_next or ticket['expires'] <= now or not frame
-            or not _eligible(ui) or ticket['bridge'] != ui['bridgeInstance']
-            or ticket['session'] != dev.session or ticket['view'] != ui['view']):
-        ticket['ok'] = False
+    def decline(reason):
+        ticket.update(ok=False,error=reason)
+    if not resident_sleep.asleep(world,now) or world.s.get('paused') or world.sleep_generation!=ticket['generation'] or world.s.get('pauseTime')!=ticket['pausedAt']:
+        return decline('Study input no longer owns this sleep session')
+    if ticket['session']!=dev.session:
+        return decline('Paired Android session changed')
+    if ticket['expires']<=now:
+        return decline(ticket.get('waitingReason','No fresh paired Android input boundary'))
+    # A transient missing JPEG, unmatched hierarchy, or previous receipt
+    # is not a native decline. Wait for the next actual paired observation.
+    if _busy(world) or dev.manual or dev.await_next:
+        ticket['waitingReason']='Android input channel remained busy'
         return
-    if ticket['target'] in ('type', 'replace'):
-        import phone_control as android
-        if (not _search_field(ui, writing=True) or not ticket['input'].get('editorBinding')
-                or not android.rebind(ticket, ui)):
-            ticket['ok'] = False
+    if not frame or not _eligible(ui):
+        ticket['waitingReason']='No current authenticated paired Android frame'
+        return
+    if ticket['bridge']!=ui['bridgeInstance']:
+        return decline('Paired Android bridge changed')
+    import phone_control as android
+    nomination=ticket.get('ownerFollow')
+    # Follow always retains the exact original view, and its independent
+    # one-shot owner grant and target readback below. Ordinary navigation may
+    # use the existing paired local interaction/editor proof, not raw coords.
+    if ticket['target'] in ('type','replace'):
+        if (not _search_field(ui,writing=True) or not ticket['input'].get('editorBinding')
+                or not android.rebind(ticket,ui,frame)):
+            return decline('Verified TikTok search editor changed')
+    elif ticket['view']!=ui['view']:
+        if nomination or not ticket.get('interactionProof') or not android.rebind(ticket,ui,frame):
+            ticket['waitingReason']='Observed Android navigation target changed; reobserve'
             return
+    elif ticket.get('interactionProof') and not android.rebind(ticket,ui,frame):
+        ticket['waitingReason']='Measured Android navigation target changed; reobserve'
+        return
     nomination=ticket.get('ownerFollow')
     if nomination:
         from tiktok_study import follow_request
@@ -118,7 +138,7 @@ def dispatch(world, now, frame):
     return dev.dispatch(ticket)
 
 
-def acknowledge(world, uid, ok):
+def acknowledge(world, uid, ok, error=None):
     """Consume late or repeated study receipts without touching any daytime input."""
     if not re.fullmatch(r'study-[a-f0-9]{32}', uid):
         return False
@@ -126,6 +146,7 @@ def acknowledge(world, uid, ok):
     if ticket and ticket['id'] == uid and ticket.get('issued'):
         first='ok' not in ticket
         ticket.setdefault('ok', ok)
+        if first and not ok and error:ticket['error']=str(error)[:180]
         if first and ticket.get('ownerFollow'):
             world.db.execute("""UPDATE tiktok_study_follow_requests SET status=?
                                 WHERE operation=? AND status='issued'""",
@@ -440,6 +461,7 @@ class Browser:
         self.service, self.check = service, check
         self.bridge = self.session = self.account = None
         self.sequence = 0
+        self.last_pair = None
 
     def _read(self, *, newer=False, receipt=None, timeout=15):
         """Read controls and JPEG together, never from the separate owner preview."""
@@ -465,6 +487,7 @@ class Browser:
                     if frame and frame.startswith(b'\xff\xd8'):
                         self.sequence = ui['frameSequence']
                         self.bridge, self.session = ui['bridgeInstance'], dev.session
+                        self.last_pair=(ui.get('view'),ui.get('capturedAt'),frame)
                         return ui, frame
                 ready = service.phone_ready
             self.check()
@@ -530,6 +553,16 @@ class Browser:
                 if not auth or auth[0] is not None or auth[2]:
                     raise StudyUnavailable('Explicit nomination no longer authorizes a new follow')
                 ticket['ownerFollow']=dict(owner_follow)
+            if target in android.TOUCH and not owner_follow:
+                # Obtain the original authenticated paired JPEG, if still
+                # exactly the observation whose measured target we selected.
+                # No arbitrary rebind if the source is already unavailable.
+                if self.last_pair and self.last_pair[:2]==(ui.get('view'),ui.get('capturedAt')):
+                    from android import interaction_proof
+                    frame=self.last_pair[2]
+                    control=android.control(ui,target,data)
+                    proof=interaction_proof.create(ui,frame,target,data,control=control)
+                    if proof:ticket['interactionProof']=proof
             w.study_input = ticket
         try:
             deadline = time.monotonic()+20
@@ -538,7 +571,7 @@ class Browser:
                 with w.lock:
                     if 'ok' in ticket:
                         if not ticket['ok']:
-                            raise StudyUnavailable('Android declined study navigation')
+                            raise StudyUnavailable(ticket.get('error') or 'Android declined study navigation')
                         break
                     ready = self.service.phone_ready
                 self.check()

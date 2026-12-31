@@ -2375,7 +2375,7 @@ class World:
                 data=dict(data,error='Android declined')
             if image is None and uid.startswith('study-'):
                 from tiktok_study_android import acknowledge
-                if acknowledge(self,uid,data['ok']):return
+                if acknowledge(self,uid,data['ok'],data.get('error')):return
             manual=self.device.manual
             if manual and manual['id']==uid and manual['issued'] and image is None:
                 self.device.complete(('Android accepted '+manual['target']) if data['ok'] else str(data.get('error','Declined'))[:160])

@@ -353,7 +353,7 @@ class StudyAndroid(unittest.TestCase):
             self.bridge.ui['nodes'][0]['editorId'] = 'd'*32
             wait(seconds)
         with patch.object(self.bridge,'wait',side_effect=change_editor), \
-                self.assertRaisesRegex(study.StudyUnavailable,'declined'):
+                self.assertRaisesRegex(study.StudyUnavailable,'Verified TikTok search editor changed'):
             self.browser._send(ui,'query',text='@solo',search=True)
         self.assertFalse(self.bridge.trace)
         self.assertFalse(hasattr(self.bridge.world,'study_input'))
