@@ -120,9 +120,8 @@ def dispatch(world, now, frame):
         auth=follow_request(world.db,handle,added)
         if (ticket['target']!='tap' or not auth or auth[0] is not None or auth[2]
                 or not re.fullmatch(HANDLE,account) or account==handle
-                or relation!='not-following' or not node or not node.get('clickable')
-                or ticket['input']!=dict(x=node['x'],y=node['y'])
-                or android.control(ui,'tap',ticket['input'])!=node
+                or relation!='not-following' or not node
+                or ticket['input']!=_relationship_point(ui,node,visual=bool(nomination.get('visual') and ticket.get('interactionProof')))
                 or not android.resident_effect_safe(ui,'tap',ticket['input'])):
             ticket['ok']=False
             return
@@ -224,6 +223,7 @@ def _relationship(ui, handle):
         i=android.canonical_control_index(ui,ui['nodes'].index(n))
         target=ui['nodes'][i]
         if _label(target)==_label(n) and target not in canonical:canonical.append(target)
+        elif _label(target)!=_label(n) and n not in canonical:canonical.append(n)
     node=_one(canonical)
     if not node:return None,None
     label=_label(node)
@@ -252,6 +252,24 @@ def _active(ui, section):
         return False
     # Selection can be a node flag or an accessible state in the name.
     return bool(_selected(tab))
+
+
+def _relationship_point(ui,node,*,visual=False):
+    import phone_control as android
+    if not node or node not in ui['nodes'] or _label(node) not in ('follow','follow back'):return None
+    i=ui['nodes'].index(node)
+    canonical=android.canonical_control_index(ui,i)
+    target=ui['nodes'][canonical]
+    if target.get('clickable'):
+        try:return android.named_control_input(ui,'tap',canonical,{})
+        except ValueError:return None
+    # A custom canvas may expose an actual visible label but no actionable
+    # accessibility node. This requires exact paired OCR and local proof.
+    data=dict(x=node['x'],y=node['y'])
+    if (visual and android.control(ui,'tap',data)==node and
+            not any(n.get('clickable') and android.inside_control(n,data) for n in ui['nodes'])):
+        return data
+    return None
 
 
 def _search_button(ui):
@@ -559,8 +577,8 @@ class Browser:
         if owner_follow:
             relation,node=_relationship(ui,owner_follow['handle'])
             if (target!='tap' or self.account!=owner_follow['account'] or self.account==owner_follow['handle']
-                    or relation!='not-following' or not node or not node.get('clickable')
-                    or data!=dict(x=node['x'],y=node['y']) or android.control(ui,'tap',data)!=node):
+                    or relation!='not-following' or not node
+                    or data!=_relationship_point(ui,node,visual=bool(owner_follow.get('visual')))):
                 raise StudyUnavailable('Exact nominated relationship control not verified')
             # Only this durable Add covers the exact follow target. Native
             # full-view recheck remains in force; no other effect is approved.
@@ -580,7 +598,7 @@ class Browser:
                 if not auth or auth[0] is not None or auth[2]:
                     raise StudyUnavailable('Explicit nomination no longer authorizes a new follow')
                 ticket['ownerFollow']=dict(owner_follow)
-            if target in android.TOUCH and not owner_follow:
+            if target in android.TOUCH:
                 # Obtain the original authenticated paired JPEG, if still
                 # exactly the observation whose measured target we selected.
                 # No arbitrary rebind if the source is already unavailable.
@@ -590,7 +608,7 @@ class Browser:
                     control=android.control(ui,target,data)
                     proof=interaction_proof.create(ui,frame,target,data,control=control)
                     if proof:ticket['interactionProof']=proof
-            if visual_navigation and not ticket.get('interactionProof'):
+            if (visual_navigation or owner_follow and owner_follow.get('visual')) and not ticket.get('interactionProof'):
                 raise StudyUnavailable('Measured visible navigation proof unavailable')
             w.study_input = ticket
         try:
@@ -631,7 +649,7 @@ class Browser:
             raise StudyUnavailable('Overlapping controls')
         return self._send(ui, 'tap', search=search, **data)
 
-    def _visible_navigation(self, ui, labels, region):
+    def _visible_navigation(self, ui, labels, region, contains=None):
         # The exact paired JPEG used for this view. No screenshot substitution
         # and no coordinates retained from a previous observed application.
         if not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):return None
@@ -650,7 +668,7 @@ var rows:[[Double]]=[]
 for row in req.results ?? [] {
  guard let text=row.topCandidates(1).first?.string.trimmingCharacters(in:.whitespacesAndNewlines).lowercased(),wanted.contains(text) else {continue}
  let b=row.boundingBox
- rows.append([Double(b.midX)*1000,Double(1-b.midY)*1000])
+ rows.append([Double(b.minX)*1000,Double(1-b.maxY)*1000,Double(b.maxX)*1000,Double(1-b.minY)*1000])
 }
 let data=try JSONSerialization.data(withJSONObject:rows)
 print(String(data:data,encoding:.utf8)!)
@@ -663,7 +681,12 @@ print(String(data:data,encoding:.utf8)!)
                 rows=json.loads(r.stdout)
         except (OSError,ValueError,subprocess.TimeoutExpired):return None
         x0,y0,x1,y1=region
-        points={(round(x),round(y)) for x,y in rows if x0<=x<=x1 and y0<=y<=y1}
+        if contains is not None:
+            x,y=contains
+            boxes=[(a,b,c,e) for a,b,c,e in rows if a<=x<=c and b<=y<=e]
+            return contains if len(boxes)==1 else None
+        points={(round((a+c)*.5),round((b+e)*.5)) for a,b,c,e in rows
+                if x0<=(a+c)*.5<=x1 and y0<=(b+e)*.5<=y1}
         return next(iter(points)) if len(points)==1 else None
 
     def _own_profile_identity(self,ui):
@@ -1006,11 +1029,17 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         # input. After an uncertain issue, re-observe only; no automatic retry.
         if relation!='not-following' or auth[0] is not None or auth[2]:
             return observed(pair[0],relation)
-        if not node.get('clickable'):
-            raise StudyUnavailable('Profile follow control not actionable')
+        data=_relationship_point(pair[0],node)
+        visual=False
+        if data is None:
+            point=(node['x'],node['y'])
+            if self._visible_navigation(pair[0],(_label(node),),(0,0,1000,1000),contains=point)==point:
+                data=_relationship_point(pair[0],node,visual=True)
+                visual=data is not None
+        if data is None:
+            raise StudyUnavailable('Exact Follow label has no unique measured native or visible hit')
         observed(pair[0],relation)
-        nomination=dict(handle=handle,added=added,account=self.account)
-        data=dict(x=node['x'],y=node['y'])
+        nomination=dict(handle=handle,added=added,account=self.account,visual=visual)
         pair=self._send(pair[0],'tap',owner_follow=nomination,**data)
         pair=self._wait(pair,lambda v:_relationship(v,handle)[0] in ('following','requested','mutual'),
                         private_profile=handle,error='Follow input outcome not verified')
