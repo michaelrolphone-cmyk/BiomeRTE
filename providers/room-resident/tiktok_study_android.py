@@ -45,6 +45,14 @@ class Hidden(StudyUnavailable):
     """An explicit privacy notice, distinct from an empty or missing tab."""
 
 
+class FocusedEditor(StudyUnavailable):
+    """A current editor not yet verified as the study's search surface."""
+    def __init__(self, empty):
+        self.empty=empty
+        super().__init__('TikTok has a focused editor outside verified search' if empty else
+                         'TikTok has an unrelated focused editor with retained or unknown text')
+
+
 def _eligible(ui):
     return (ui and (ui.get('device'),ui.get('physical')) in (('play',False),('physical',True))
             and ui.get('captureState') == 'current' and not ui.get('stale')
@@ -220,8 +228,15 @@ def _search_field(ui, *, writing=False):
     hint = field.get('hint', '').strip().lower()
     if re.match(r'^search\b', hint or (_label(field) if field.get('showingHint') else '')):
         return field
-    # Some builds stop exposing the hint once the query is filled.
-    if not writing and not hint and _search_button(ui) and re.fullmatch(HANDLE, _label(field)):
+    # Some builds stop exposing the hint once the query is filled. A
+    # unique top single-line editor plus an explicit Search action and
+    # native search-result context (or its exact @handle) still identifies
+    # search. For writing, require actual native editor metadata as well.
+    names={_label(n) for n in ui['nodes'] if n['y'] < 350}
+    results=bool(names & {'top','search results'}) and bool(names & {'users','accounts'})
+    empty_search=field.get('editorState')=='empty' and _label(field) in ('search','search tiktok')
+    known=bool(field.get('editorId')) and field.get('editorState') in ('empty','text')
+    if not hint and _search_button(ui) and (re.fullmatch(HANDLE,_label(field)) or results or empty_search) and (not writing or known):
         return field
 
 
@@ -229,9 +244,14 @@ def _guard(ui, *, search=False, private_profile=None):
     names = {_label(n) for n in ui['nodes']}
     if any(HIDDEN.fullmatch(v) for v in names) and not (private_profile and _header(ui)==private_profile):
         raise Hidden('TikTok reports a private profile or list')
-    focused = any(n.get('editable') and n.get('focused') for n in ui['nodes'])
-    if any(BLOCKED.fullmatch(v) for v in names) or (focused and not (search and _search_field(ui))):
-        raise StudyUnavailable('TikTok requires attention or the content is unavailable')
+    blocked=next((v for v in sorted(names) if BLOCKED.fullmatch(v)),None)
+    if blocked:
+        raise StudyUnavailable('TikTok reports an attention/unavailable state: '+blocked[:120])
+    focused=[n for n in ui['nodes'] if n.get('editable') and n.get('focused')]
+    if focused and not (search and len(focused)==1 and focused[0]==_search_field(ui)):
+        # Only an objectively empty editor can be left without losing a
+        # draft; unknown text is never silently interpreted as empty.
+        raise FocusedEditor(all(n.get('editorState')=='empty' and n.get('textUnits')==0 for n in focused))
 
 
 def _contact_rows(ui):
@@ -564,6 +584,19 @@ class Browser:
             except Hidden:
                 pair = self._send(ui, 'back')
                 continue
+            except FocusedEditor as exc:
+                if not exc.empty:raise
+                # Ordinary Back from a positively empty native editor.
+                # Respect any resulting real protection/discard/error on
+                # the next paired observation; never submit or discard.
+                pair=self._send(ui,'back')
+                continue
+            if any(n.get('editable') and n.get('focused') for n in ui['nodes']):
+                # Here _guard verified the existing search editor. Leave
+                # its keyboard/search surface via ordinary Back before
+                # touching own-profile navigation. Do not write into it.
+                pair=self._send(ui,'back')
+                continue
             own = _header(ui, True)
             if own:
                 if self.account and self.account != own:
@@ -575,7 +608,10 @@ class Browser:
             if profile:
                 pair = self._wait(self._tap(ui, profile), lambda v:_header(v, True))
             else:
-                pair = self._wait(self._send(ui, 'back'), lambda v:v['view'] != ui['view'], search=True)
+                # The native receipt already returns a newer paired frame.
+                # Reinspect it in this loop rather than rejecting a normal
+                # intermediate focused keyboard before a second Back.
+                pair=self._send(ui,'back')
 
     def _list(self, ui, *, mutual=False):
         pair = self._wait(self._tap(ui, _following(ui)),

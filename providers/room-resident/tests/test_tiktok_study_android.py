@@ -314,6 +314,26 @@ class StudyAndroid(unittest.TestCase):
         with self.assertRaisesRegex(study.StudyUnavailable,'does not match'):
             list(self.browser.items('@solo','posts',set(),requested=True))
 
+    def test_existing_search_and_empty_editor_recover_without_submitting_or_discarding(self):
+        for hint,query in (('Search TikTok','@prior'),('Your comment','')):
+            bridge=Bridge();bridge.hint=hint;bridge.query=query;bridge.page='search';bridge.paint()
+            browser=study.Browser(bridge,Mock())
+            self.assertEqual(study._header(browser._self(),True),'@sophia')
+            self.assertEqual(bridge.trace[0][1],'back')
+            self.assertFalse(any(a in ('type','replace','enter') for _,a,_ in bridge.trace))
+        bridge=Bridge();bridge.hint='Your comment';bridge.query='retained draft';bridge.page='search';bridge.paint()
+        with self.assertRaisesRegex(study.FocusedEditor,'retained or unknown text'):
+            study.Browser(bridge,Mock())._self()
+        self.assertEqual(bridge.trace,[])
+
+    def test_actual_blocked_label_is_distinct_from_focused_editor(self):
+        with self.assertRaisesRegex(study.StudyUnavailable,'network error'):
+            study._guard({'nodes':[n('Network error',500,450)]})
+        bridge=Bridge();bridge.page='search';bridge.hint='';bridge.query='@prior';bridge.paint()
+        self.assertTrue(study._search_field(bridge.ui,writing=True))
+        bridge.ui['nodes'][0]['editorId']=None
+        self.assertIsNone(study._search_field(bridge.ui,writing=True))
+
     def test_no_text_into_unbound_or_unrelated_field(self):
         for editor, hint in (('missing','Search TikTok'),('a'*32,'Your comment')):
             bridge = Bridge()
