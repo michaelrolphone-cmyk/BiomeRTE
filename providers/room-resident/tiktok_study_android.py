@@ -1324,6 +1324,21 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         import phone_control as android
         pair=self._read()
         ui=pair[0]
+        # A cold study can resume on an ordinary, empty editor opened by
+        # the just-finished player navigation. Reuse the normal Back receipt
+        # path instead of repeatedly declining the nominated profile route.
+        # Existing nonempty/unknown text is not edited, sent or discarded.
+        while ui['package'] in PACKAGES:
+            try:
+                _guard(ui,search=True,private_profile=handle if relationship else None)
+                break
+            except FocusedEditor as exc:
+                if not exc.empty:raise
+                prior,prior_frame=pair
+                pair=self._send(ui,'back')
+                ui=pair[0]
+                if ui.get('view')==prior.get('view') and pair[1]==prior_frame:
+                    raise StudyUnavailable('Back did not change the empty editor surface')
         if relationship and not self.account:
             ui=self._self()
         elif _header(ui)==handle:
