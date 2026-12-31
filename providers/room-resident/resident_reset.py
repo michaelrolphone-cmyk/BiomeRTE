@@ -39,7 +39,10 @@ def clear_history(data, selected=None):
         db.execute('PRAGMA secure_delete=ON')
         db.execute('BEGIN IMMEDIATE')
         tables=[]
-        if 'notes' in chosen: tables.extend(NOTE_TABLES)
+        if 'notes' in chosen:
+            from tiktok_study import TABLES as study_tables
+            tables.extend(study_tables)
+            tables.extend(NOTE_TABLES)
         if 'conversation' in chosen: tables.extend(('messages','room_reply_links','room_message_provenance','room_perception','room_perception_legacy','room_operation_receipts'))
         if 'thoughts' in chosen: tables.append('receipts')
         if chosen & {'thoughts','conversation','logs'}: tables.append('resident_field_payloads')

@@ -2235,6 +2235,9 @@ class World:
             event=dev.update(data,now,frame)
             sleeping=resident_sleep.asleep(self,now)
             if sleeping and not (self.s['paused'] and dev.manual):
+                if getattr(self,'study_input',None):
+                    from tiktok_study_android import dispatch
+                    return dict(command=dispatch(self,now,frame))
                 return dict(command=None)
             if getattr(self,'autonomous_resident',False) and not manual_nova:
                 import resident_experience
@@ -2370,6 +2373,9 @@ class World:
                 data=dict(data,ok=False,error=data.get('error') or reason)
             if not data['ok'] and (not isinstance(data.get('error'),str) or not data['error'].strip()):
                 data=dict(data,error='Android declined')
+            if image is None and uid.startswith('study-'):
+                from tiktok_study_android import acknowledge
+                if acknowledge(self,uid,data['ok']):return
             manual=self.device.manual
             if manual and manual['id']==uid and manual['issued'] and image is None:
                 self.device.complete(('Android accepted '+manual['target']) if data['ok'] else str(data.get('error','Declined'))[:160])

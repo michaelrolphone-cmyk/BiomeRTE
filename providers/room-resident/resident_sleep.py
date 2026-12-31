@@ -228,7 +228,8 @@ def status(service, now=None):
                     end=_bounds(_calendar_date(target["id"]),recurring)["endLabel"], timezone=ZONE.key,
                     nextTransition=night["end"] if sleeping else night["nextStart"],
                     effective=effective, override=_pending(overrides,now),
-                    compute=getattr(service, "sleep_compute", {}))
+                    compute=getattr(service, "sleep_compute", {}),
+                    tiktokStudy=getattr(service, "tiktok_study_status", None))
 
 
 def set_start(service, spec, now=None):

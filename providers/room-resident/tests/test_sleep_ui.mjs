@@ -74,3 +74,15 @@ test('polling preserves edits, cancel is local, clear sends explicit null',async
   assert.equal(h.get('#sleep-once-enabled').checked,false);
   assert.equal(h.get('#sleep-once-save').disabled,true);
 });
+
+test('sleep panel keeps compute status and shows study progress without exposing handles',()=>{
+  const h=harness();
+  h.render({...fresh(),asleep:true,tiktokStudy:{
+    phase:'browsing',friends:4,friend:2,section:'likes',retained:18,added:5,private:1,failures:2
+  }});
+  const text=h.get('#sleep-compute').textContent;
+  assert.match(text,/Ready.*TikTok.*browsing.*4 mutuals.*friend 2.*likes.*18 retained/);
+  assert.match(text,/5 added this pass.*1 private.*2 pending retry/);
+  h.render(fresh());
+  assert.equal(h.get('#sleep-compute').textContent,'Ready');
+});

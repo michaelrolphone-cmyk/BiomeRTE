@@ -1,0 +1,637 @@
+"""Read-only TikTok study via Room's paired Android Play display and command channel.
+
+No owner queue, deep links, HTTP requests, text entry, or model-selected gestures.
+Every input is one-shot.  The next observation must postdate its native receipt.
+Missing evidence interrupts a scan instead of silently advancing its checkpoint.
+"""
+import base64
+import hashlib
+import io
+import re
+import time
+import uuid
+
+from PIL import Image
+
+PACKAGES = ('com.zhiliaoapp.musically', 'com.ss.android.ugc.trill')
+HANDLE = r'@[a-z0-9_](?:[a-z0-9_.]{0,22}[a-z0-9_])?'
+TABS = dict(posts=('posts', 'videos', 'public posts'), likes=('liked videos', 'liked', 'likes', 'liked posts'),
+            reposts=('reposts', 'reposted', 'reposted videos'))
+ROWS = ('friends', 'following')
+END = re.compile(r"(?:no more (?:users|results|posts|videos|accounts|reposts)|"
+                 r"you(?:'ve| have) reached the end|end of (?:the )?list|that(?:'s| is) all)")
+EMPTY = dict(posts=r"no (?:videos|posts)(?: yet)?|(?:\S+ )?hasn't posted(?: any videos)? yet",
+             likes=r"no liked (?:videos|posts)(?: yet)?|(?:\S+ )?hasn't liked any videos yet",
+             reposts=r"no reposts(?: yet)?|(?:\S+ )?hasn't reposted(?: any videos)? yet",
+             following=r"no following|(?:\S+ )?(?:isn't following anyone|follows no one)(?: yet)?",
+             friends=r"no friends(?: yet)?|you aren't following anyone(?: yet)?")
+HIDDEN = re.compile(r"(?:this account is private|private account|(?:.*\b)?(?:following list|"
+                    r"liked (?:videos|posts)|reposts|videos) (?:is|are) private(?:\b.*)?|"
+                    r"only .+ can (?:see|view) .*(?:following|liked|reposts).*|"
+                    r"(?:this )?user has hidden .+)")
+BLOCKED = re.compile(r"(?:try again|network error|couldn't load.*|something went wrong.*|"
+                     r"verify to continue|log in to continue|captcha|account not found|"
+                     r"(?:this )?video (?:is )?unavailable|discard(?: changes| draft)?)")
+LOADING = {'loading', 'loading...', 'loading…', 'please wait'}
+
+
+class StudyUnavailable(RuntimeError):
+    """A coverage gap. Retain existing observations and retry from the UI."""
+
+
+class Hidden(StudyUnavailable):
+    """An explicit privacy notice, distinct from an empty or missing tab."""
+
+
+def _eligible(ui):
+    return (ui and ui.get('device') == 'play' and ui.get('physical') is False
+            and ui.get('captureState') == 'current' and not ui.get('stale')
+            and not ui.get('blocked') and not ui.get('sensitive') and ui.get('package')
+            and ui.get('package') == (ui.get('focusWindow') or {}).get('package')
+            and ui.get('frameSequence') and ui.get('bridgeInstance'))
+
+
+def _busy(world):
+    # An interrupted daytime operation can remain awaiting its own ACK
+    # until wake. Keep it intact and respect actual in-flight bridge work.
+    pending = world.s.get('residentPendingAndroid') or {}
+    return bool(world.device.lineage.get('activeOperation') or
+                pending and not (pending.get('sleepInterrupted') and pending.get('issued')))
+
+
+def dispatch(world, now, frame):
+    """Called only by World.handset under its lock during scheduled sleep."""
+    import resident_sleep
+    ticket = world.study_input
+    if ticket.get('issued') or 'ok' in ticket:
+        return
+    dev = world.device
+    ui = dev.current(now)
+    if (not resident_sleep.asleep(world, now) or world.s.get('paused')
+            or world.sleep_generation != ticket['generation'] or _busy(world)
+            or world.s.get('pauseTime') != ticket['pausedAt']
+            or dev.manual or dev.await_next or ticket['expires'] <= now or not frame
+            or not _eligible(ui) or ticket['bridge'] != ui['bridgeInstance']
+            or ticket['session'] != dev.session or ticket['view'] != ui['view']):
+        ticket['ok'] = False
+        return
+    ticket['issued'] = True
+    return dev.dispatch(ticket)
+
+
+def acknowledge(world, uid, ok):
+    """Consume late or repeated study receipts without touching any daytime input."""
+    if not re.fullmatch(r'study-[a-f0-9]{32}', uid):
+        return False
+    ticket = getattr(world, 'study_input', None)
+    if ticket and ticket['id'] == uid and ticket.get('issued'):
+        ticket.setdefault('ok', ok)
+    return True
+
+
+def _label(n):
+    value = ' '.join(n['label'].lower().replace('’', "'").split()).strip('\u200e\u200f')
+    return re.sub(r'(?:,? (?:button|tab|(?:not )?selected|\d+ of \d+))+$', '', value)
+
+
+def _selected(n):
+    return n.get('selected') or n.get('checked') or re.search(r'(?<!not )\bselected\b', n['label'].lower())
+
+
+def _stat(n):
+    return re.sub(r'^(?:[\d.,]+[kmb]?\s+)|(?:\s+[\d.,]+[kmb]?)$', '', _label(n))
+
+
+def _one(rows):
+    rows = list(rows)
+    return rows[0] if len(rows) == 1 else None
+
+
+def _hash(*parts):
+    return hashlib.sha256('\0'.join(parts).encode()).hexdigest()
+
+
+def _url(frame):
+    return 'data:image/jpeg;base64,' + base64.b64encode(frame).decode('ascii')
+
+
+def _header(ui, own=False):
+    nodes = [n for n in ui['nodes'] if n['y'] < 550]
+    names = {_stat(n) for n in nodes}
+    if not {'followers', 'following', 'likes'} <= names or ('edit profile' in names) != own:
+        return None
+    return _one(_label(n) for n in nodes if n['y'] < 360 and re.fullmatch(HANDLE, _label(n)))
+
+
+def _following(ui):
+    # The statistic shares a row with Followers. The relationship toggle does not.
+    followers = _one(n for n in ui['nodes'] if _stat(n) == 'followers' and n['y'] < 550)
+    return followers and _one(n for n in ui['nodes'] if _stat(n) == 'following'
+                              and abs(n['y'] - followers['y']) < 36 and n['x'] < followers['x'])
+
+
+def _tab(ui, section):
+    if section in ROWS:
+        return _one(n for n in ui['nodes'] if n['y'] < 235 and _stat(n) == section
+                    and (n['x'] < 720 or 'tab' in n['label'].lower()))
+    stats = _following(ui)
+    return _one(n for n in ui['nodes'] if _label(n) in TABS[section]
+                and (not stats or n['y'] > stats['y'] + 36)
+                and (_label(n) != 'likes' or 'tab' in n['label'].lower()))
+
+
+def _active(ui, section):
+    tab = _tab(ui, section)
+    if not tab or _header(ui, True):
+        return False
+    if section in ROWS and (_header(ui) or any(_label(n) == 'home' and n['y'] > 800 for n in ui['nodes'])):
+        return False
+    # Selection can be a node flag or an accessible state in the name.
+    return bool(_selected(tab))
+
+
+def _guard(ui):
+    names = {_label(n) for n in ui['nodes']}
+    if any(HIDDEN.fullmatch(v) for v in names):
+        raise Hidden('TikTok reports a private profile or list')
+    if any(BLOCKED.fullmatch(v) for v in names) or any(
+            n.get('editable') and n.get('focused') for n in ui['nodes']):
+        raise StudyUnavailable('TikTok requires attention or the content is unavailable')
+
+
+def _contacts(ui, mutual):
+    """Read profile links on the left. Never tap the relationship controls."""
+    friends_tab = _active(ui, 'friends')
+    header = _tab(ui, 'friends' if friends_tab else 'following')
+    if not header or not _active(ui, 'friends' if friends_tab else 'following'):
+        raise StudyUnavailable('Unverified account list')
+    rows = [n for n in ui['nodes'] if n['y'] > header['y'] + 20]
+    states = ('friends', 'following', 'follow back', 'follow', 'requested', 'message', 'remove')
+    badges = [n for n in rows if n['x'] >= 670 and _label(n) in states]
+    links = [n for n in rows if n['x'] < 670 and re.fullmatch(HANDLE, _label(n))]
+    # On builds that omit @, require a username next to a status, and
+    # verify the actual @handle on the opened profile before trusting it.
+    for badge in badges:
+        if any(abs(n['y'] - badge['y']) < 40 for n in links):
+            continue
+        names = [n for n in rows if 120 < n['x'] < 670 and abs(n['y'] - badge['y']) < 40
+                 and re.fullmatch(HANDLE, '@' + _label(n)) and _label(n) not in states]
+        if names:
+            links.append(max(names, key=lambda n:n['y']))
+    result = []
+    for n in sorted(links, key=lambda row:row['y']):
+        local = {_label(b) for b in badges if abs(b['y'] - n['y']) < 40}
+        confirmed = friends_tab or ('friends' in local or any(
+            _label(b) == 'follows you' and abs(b['y'] - n['y']) < 40 for b in rows))
+        if mutual and (not confirmed or local & {'follow', 'follow back', 'requested'}):
+            continue
+        handle = '@' + _label(n).lstrip('@')
+        result.append((_hash(handle), n, handle))
+    return result
+
+
+def _tiles(ui, frame, section):
+    """Native post ID when exposed, otherwise the visible cover and stable label.
+
+    Mask view totals and relative dates. Never use a screen position, rank or
+    today's view count as identity. A wholly unlabelled, blank cell is pending.
+    """
+    if not _active(ui, section):
+        raise StudyUnavailable('Unverified profile tab')
+    from PIL import ImageStat
+    top = _tab(ui, section)['y']
+    cells = []
+    with Image.open(io.BytesIO(frame)) as image:
+        for n in ui['nodes']:
+            box = n.get('bounds')
+            if not box or not n.get('clickable') or n['y'] <= top or n.get('editable'):
+                continue
+            left, y, right, bottom = box
+            if not (235 <= right-left <= 370 and 100 <= bottom-y <= 440 and y >= top):
+                continue
+            label = _label(n)
+            if re.match(r'^(?:drafts?|live|shop|follow|message|subscribe|add friends|create|'
+                        r'unfollow|friends|following|repost|share|report|remove|favorite|like|comment)\b', label):
+                continue
+            native = re.search(r'(?:/video/|(?:video|post) id[: ]+)(\d{5,})\b', label)
+            if native:
+                key = _hash('video', native[1])
+            else:
+                x1, y1, x2, y2 = [round(v * d/1000) for v,d in zip(box, image.size * 2)]
+                w, h = x2-x1, y2-y1
+                patch = image.crop((x1+w//6, y1+h//4, x2-w//6, y2-h//4)).convert('RGB').resize((8,8))
+                if max(ImageStat.Stat(patch).stddev) < 1:
+                    cells.append((None,n,None))
+                    continue
+                stable = re.sub(r'\b[\d.,]+[kmb]?(?:\s+(?:views?|likes?|plays?|days? ago))?\b|'
+                                r'\bpinned\b', '', label).strip(' ,.')
+                cover = bytes(v//24 for v in patch.tobytes())
+                key = _hash('cover', stable, cover.hex())
+            cells.append((key, n, None))
+    return sorted(cells, key=lambda row:(row[1]['y'], row[1]['x']))
+
+
+def _clock(ui):
+    for n in ui['nodes']:
+        match = re.fullmatch(r'(?:playback |video )?(?:progress[,:]? )?(\d+):([0-5]\d)\s*(?:/|of)\s*(\d+):([0-5]\d)', _label(n))
+        if match:
+            m, s, end_m, end_s = map(int, match.groups())
+            if 0 <= m*60+s <= end_m*60+end_s and end_m*60+end_s:
+                return m*60+s, end_m*60+end_s
+        percent = re.fullmatch(r'(?:(?:playback|video) )?(?:progress|seek bar)[,:]? (\d{1,3})%', _label(n))
+        if percent and int(percent[1]) <= 100:
+            return int(percent[1]), 100
+
+
+def _movie(ui):
+    # An opened media player needs its own identity, not the grid title.
+    nodes = ui['nodes']
+    rail = [n for n in nodes if n['x'] >= 765]
+    if not any(re.match(r'^(?:un)?like video\b|^like$|^video liked$|^read or add comments\b|^comments?$',
+                        _label(n)) for n in rail):
+        return
+    creator = _one(_label(n) for n in rail if _label(n).endswith(' profile'))
+    if not creator:
+        creator = _one(_label(n) for n in nodes if n['y'] > 540 and n['x'] < 770
+                       and re.fullmatch(HANDLE, _label(n)))
+    if not creator:
+        return
+    caption = [n['label'] for n in nodes if n['x'] < 770 and 540 < n['y'] < 930
+               and not n.get('editable') and ':' not in _label(n)[:3]]
+    sound = [_label(n) for n in rail if _label(n).startswith('sound')]
+    return (creator, tuple(sound)), '\n'.join([creator, *caption, *sound])
+
+
+def _sample(frame):
+    with Image.open(io.BytesIO(frame)) as image:
+        w, h = image.size
+        return image.crop((w//8, h//5, 3*w//4, 3*h//4)).convert('L').resize((12,12)).tobytes()
+
+
+def _distance(a, b):
+    return sum(abs(x-y) for x,y in zip(a,b)) / len(a)
+
+
+class _Playback:
+    """Use a clock or a moving sequence returning to its opening frames."""
+    def __init__(self, start):
+        self.opened = self.start = self.moved = self.last = start
+        self.frames = []
+        self.opening = []
+        self.far = False
+        self.match = 0
+        self.clock = None
+
+    def feed(self, stamp, frame, clock):
+        if stamp <= self.last and self.frames:
+            return
+        self.last = stamp
+        sample = _sample(frame)
+        if self.frames and _distance(sample, self.sample) > 2:
+            self.moved = stamp
+        self.sample = sample
+        if not self.frames or stamp-self.frames[-1][0] >= .45:
+            self.frames.append((stamp, frame))
+            if len(self.frames) > 8:
+                # Thin dense intervals while keeping the start and latest sample.
+                i = min(range(1, len(self.frames)-1), key=lambda j:self.frames[j+1][0]-self.frames[j-1][0])
+                del self.frames[i]
+        if clock:
+            previous = self.clock
+            if previous and previous[1] == clock[1] and previous[0] != clock[0]:
+                self.moved = stamp
+                if previous[0] > clock[0] and previous[0] >= clock[1]*.75:
+                    if self.near_start and len(self.frames) > 1:
+                        return 'playback clock loop'
+                    self.near_start = True
+                    self.start, self.frames = stamp, [(stamp,frame)]
+                if self.near_start and previous[0] < clock[0] == clock[1]:
+                    return 'playback clock end'
+            elif not previous or previous[1] != clock[1]:
+                self.near_start = clock[0] <= max(1, clock[1]*.05)
+            self.clock = clock
+        elif not self.clock:
+            if not self.opening or len(self.opening) < 3 and _distance(self.opening[-1], sample) >= 8:
+                self.opening.append(sample)
+            elif len(self.opening) == 3:
+                if all(_distance(a,sample) > 18 for a in self.opening):
+                    self.far = True
+                if self.far and _distance(self.opening[self.match],sample) <= 6:
+                    self.match += 1
+                    if self.match == 3:
+                        return 'visual loop (estimated)'
+                elif self.match and _distance(self.opening[self.match-1],sample) > 10:
+                    self.match = 0
+        if stamp-self.moved > 30:
+            raise StudyUnavailable('Playback did not advance')
+        # A moving stream, animated overlay or non-looping ad must not
+        # monopolize an entire night. Never mark a timeout as watched.
+        if stamp-self.opened > max(3600, 2*(self.clock or (0,0))[1]+30):
+            raise StudyUnavailable('No observable playback boundary')
+
+
+class Browser:
+    def __init__(self, service, check):
+        self.service, self.check = service, check
+        self.bridge = self.session = self.account = None
+        self.sequence = 0
+
+    def _read(self, *, newer=False, receipt=None, timeout=15):
+        """Read controls and JPEG together, never from the separate owner preview."""
+        service = self.service
+        world = service.world
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.check()
+            with world.lock:
+                dev, now = world.device, time.time()
+                if world.s.get('paused') or dev.manual or dev.await_next:
+                    raise StudyUnavailable('Android in owner use')
+                ui = dev.current(now)
+                if self.bridge and (self.session != dev.session or
+                                    ui and self.bridge != ui.get('bridgeInstance')):
+                    raise StudyUnavailable('Android session changed')
+                if ui and (ui.get('physical') or ui.get('blocked') in ('private','authentication')):
+                    raise StudyUnavailable('Android display protected or outside Play')
+                if (_eligible(ui) and (not newer or ui['frameSequence'] > self.sequence)
+                        and (not receipt or dev.lineage.get('afterReceipt') == receipt)
+                        and service.screen_view == ui['view'] and service.screen_at == ui.get('capturedAt')):
+                    frame = service.display(now)
+                    if frame and frame.startswith(b'\xff\xd8'):
+                        self.sequence = ui['frameSequence']
+                        self.bridge, self.session = ui['bridgeInstance'], dev.session
+                        return ui, frame
+                ready = service.phone_ready
+            self.check()
+            ready.wait(.25)
+        raise StudyUnavailable('No fresh paired Android frame after input')
+
+    def _wait(self, pair, predicate, *, timeout=10):
+        deadline = time.monotonic() + timeout
+        while True:
+            self.check()
+            ui, _ = pair
+            if ui['package'] in PACKAGES:
+                _guard(ui)
+                if not any(_label(n) in LOADING for n in ui['nodes']) and predicate(ui):
+                    return pair
+            if time.monotonic() >= deadline:
+                raise StudyUnavailable('Expected TikTok screen was not verified')
+            pair = self._read(newer=True)
+
+    def _send(self, ui, target, **data):
+        import phone_control as android
+        self.check()
+        if target == 'open':
+            if data.get('package') not in PACKAGES:
+                raise StudyUnavailable('Not TikTok')
+        elif ui['package'] not in PACKAGES or target not in ('back','tap','swipe'):
+            raise StudyUnavailable('Outside TikTok navigation')
+        elif target != 'back':
+            _guard(ui)
+        try:
+            plan = android.plan(ui, dict(view=ui['view'], target=target, input=data))
+        except ValueError as exc:
+            raise StudyUnavailable('Android control unavailable') from exc
+        if plan['approval'] or not android.resident_effect_safe(ui, target, data):
+            raise StudyUnavailable('Android action requires review')
+        w = self.service.world
+        uid = 'study-' + uuid.uuid4().hex
+        with w.lock:
+            self.check()
+            if w.s.get('paused') or getattr(w,'study_input',None) or _busy(w):
+                raise StudyUnavailable('Android input already pending')
+            ticket = dict(id=uid, action='phone', target=target, **plan, generation=w.sleep_generation,
+                          session=self.session, bridge=self.bridge, expires=time.time()+10,
+                          pausedAt=w.s.get('pauseTime'))
+            w.study_input = ticket
+        try:
+            deadline = time.monotonic()+20
+            while time.monotonic() < deadline:
+                self.check()
+                with w.lock:
+                    if 'ok' in ticket:
+                        if not ticket['ok']:
+                            raise StudyUnavailable('Android declined study navigation')
+                        break
+                    ready = self.service.phone_ready
+                self.check()
+                ready.wait(.25)
+            else:
+                raise StudyUnavailable('Study navigation receipt missing')
+            return self._read(newer=True, receipt=uid)
+        finally:
+            with w.lock:
+                if getattr(w,'study_input',None) is ticket:
+                    del w.study_input
+
+    def _tap(self, ui, n):
+        import phone_control as android
+        if not n or n.get('editable') or n not in ui['nodes']:
+            raise StudyUnavailable('Navigation target missing')
+        data = dict(x=n['x'], y=n['y'])
+        if android.control(ui, 'tap', data) != n:
+            raise StudyUnavailable('Ambiguous navigation target')
+        if any(m != n and m.get('clickable') and android.inside_control(m, data)
+               and _label(m) in ('friends','following','follow','unfollow','follow back','message',
+                                 'like','share','send','repost','post') for m in ui['nodes']):
+            raise StudyUnavailable('Overlapping controls')
+        return self._send(ui, 'tap', **data)
+
+    def _self(self):
+        pair = self._read()
+        ui = pair[0]
+        if ui['package'] not in PACKAGES:
+            app = _one(p for p in ui.get('apps', ()) if p in PACKAGES)
+            if not app:
+                raise StudyUnavailable('Cannot identify one installed TikTok app')
+            pair = self._wait(self._send(ui, 'open', package=app), lambda v:bool(v['nodes']))
+        visited = set()
+        while True:
+            ui = pair[0]
+            if ui['package'] not in PACKAGES or ui['view'] in visited:
+                raise StudyUnavailable('Cannot reach own profile')
+            visited.add(ui['view'])
+            try:
+                _guard(ui)
+            except Hidden:
+                pair = self._send(ui, 'back')
+                continue
+            own = _header(ui, True)
+            if own:
+                if self.account and self.account != own:
+                    raise StudyUnavailable('TikTok account changed')
+                self.account = own
+                return ui
+            profile = _one(n for n in ui['nodes'] if n['y'] > 845 and n['x'] > 680
+                           and _label(n) in ('profile','me'))
+            if profile:
+                pair = self._wait(self._tap(ui, profile), lambda v:_header(v, True))
+            else:
+                pair = self._wait(self._send(ui, 'back'), lambda v:v['view'] != ui['view'])
+
+    def _list(self, ui, *, mutual=False):
+        pair = self._wait(self._tap(ui, _following(ui)),
+                          lambda v:_active(v,'following') or mutual and _active(v,'friends'))
+        friends = _tab(pair[0], 'friends')
+        if mutual and friends and not _active(pair[0], 'friends'):
+            pair = self._wait(self._tap(pair[0], friends), lambda v:_active(v,'friends'))
+        return pair
+
+    def _pages(self, pair, section, *, mutual=False, subject=None, known=()):
+        """Re-anchor every item on the current viewport after back or analysis.
+
+        Require overlap while advancing. A repeated page by itself is not proof
+        of completion if the native scroll container still offers forward.
+        """
+        def active(v):
+            if section in TABS and _header(v) not in (None, subject):
+                raise StudyUnavailable('Returned to a different account')
+            return _active(v, section) or mutual and _active(v,'friends')
+
+        def entries(snapshot):
+            ui, frame = snapshot
+            if section in ROWS:
+                return _contacts(ui, False)
+            return _tiles(ui, frame, section)
+
+        seen, previous, stalled, partial = set(), None, 0, False
+        while True:
+            self.check()
+            pair = self._wait(pair, active)
+            ui = pair[0]
+            names = {_label(n) for n in ui['nodes']}
+            actual = 'friends' if mutual and _active(ui,'friends') else section
+            if any(re.fullmatch(EMPTY[actual], v) for v in names):
+                return
+            rows = entries(pair)
+            keys = [row[0] for row in rows if row[0]]
+            if not keys:
+                raise StudyUnavailable('No identifiable list entries or explicit empty marker')
+            # The standard bridge caps a frame at 48 controls. Never certify
+            # exhaustive coverage from a potentially truncated observation.
+            if len(ui['nodes']) >= 48 or len(rows) != len(set(keys)):
+                partial = True
+            viewport = [(k,n['y']) for k,n,_ in rows]
+            if previous and not set(keys).intersection(k for k,_ in previous):
+                partial = True
+            stalled = stalled + 1 if previous == viewport else 0
+            previous = viewport
+            confirmed = {k for k,_,_ in _contacts(ui, True)} if mutual else set()
+            current_rows = rows
+            for key in keys:
+                if key in seen or key in known:
+                    continue
+                seen.add(key)
+                if mutual and key not in confirmed:
+                    partial |= not any(n['x'] >= 670 and _label(n) in ('following','follow back','follow','requested')
+                                       and abs(n['y'] - candidate['y']) < 40
+                                       for k,candidate,_ in rows if k == key for n in ui['nodes'])
+                    continue
+                current = _one(row for row in current_rows if row[0] == key)
+                if not current or mutual and current not in _contacts(pair[0], True):
+                    partial = True
+                    continue
+                yield pair, current
+                pair = self._wait(self._read(), active)
+                current_rows = entries(pair)
+            ui = pair[0]
+            if not set(keys).intersection(row[0] for row in current_rows):
+                raise StudyUnavailable('Lost list position after returning')
+            regions = [r for r in ui.get('scrollRegions',()) if r['bounds'][2]-r['bounds'][0] > 550
+                       and r['bounds'][3]-r['bounds'][1] > 250
+                       and not set(r['nativeActions']).intersection(('left','right'))]
+            region = max(regions, key=lambda r:r['bounds'][1], default={})
+            actions = set(region.get('nativeActions', ()))
+            forward = bool(actions.intersection(('forward','down')))
+            if (any(END.fullmatch(v) for v in names)
+                    or not forward and (actions.intersection(('up','backward')) or stalled >= 2)):
+                if partial:
+                    raise StudyUnavailable('Incomplete list evidence')
+                return
+            if stalled >= 2:
+                raise StudyUnavailable('Android list stalled before native end')
+            # Deliberately short, overlapping scrolls. Stop if the app flings
+            # past an entire page without a common anchor.
+            top = _tab(ui, 'friends' if mutual and _active(ui,'friends') else section)['y']
+            l,t,r,b = region.get('bounds', (0,top,1000,920))
+            t = max(top,t)
+            if b - t < 120:
+                raise StudyUnavailable('Scroll area unavailable')
+            pair = self._send(ui,'swipe',x=(l+r)//2, y=t+(b-t)*3//4,
+                              x2=(l+r)//2, y2=t+(b-t)*2//5)
+            until = pair[0]['capturedAt'] + .65
+            pair = self._wait(pair, lambda v:v['capturedAt'] >= until and active(v))
+
+    def _mutuals(self):
+        pair = self._list(self._self(), mutual=True)
+        for page, (_, n, handle) in self._pages(pair, 'following', mutual=True):
+            yield page[0], n, handle
+
+    def friends(self):
+        for ui, node, handle in self._mutuals():
+            if not _label(node).startswith('@'):
+                opened = self._wait(self._tap(ui,node), lambda v:_header(v) == handle)
+                self._send(opened[0],'back')
+            yield handle
+
+    def _profile(self, handle):
+        for ui, node, candidate in self._mutuals():
+            if candidate == handle:
+                return self._wait(self._tap(ui,node), lambda v:_header(v) == handle)
+        raise StudyUnavailable('Mutual follow no longer verified')
+
+    def _watch(self, pair, key):
+        ui, frame = self._wait(pair, _movie)
+        identity, text = _movie(ui)
+        playback = _Playback(ui['capturedAt'])
+        while True:
+            self.check()
+            _guard(ui)
+            movie = _movie(ui)
+            if ui['package'] not in PACKAGES or not movie or movie[0] != identity:
+                raise StudyUnavailable('Player identity changed')
+            evidence = playback.feed(ui['capturedAt'], frame, _clock(ui))
+            if evidence:
+                return ui, dict(key=key, text=text, frames=[_url(jpeg) for _,jpeg in playback.frames],
+                                playback=evidence, watchedSeconds=round(playback.last-playback.start,3),
+                                capturedAt=playback.start)
+            ui, frame = self._read(newer=True)
+
+    def items(self, handle, section, known):
+        if not re.fullmatch(HANDLE, handle) or section not in (*TABS,'following'):
+            raise ValueError('Invalid study subject or section')
+        pair = self._profile(handle)
+        ui = pair[0]
+        if section == 'following':
+            pair = self._list(ui)
+        elif not _active(ui,section):
+            pair = self._wait(self._tap(ui,_tab(ui,section)), lambda v:_active(v,section))
+        incomplete = False
+        for page, (key,node,followed) in self._pages(pair, section, subject=handle, known=known):
+            opened = self._tap(page[0],node)
+            try:
+                if followed:
+                    profile, frame = self._wait(opened,lambda v:_header(v) == followed)
+                    text = '\n'.join(n['label'] for n in profile['nodes'] if n['y'] < 650)
+                    item = dict(key=key, followed=followed, text=text, frames=[_url(frame)],
+                                capturedAt=profile['capturedAt'])
+                else:
+                    profile, item = self._watch(opened,key)
+            except StudyUnavailable:
+                # A private or unavailable item does not invalidate its
+                # neighbors. Only go back from a recognized detail screen.
+                profile = self._read()[0]
+                if profile['package'] not in PACKAGES or not (
+                        _movie(profile) or _header(profile) or
+                        any(HIDDEN.fullmatch(_label(n)) for n in profile['nodes'])):
+                    raise
+                incomplete = True
+                item = None
+            # Return before Qwen starts. No video loops while it is analyzing.
+            self._wait(self._send(profile,'back'),lambda v:_active(v,section))
+            if item:
+                yield item
+        if incomplete:
+            raise StudyUnavailable('One or more items could not be fully observed')
+

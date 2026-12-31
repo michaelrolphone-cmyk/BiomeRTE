@@ -3504,8 +3504,10 @@ def loop(service):
                     received=False
                     parallel=1
                     done=resident_dream.progress(mind,night).get('finished',False)
-                    launch=controller.plan(pending,night=True,done=done)
-                    service.brain.update(status='sleeping' if done else 'sleep review',
+                    import tiktok_study
+                    studying=tiktok_study.admit(service,night,now,bool(running))
+                    launch=[] if studying else controller.plan(pending,night=True,done=done)
+                    service.brain.update(status='TikTok study' if studying else ('sleeping' if done else 'sleep review'),
                                          parallelCapacity=1,activeInferences=len(running))
                 else:
                     if not day_started:

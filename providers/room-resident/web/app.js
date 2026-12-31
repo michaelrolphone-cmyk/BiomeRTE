@@ -1305,7 +1305,19 @@ function mountSleep(api){
     });
     $('#sleep-state').textContent=(sleep.asleep?'Asleep until ':'Awake · sleeps at ')+at+' Boise time';
     $('#sleep-hours').textContent=sleep.start+'–'+sleep.end;
-    $('#sleep-compute').textContent=sleep.compute?.summary||'';
+    const study=sleep.tiktokStudy;
+    const info=[sleep.compute?.summary];
+    if(study){
+      info.push((sleep.asleep?'TikTok':'Last TikTok study')+' · '+study.phase);
+      if(study.friends!=null)info.push(study.friends+' mutuals');
+      if(study.section)info.push('friend '+study.friend+' · '+study.section);
+      if(study.retained!=null)info.push(study.retained+' retained');
+      info.push(study.added+' added this pass');
+      if(study.private)info.push(study.private+' private');
+      if(study.failures)info.push(study.failures+' pending retry');
+      if(study.lastError)info.push(study.lastError);
+    }
+    $('#sleep-compute').textContent=info.filter(Boolean).join(' · ');
     $('#sleep-effective').textContent=sleep.effective?
       'Effective '+sleep.effective.startLocal.replace('T',' ')+' to '+sleep.effective.endLocal.replace('T',' ')+
       ' Boise'+(sleep.effective.override?' (one-night override)':''):'';
