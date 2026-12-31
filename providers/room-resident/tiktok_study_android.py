@@ -1541,9 +1541,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         close=bool(labels&{'close comments','close comments panel','dismiss','close'})
         return (heading and (composer or close or 'reply' in labels)) or (composer and close)
 
-    @staticmethod
-    def _comments_unavailable(ui):
-        return any(re.fullmatch(r'(?:comments (?:are |have been )?(?:turned off|disabled|unavailable)|no comments(?: yet)?|0 comments|comments are limited)',_label(n)) for n in ui['nodes'])
+    def _comments_unavailable(self,ui):
+        if any(re.fullmatch(r'(?:comments (?:are |have been )?(?:turned off|disabled|unavailable)|no comments(?: yet)?|0 comments|comments are limited|add 1st|add first comment)',_label(n)) for n in ui['nodes']):return True
+        # TikTok's actual empty discussion button reads 'Add 1st' on
+        # the player. Accessibility may omit this visible label. Read
+        # the unchanged full paired screen using the existing local OCR.
+        if _movie(ui) and self._visible_navigation(ui,('add 1st','add first comment'),(0,0,1000,1000),return_box=True):return True
+        return False
 
     @staticmethod
     def _reply_expander(node):
@@ -1602,6 +1606,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             # waiting forever for an unrelated Search result.
             while not self._comments_panel(pair[0]) and not self._comments_unavailable(pair[0]):
                 current=pair[0]
+                if _header(current)==handle:raise StudyUnavailable('Public comments navigation returned to the profile')
                 if current['package'] not in PACKAGES:raise StudyUnavailable('Android left TikTok while opening public comments')
                 if any(_label(n) in LOADING for n in current['nodes']):
                     pair=self._read(newer=True);continue
@@ -1709,7 +1714,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
     def _return_from_item(self,profile,section,handle):
         def returned(v):
             return self._section_top(v,section,handle) is not None if section in TABS else _active(v,section)
-        pair=self._send(profile,'back')
+        if _header(profile)==handle:
+            pair=self._read()
+        else:
+            pair=self._send(profile,'back')
         while not returned(pair[0]):
             ui,frame=pair
             if ui['package'] not in PACKAGES:raise StudyUnavailable('Android left TikTok while returning from an item')
@@ -1764,9 +1772,22 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                 visibleTextSamples=[dict(frame=0,text=text)],audio=dict(status='not-applicable'),
                                 capturedAt=profile['capturedAt'])
                 else:
-                    profile, item = self._watch(opened,key)
+                    pending=getattr(self.service,'tiktok_study_pending_capture',None)
+                    if pending is None:
+                        pending={};self.service.tiktok_study_pending_capture=pending
+                    capture_key=(handle,section,key)
+                    saved=pending.get(capture_key)
+                    if saved is not None:
+                        profile,_=self._wait(opened,_movie)
+                        if _movie(profile)[0]!=saved[0]:
+                            raise StudyUnavailable('Reopened item does not match retained playback')
+                        item=saved[1]
+                    else:
+                        profile,item=self._watch(opened,key)
+                        if section=='posts':pending[capture_key]=(_movie(profile)[0],item)
                     if section=='posts':
-                        profile, item['commentFrames']=self._public_creator_comments(profile,handle)
+                        profile,item['commentFrames']=self._public_creator_comments(profile,handle)
+                        pending.pop(capture_key,None)
             except StudyUnavailable as exc:
                 # A transient failure opening or observing an earlier
                 # visible item is not permission to silently jump to a later
@@ -1780,6 +1801,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         any(HIDDEN.fullmatch(_label(n)) for n in profile['nodes'])):
                     raise
                 inaccessible=any(HIDDEN.fullmatch(_label(n)) for n in profile['nodes'])
+                if getattr(self.service,'tiktok_study_pending_capture',{}).get((handle,section,key)):inaccessible=False
                 if not inaccessible:
                     try:self._return_from_item(profile,section,handle)
                     except StudyUnavailable:pass
