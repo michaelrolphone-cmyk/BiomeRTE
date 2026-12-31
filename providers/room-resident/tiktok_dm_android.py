@@ -198,6 +198,23 @@ def _heading(ui, name, handle=None):
         return None
     if any(re.fullmatch(r"\d+ (?:members|participants)", study._label(n)) for n in title):
         return None
+    # TikTok can expose two passive copies of the name (avatar and
+    # text) and an active-status line in one clickable toolbar. Require
+    # the actual name inside a unique control between Back and Call/More.
+    # Do not relax the phone's general control resolver for other screens.
+    if not any(n.get("clickable") for n in matching):
+        left = [n for n in title if n.get("clickable") and study._label(n) == "back"]
+        right = [n for n in title if n.get("clickable")
+                 and study._label(n) in {"voice call", "video call", "more", "more options"}]
+        parents = [n for n in title if n.get("clickable") and n.get("bounds")
+                   and any(_inside(n["bounds"], child) for child in matching)
+                   and any(b["x"] < n["bounds"][0] and n["bounds"][1] <= b["y"] <= n["bounds"][3]
+                           for b in left)
+                   and any(b["x"] > n["bounds"][2] and n["bounds"][1] <= b["y"] <= n["bounds"][3]
+                           for b in right)
+                   and not any(_inside(n["bounds"], b) for b in left + right)]
+        if len(parents) == 1:
+            matching = parents
     # Without a measured timeline start, a handle in the first message can
     # fall in the same vertical band as the toolbar. Only trust the actual
     # name control there, otherwise follow it to the profile for identity.
@@ -223,6 +240,36 @@ def _send_button(ui):
     return study._one(n for n in ui["nodes"] if n.get("clickable") and not n.get("editable")
                       and study._label(n) in _SEND
                       and (bounds[1] <= n["y"] <= bounds[3] if bounds else n["y"] == editor["y"]))
+
+
+def _thread_chrome(nodes, name, left, right):
+    """Identify the centered profile card and multi-control TikTok notices."""
+    middle = (left + right) / 2
+    measured = [n for n in nodes if n.get("bounds")]
+    ignore = set()
+    for action in measured:
+        if not action.get("clickable"):
+            continue
+        a, t, b, u = action["bounds"]
+        # The profile card is a centered link, containing a centered
+        # name and relationship text. Never discard the whole list host.
+        if (left < a < middle < b < right and abs(a + b - 2*middle) <= 2
+                and any(_inside(action["bounds"], child)
+                        and abs(child["x"] - middle) <= 1
+                        and study._label(child) == name.strip("\u200e\u200f").casefold()
+                        for child in measured if child is not action)):
+            ignore.update(id(child) for child in measured if _inside(action["bounds"], child))
+        # A caption centered with a small adjacent action is one notice.
+        # The two controls considered separately look like opposite senders.
+        for caption in measured:
+            if caption.get("clickable") or not t <= caption["y"] <= u:
+                continue
+            x, y, z, end = caption["bounds"]
+            if not x < middle < z or not (z <= a or b <= x):
+                continue
+            if abs(min(a, x) + max(b, z) - 2*middle) <= end-y and max(a-z, x-b) <= end-y:
+                ignore.update((id(action), id(caption)))
+    return ignore
 
 
 def _turns(ui, name, handle):
@@ -257,9 +304,12 @@ def _turns(ui, name, handle):
     nodes = [n for n in ui["nodes"] if not n.get("editable") and n["label"].strip()
              and top < n["y"] < bottom and l <= n["x"] <= r
              and (n["x"], n["y"]) not in accessories]
+    excluded = _thread_chrome(nodes, name, l, r)
     messages = []
     seen = set()
     for n in sorted(nodes, key=lambda n: (n["y"], n["x"])):
+        if id(n) in excluded:
+            continue
         text = n["label"]
         bounds = n.get("bounds")
         if (text, n["x"], n["y"]) in seen:
@@ -276,7 +326,7 @@ def _turns(ui, name, handle):
         # In this app a single one-to-one bubble is inset from one edge of
         # the chat list. Centered system notices do not carry a sender.
         direction = None
-        if bounds and abs(2*n["x"] - l - r) > 1:
+        if bounds and abs(2*n["x"] - l - r) > 2:
             left, right = bounds[0] - l, r - bounds[2]
             if left < right:
                 direction = "in"

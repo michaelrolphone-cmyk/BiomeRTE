@@ -264,6 +264,42 @@ class Messages(unittest.TestCase):
         self.assertEqual(heading[0]["label"], "Lee")
         self.assertIsNone(dm._heading(self.bridge.ui, "\u200eSam"))
 
+    def test_short_thread_uses_only_a_unique_measured_peer_toolbar(self):
+        self.select()
+        parent = node("panel", 485, 74, 620, 52)
+        nodes = [node("Back", 49, 74, 80), node("Voice call", 835, 74, 75),
+                 node("More", 932, 74, 76), parent,
+                 dict(node("Lee", 333, 66), clickable=False),
+                 dict(node("Active now", 491, 87), clickable=False),
+                 node("Message", 355, 915, editable=True)]
+        ui = dict(self.bridge.ui, nodes=nodes, scrollRegions=[])
+        self.assertEqual(dm._heading(ui, "Lee"), (parent, None))
+        self.assertIsNone(dm._heading(ui, "Sam"))
+        nodes.append(node("Another", 410, 74, 450, 48))
+        self.assertIsNone(dm._heading(ui, "Lee"))
+        nodes.pop()
+        parent["bounds"][2] = 898
+        self.assertIsNone(dm._heading(ui, "Lee"))
+
+    def test_usb_profile_card_and_centered_caption_action_are_not_dialogue(self):
+        self.select()
+        parent = node("panel", 485, 74, 582, 44)
+        def passive(*args):
+            return dict(node(*args), clickable=False)
+        nodes = [node("Back", 49, 74, 80), node("Voice call", 835, 74, 58),
+                 node("More", 932, 74, 58), parent,
+                 passive("Lee", 333, 66, 254, 22), passive("Active now", 491, 87, 570, 16),
+                 node("Message", 355, 915, 434, 48, editable=True),
+                 node("card", 500, 210, 452, 210),
+                 passive("Lee", 499, 276, 320, 28),
+                 passive("You follow each other", 500, 304, 452, 20),
+                 passive("A centered notice", 480, 759, 382, 26),
+                 node("Info", 709, 759, 46, 20), node("Button", 500, 834, 214, 96)]
+        ui = dict(self.bridge.ui, nodes=nodes, scrollRegions=[])
+        self.assertEqual(dm._turns(ui, "\u200eLee", "@lee"), [])
+        nodes.extend([passive("hey", 220, 455), passive("hello", 751, 587)])
+        self.assertEqual(dm._turns(ui, "\u200eLee", "@lee"), [incoming("hey"), outgoing("hello")])
+
     def test_wrong_peer_profile(self):
         self.bridge.peer = "@double"
         with self.assertRaises(dm.Unavailable):
