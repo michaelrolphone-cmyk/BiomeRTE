@@ -121,7 +121,8 @@ class StreamClock:
 
 class Capture:
     def __init__(self,phone,jar):
-        if phone.physical or phone.mode!="play":raise ValueError("Play emulator required")
+        if phone.mode not in ("play","physical") or (phone.physical != (phone.mode=="physical")):raise ValueError("Enrolled Android handset required")
+        if phone.physical:phone.check_usb()
         phone.adb("shell","rm","-f",REMOTE)
         phone.adb("push",str(jar),REMOTE)
         phone.adb("shell","chmod","444",REMOTE)
@@ -226,14 +227,31 @@ class Capture:
             return generation
 
     def verify_frame(self,after):
-        """Non-consuming native proof after an authenticated stream marker."""
+        """Non-consuming proof after a native stream marker and a real pair.
+
+        The platform's accessibility query already owns a five-second
+        progress window; a transient focus heartbeat cannot complete verification.
+        Retain the existing cold-capture recovery horizon, without treating
+        an empty transition packet or stale JPEG as a new focused observation.
+        """
         generation=self.synchronize(after)
         with self.lock:
-            ready=self.lock.wait_for(lambda:self.dead or (
-                self.editor_latest and self.editor_latest[0]>after and
-                getattr(self.editor_latest[1],"sync_generation",0)>=generation),timeout=3)
-            if self.dead or not ready:raise EOFError("Fresh Android input proof unavailable")
-            return self.editor_latest[1]
+            deadline=time.monotonic()+15
+            while not self.dead:
+                now=time.monotonic()
+                if self.editor_latest and self.editor_latest[0]>after:
+                    packet=self.editor_latest[1]
+                    if getattr(packet,"sync_generation",0)>=generation:
+                        if packet[4] or getattr(packet,"state",None)=="locked":
+                            return packet
+                remaining=deadline-now
+                # Native read progress/transition packets can span multiple
+                # 5s accessibility queries. No packet for the ordinary warm
+                # capture interval is a real transport failure.
+                last=max(after,self.last_packet or after)
+                if remaining<=0 or now-last>=3:break
+                self.lock.wait(min(remaining,max(.01,3-(now-last))))
+            raise EOFError("Fresh Android input proof unavailable")
 
     def take(self,after=0):
         # Only publication consumes this slot. A proof on another thread is
