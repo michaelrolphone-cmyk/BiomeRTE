@@ -58,6 +58,7 @@ class _TooLarge(ValueError):
     pass
 
 
+@contextmanager
 def _interruptible(service, check):
     """Allow a wake or owner handoff to close this request's local socket."""
     check()
