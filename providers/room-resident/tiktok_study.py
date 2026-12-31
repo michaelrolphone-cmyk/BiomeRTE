@@ -302,31 +302,17 @@ class Study:
             follow_rows=db.execute("""SELECT f.handle,f.added FROM tiktok_study_follow_requests f
                                       JOIN tiktok_study_requests r ON r.handle=f.handle AND r.added=f.added
                                       WHERE f.status NOT IN ('following','mutual') ORDER BY f.added,f.handle""").fetchall()
-        for handle, added in follow_rows:
-            self.replan_if_changed()
-            with self.world.lock:
-                self.manual=handle
-                self.service.tiktok_active_subject=(handle,"relationship",True)
-            try:
-                self.status("checking nominated relationship")
-                browser.ensure_follow(handle, added)
-            except Interrupted:
-                raise
-            except Exception as exc:
-                self.failed(exc)
-                self.relationship_error=self.last_error
-                with self.transaction() as db:
-                    db.execute("""UPDATE tiktok_study_follow_requests
-                                  SET status=CASE WHEN operation IS NULL THEN 'unavailable' ELSE 'uncertain' END
-                                  WHERE handle=? AND added=?""",(handle,added))
-            finally:
-                with self.world.lock:
-                    self.manual=None
-                    self.service.tiktok_active_subject=None
         explicit = set(requested)
+        with self.transaction() as db:
+            outstanding=pending_owner_requests(db)
+        requested_order={handle:i for i,handle in enumerate(requested)}
         queue = []
         terminal = {"complete", "private"}
         for handle, position in handles.items():
+            # A newer owner nomination queues behind the oldest unfinished
+            # explicit profile. Completed profiles and optional mutual
+            # refresh do not take priority over unfinished owner work.
+            if outstanding and handle not in outstanding:continue
             with self.transaction() as db:
                 progress = {s: (status, at) for s, status, at in db.execute(
                     "SELECT section,status,attempted FROM tiktok_study_scans WHERE handle=?", (handle,))}
@@ -340,9 +326,31 @@ class Study:
                 self.try_compact(handle, position)
             status,last=progress.get(SECTIONS[first],("new",0))
             priority={"pending":0,"new":1,"incomplete":2}.get(status,3)
-            if handle in explicit and status=="new":priority=-1
-            queue.append((priority,last,position,handle,first))
-        for _, _, position, handle, first in sorted(queue):
+            ordering=(0,requested_order[handle],position) if handle in outstanding else (1,priority,last)
+            queue.append((ordering,position,handle,first))
+        for _,position,handle,first in sorted(queue):
+            for nominee, added in follow_rows:
+                if nominee!=handle:continue
+                self.replan_if_changed()
+                with self.world.lock:
+                    self.manual=handle
+                    self.service.tiktok_active_subject=(handle,"relationship",True)
+                try:
+                    self.status("checking nominated relationship")
+                    browser.ensure_follow(handle, added)
+                except Interrupted:
+                    raise
+                except Exception as exc:
+                    self.failed(exc)
+                    self.relationship_error=self.last_error
+                    with self.transaction() as db:
+                        db.execute("""UPDATE tiktok_study_follow_requests
+                                      SET status=CASE WHEN operation IS NULL THEN 'unavailable' ELSE 'uncertain' END
+                                      WHERE handle=? AND added=?""",(handle,added))
+                finally:
+                    with self.world.lock:
+                        self.manual=None
+                        self.service.tiktok_active_subject=None
             for section in SECTIONS[first:]:
                 self.replan_if_changed()
                 with self.world.lock:
@@ -360,6 +368,11 @@ class Study:
                 if outcome not in terminal:
                     break
             self.try_compact(handle, position)
+            # Do not move to another owner nomination until this one has
+            # actual full section coverage and its compact overview.
+            if handle in outstanding:
+                with self.transaction() as db:
+                    if handle in pending_owner_requests(db):break
         self.status("retry pending" if self.failures else "refresh scheduled")
         return len(handles)
 
