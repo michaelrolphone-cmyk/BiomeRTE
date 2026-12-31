@@ -100,6 +100,8 @@ class Sweep:
         self.service = service
         self.owner_read = owner_read
         self.baselines = frozenset(baselines)
+        self.inbox_committed=False
+        self.requested=bool(getattr(service,"dm_requested",False))
         self.world = w = service.world
         self.session = w.device.session
         self.sleep = w.sleep_generation
@@ -187,6 +189,13 @@ class Sweep:
         from tiktok_study_android import StudyUnavailable
         self.status("Checking TikTok inbox")
         w = self.world
+        # Pass only actual resolved account/peer routes to the browser.
+        # The native reader remains independent of the memory database.
+        with w.lock:
+            browser.verified_peers={}
+            for saved in memory.conversations(w.db):
+                if saved.get("handle"):
+                    browser.verified_peers.setdefault(saved["account"],set()).add(saved["name"])
         account, rows = browser.inbox()
         with w.lock, w.db:
             self.check()
@@ -194,6 +203,7 @@ class Sweep:
             visible = memory.discover(w.db, account, rows)
             self.service.dm_checked = time.time()
             self.service.dm_status = dict(phase="Inbox checked")
+        self.inbox_committed=True
         selected = [r for r in visible if r["enabled"] and not r["ambiguous"]]
         if self.owner_read:
             # Checking the inbox alone never opens a thread or marks it read.
@@ -228,6 +238,19 @@ def _worker(job):
         with job.world.lock:
             job.world.dm_active = False
             job.world.dm_owner_read = False
+            if job.owner_read:
+                service=job.service
+                if job.requested and not job.inbox_committed:
+                    service.dm_requested=True
+                retry={ident for ident in job.baselines
+                       if (row:=memory.get(job.world.db,ident)) and row["enabled"] and not row["initialized"]}
+                service.dm_baselines.update(retry)
+                # An unsuccessful owner read remains queued, but the next
+                # genuine profile item gets its turn before retrying again.
+                if (service.dm_requested or retry) and resident_sleep.asleep(job.world):
+                    import tiktok_study
+                    service.dm_yield_profile=bool(tiktok_study.pending_owner_requests(job.world.db))
+
             if not job.owner_read and job.service.dm_due:
                 job.service.dm_due = time.monotonic() + INBOX_INTERVAL
 
@@ -260,6 +283,15 @@ def admit(service):
     if (_busy(w) or (w.s.get("activity") or {}).get("action") == "phone"
             or getattr(w, "study_input", None) or w.device.await_next):
         return False
+    # Do not take a temporarily free native-input slot from a live
+    # profiler item. Its durable observation or genuine terminal failure
+    # hands control back to this queued owner request.
+    study_worker=getattr(service,"tiktok_study_worker",None)
+    if study_worker and study_worker.is_alive():return False
+    if owner_read and getattr(service,"dm_yield_profile",False):
+        import tiktok_study
+        if resident_sleep.asleep(w) and tiktok_study.pending_owner_requests(w.db):return False
+        service.dm_yield_profile=False
     job = Sweep(service, owner_read=owner_read, baselines=service.dm_baselines)
     if owner_read:
         w.dm_navigation = getattr(w, "dm_navigation", 0) + 1

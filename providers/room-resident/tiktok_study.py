@@ -206,6 +206,11 @@ class Study:
                     known.add(key)
                 self.replan_if_changed()
                 self.status("browsing", friend=position, section=section, retained=len(known))
+                with self.world.lock:
+                    if getattr(self.service,"dm_requested",False) or getattr(self.service,"dm_baselines",None):
+                        self.service.dm_yield_profile=False
+                        raise Interrupted()
+
         except android.Hidden:
             status = "private"
             self.private += 1
@@ -214,6 +219,9 @@ class Study:
         except Exception as exc:
             self.failed(exc)
             self.section_errors.setdefault(handle,{})[section]=self.last_error
+        with self.world.lock:
+            if getattr(self.service,"dm_requested",False) or getattr(self.service,"dm_baselines",None):
+                self.service.dm_yield_profile=False
         if before != self.failures:
             status = "incomplete"
         with self.transaction() as db:
@@ -370,7 +378,8 @@ def admit(service, night, now, busy):
     worker = getattr(service, "tiktok_study_worker", None)
     if worker and worker.is_alive():
         return True
-    if (busy or getattr(w, "dm_active", False) or now < night["start"] or now >= night["end"] or w.s["paused"] or not w.device.live_observation() or w.device.manual or
+    dm_queued=(getattr(service,"dm_requested",False) or getattr(service,"dm_baselines",None)) and not getattr(service,"dm_yield_profile",False)
+    if (busy or getattr(w, "dm_active", False) or dm_queued or now < night["start"] or now >= night["end"] or w.s["paused"] or not w.device.live_observation() or w.device.manual or
             ((w.device.ui or {}).get("device"),(w.device.ui or {}).get("physical")) not in (("play",False),("physical",True))):
         return False
     next_run = getattr(service, "tiktok_study_next", None)

@@ -98,7 +98,7 @@ def _row_label(node):
     return re.sub(r"(?:,? (?:button|tab))+$", "", node["label"].strip(), flags=re.I)
 
 
-def _inbox_rows(ui):
+def _inbox_rows(ui, verified_names=()):
     """Return the measured row controls alongside their visible metadata.
 
     Some Android versions combine the name, preview and badge in one accessible
@@ -155,8 +155,24 @@ def _inbox_rows(ui):
         if not (handle or len(labels) > 1 or name != labels[0]):
             continue
         preview = " ".join(labels[1:])
+        # A displayed native notification destination is not a DM
+        # conversation. This is actual app semantics, not a display-name
+        # blacklist: e.g. the paired UI's system-service row says this.
+        if re.fullmatch(r"notifications will show up here[.!]?",preview.strip("\u200e\u200f "),re.I):
+            continue
+        # Positive thread evidence from the actual native row. A bare
+        # name+two labels is insufficient; the real human empty thread
+        # says "Say hi". Actual incoming/outgoing message rows may expose
+        # a timestamp, unread badge or peer avatar alongside the preview.
+        explicit=bool(handle or re.match(r"^(?:chat|conversation|direct messages?) with\s+",labels[0],re.I)
+                      or re.search(r"\b(?:say hi|start a (?:chat|conversation)|send a message|no messages yet|you are now friends)\b",preview,re.I)
+                      or re.match(r"^(?:you|sent)\s*:",preview,re.I))
+        peer_row=bool(preview and (any(re.search(r"\b(?:profile picture|avatar|icon)\b",_row_label(n),re.I) and any(other["x"]>n["x"] for other in children) for n in children)
+                    or any(_BADGE.search(_row_label(n)) or re.search(r"\b(?:today|yesterday|\d{1,2}:\d{2}|\d+\s*(?:m|h|d|minutes?|hours?|days?) ago)\b",_row_label(n),re.I) for n in children)))
+
         unread = bool(_BADGE.search(preview) or any(
             n.get("label", "").isdigit() and n["x"] > node["x"] for n in children))
+        if not (explicit or peer_row or unread or name in verified_names):continue
         row = dict(name=name, handle=handle.lower() if handle else None,
                    preview=preview, unread=unread)
         candidates.append((node, row))
@@ -685,7 +701,8 @@ class Browser(study.Browser):
         ui = self._navigate()
         rows = []
         for page in self._pages(ui, False, _inbox):
-            incoming = [item for _, item in _inbox_rows(page)]
+            verified=getattr(self,"verified_peers",{}).get(self.account,set())
+            incoming=[item for _,item in _inbox_rows(page,verified)]
             common = _overlap(rows, incoming)
             if rows and incoming and not common:
                 raise Unavailable("TikTok inbox pages did not overlap")
@@ -710,7 +727,7 @@ class Browser(study.Browser):
         name, peer = row["name"], row.get("handle")
 
         def match(v):
-            return study._one((node, item) for node, item in _inbox_rows(v)
+            return study._one((node, item) for node, item in _inbox_rows(v,{name} if peer else ())
                               if (item["handle"] == peer if item["handle"] and peer
                                   else item["name"] == name))
 
