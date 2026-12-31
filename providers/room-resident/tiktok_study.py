@@ -70,6 +70,7 @@ class Study:
         self.friends = None
         self.private = self.failures = 0
         self.last_error = None
+        self.relationship_error = None
 
     def check(self):
         # Also called from the inference cancellation monitor.
@@ -106,7 +107,7 @@ class Study:
         with self.world.lock:
             self.service.tiktok_study_status = dict(
                 phase=phase, night=self.night["id"], added=self.added, failures=self.failures,
-                friends=self.friends, requested=bool(self.manual), private=self.private, lastError=self.last_error, **info)
+                friends=self.friends, requested=bool(self.manual), private=self.private, lastError=self.last_error, relationshipError=self.relationship_error, **info)
 
     def failed(self, exc):
         self.check()
@@ -264,6 +265,7 @@ class Study:
                 raise
             except Exception as exc:
                 self.failed(exc)
+                self.relationship_error=self.last_error
                 with self.transaction() as db:
                     db.execute("""UPDATE tiktok_study_follow_requests
                                   SET status=CASE WHEN operation IS NULL THEN 'unavailable' ELSE 'uncertain' END
