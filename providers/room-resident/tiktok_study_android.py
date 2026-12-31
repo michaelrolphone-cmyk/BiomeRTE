@@ -1686,8 +1686,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         if words!=old or delta>normal or peak:
                             if delta or words!=old:legacy.append(i)
                     if len(playback.frames)>1 and legacy[-1]!=len(playback.frames)-1:legacy.append(len(playback.frames)-1)
+                    raw_count=len(playback.frames);selection_started=time.monotonic()
                     playback.frames=playback.keyframes(visible,media,controls,self.check)
-                    print("Room study keyframes: prior selection=%d major selection=%d"%(len(legacy),len(playback.frames)),flush=True)
+                    print("Room study keyframes: raw=%d prior selection=%d major selection=%d selectorSeconds=%.3f"%(raw_count,len(legacy),len(playback.frames),time.monotonic()-selection_started),flush=True)
                     captions=[dict(frame=i,text=visible[t]) for i,(t,_) in enumerate(playback.frames) if t in visible]
                     # Close the actual app-scoped stream before leaving this
                     # verified player. Raw PCM is transient until after Back.
