@@ -610,7 +610,7 @@ def _player_media_labels(ui):
     labels=[]
     for n in ui['nodes']:
         label=_label(n)
-        media=(label.startswith('sound') or
+        media=(label.startswith(('sound','original sound','music','audio')) or
                n.get('clickable') and re.match(r'^(?:sound|effect)(?:\s*[:·-]\s*|\s+)',label) or
                re.match(r'^(?:sound|effect)\s*[:·-]\s*\S',label))
         if media and label not in ('sound','effect','sound button','effect button','sound tab','effect tab'):
@@ -619,9 +619,15 @@ def _player_media_labels(ui):
 
 
 def _player_content_text(ui,creator):
-    # The playback identity/interaction rail is transport evidence.
-    # Keep actual authored captions, including expandable text.
-    return '\n'.join(dict.fromkeys(n['label'] for n in ui['nodes'] if n.get('label')))
+    """Native accessibility roles are context, not authored video text.
+    All labels and full original pixels remain available to the model."""
+    text=[];controls=[]
+    for node in ui['nodes']:
+        label=node.get('label')
+        if not label:continue
+        target=controls if node.get('editable') or node.get('clickable') else text
+        if label not in target:target.append(label)
+    return dict(visibleText=text,interfaceControls=controls)
 
 
 def _movie(ui):
@@ -1588,9 +1594,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             # typed drafts. Back leaves the editor without sending or erasing.
             if any(n.get('editable') and n.get('focused') and n.get('textUnits',0) for n in v['nodes']):return False
             public=[n['label'] for n in v['nodes'] if not n.get('editable') and n.get('label')]
+            nodes=[dict(label=n['label'],x=n['x'],y=n['y'],bounds=n.get('bounds')) for n in v['nodes'] if not n.get('editable') and n.get('label')]
             identity=(v['view'],tuple(public))
             if identity not in seen_views:
-                seen_views.add(identity);frames.append(dict(frame=_url(frame),text=public))
+                seen_views.add(identity);frames.append(dict(frame=_url(frame),text=public,nodes=nodes))
             return True
         def region(v):
             return _study_list_region(v)
