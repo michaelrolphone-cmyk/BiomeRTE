@@ -215,7 +215,16 @@ def _relationship(ui, handle):
     candidates=[n for n in ui['nodes'] if n is not stats and not n.get('editable')
                 and stats['y']+36 < n['y'] < 550
                 and _label(n) in ('follow','follow back','following','friends','requested')]
-    node=_one(candidates)
+    # Resolve duplicate visible labels only through the existing exact
+    # native actionable-parent proof. A different relationship or overlapping
+    # effect remains ambiguous and cannot use the one-shot owner grant.
+    import phone_control as android
+    canonical=[]
+    for n in candidates:
+        i=android.canonical_control_index(ui,ui['nodes'].index(n))
+        target=ui['nodes'][i]
+        if _label(target)==_label(n) and target not in canonical:canonical.append(target)
+    node=_one(canonical)
     if not node:return None,None
     label=_label(node)
     if label in ('follow','follow back'):return 'not-following',node
@@ -473,6 +482,7 @@ class Browser:
         self.sequence = 0
         self.last_pair = None
         self.link_attempts=set()
+        self.verified_links=set()
 
     def _read(self, *, newer=False, receipt=None, timeout=15):
         """Read controls and JPEG together, never from the separate owner preview."""
@@ -608,9 +618,13 @@ class Browser:
         if (not n or n not in ui['nodes']
                 or n.get('editable') and not (search and n == _search_field(ui))):
             raise StudyUnavailable('Navigation target missing')
-        data = dict(x=n['x'], y=n['y'])
-        if android.control(ui, 'tap', data) != n:
-            raise StudyUnavailable('Ambiguous navigation target')
+        try:
+            index=ui['nodes'].index(n)
+            index=android.canonical_control_index(ui,index)
+            n=ui['nodes'][index]
+            data=android.named_control_input(ui,'tap',index,{})
+        except ValueError as exc:
+            raise StudyUnavailable('Ambiguous measured navigation target: '+str(exc)) from exc
         if any(m != n and m.get('clickable') and android.inside_control(m, data)
                and _label(m) in ('friends','following','follow','unfollow','follow back','message',
                                  'like','share','send','repost','post') for m in ui['nodes']):
@@ -888,14 +902,16 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         # The normal Android public App Link/VIEW intent avoids a layout-
         # specific search path. It cannot authorize a relationship: only a
         # newly observed exact TikTok profile and native control can do that.
-        if (ui['package'] in PACKAGES and handle not in self.link_attempts
+        if (ui['package'] in PACKAGES and (handle not in self.link_attempts or handle in self.verified_links)
                 and ui.get('internet')):
             self.link_attempts.add(handle)
             try:
                 linked=self._send(ui,'browse',url='https://www.tiktok.com/'+handle)
-                return self._wait(linked,lambda v:_header(v)==handle,search=True,
+                result=self._wait(linked,lambda v:_header(v)==handle,search=True,
                    private_profile=handle if relationship else None,
                    error='Public profile link did not resolve to the exact TikTok account')
+                self.verified_links.add(handle)
+                return result
             except StudyUnavailable as exc:
                 # Only a normal unavailable app-link route returns to search.
                 # Never swallow actual protected/login/content errors.
