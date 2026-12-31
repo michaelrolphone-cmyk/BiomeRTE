@@ -984,14 +984,19 @@ class _Playback:
             cutoff=center+1.4826*mad*np.sqrt(2*np.log(len(values)))
             return values>cutoff
         colors=contrasts(hist);spatial=contrasts(layout)
-        # Both independently describe scene structure; a coherent peak in
-        # either can reveal a new scene or a significant reframing.
+        # A scene cut changes both broad color and spatial arrangement.
+        # Consolidate each sustained transition into a single representative
+        # boundary. An isolated pose-driven layout peak is not a new scene.
         chosen={0,n-1}
-        for values in (colors,spatial):
-            candidates=exceptional(values)
-            for j in np.flatnonzero(candidates):
-                if (j==0 or values[j]>=values[j-1]) and (j+1==len(values) or values[j]>values[j+1]):
-                    chosen.add(int(j)+1)
+        importance={}
+        candidates=exceptional(colors)&exceptional(spatial)
+        start=None
+        for j,yes in enumerate(np.r_[candidates,False]):
+            if yes and start is None:start=j
+            if not yes and start is not None:
+                peak=start+int(np.argmax(colors[start:j]*spatial[start:j]))
+                chosen.add(peak+1)
+                importance[peak+1]=float(colors[peak]*spatial[peak]);start=None
         # The native UI's actual clickable/editor labels must not act as
         # captions. Meaningful visible text and actual content media
         # changes are independent evidence, including burned-in text.
@@ -1015,31 +1020,68 @@ class _Playback:
         # excluded from the transition signal; no pixels are hidden or
         # changed for analysis. OCR is transient, never profile memory.
         found=_keyframe_text_observations(self.frames,native_controls,check)
-        for i,text in enumerate(found):
-            words[i].update(normalized(v) for v in text if normalized(v))
-        # Select actual new text or a real media change. The stable
-        # sequence of recognized lines absorbs partial reads: a new line
-        # can appear across adjacent frames, without requiring a fixed
-        # number of appearances or a confidence label in memory.
         def line_tokens(value):
             import unicodedata
             return tuple(re.findall(r'\w+',unicodedata.normalize('NFKC',value).casefold()))
-        prior_lines={line_tokens(v) for v in words[0] if line_tokens(v)}
-        # Ignore alternate OCR crops of already read text, including an
-        # ordinary transient omission. A genuinely different authored
-        # line adds a frame; repeated or reappearing text is not a new
-        # content event. Preserve full meanings in model-selected images.
+        def meaningful(value):
+            value=normalized(value)
+            return value and not re.fullmatch(r'(?:[\d.,]+[kmb]?|\d+[ ]*(?:s|m|h|d|days?|hours?|minutes?) ago)',value)
         def same_text(a,b):
+            # Repeated/cropped lines and single-character recognition variants
+            # represent the same visible content, not fresh authored statements.
             if a==b:return True
-            if len(a)>len(b):return False
-            return any(b[j:j+len(a)]==a for j in range(len(b)-len(a)+1))
+            short,long=sorted((a,b),key=len)
+            if any(long[j:j+len(short)]==short for j in range(len(long)-len(short)+1)):return True
+            x,y=' '.join(a),' '.join(b)
+            if abs(len(x)-len(y))>1:return False
+            if len(x)==len(y):return sum(p!=q for p,q in zip(x,y))<=1
+            x,y=sorted((x,y),key=len)
+            return any(y[:j]+y[j+1:]==x for j in range(len(y)))
+        for i,text in enumerate(found):
+            words[i].update(normalized(v) for v in text if meaningful(v))
+        lines=[{line_tokens(v) for v in row if line_tokens(v)} for row in words]
+        prior_lines=set(lines[0])
+        # Native labels and neighboring OCR observations corroborate a new
+        # line. A transient OCR spelling change cannot cause a scene cut.
+        # Preserve genuinely new native text even if fleeting.
+        text_importance={}
         for i in range(1,n):
-            current={line_tokens(v) for v in words[i] if line_tokens(v)}
-            prior_media=media_by_time.get(self.frames[i-1][0]) or []
-            now_media=media_by_time.get(self.frames[i][0]) or []
-            novel={v for v in current if not any(same_text(v,known) for known in prior_lines)}
-            if novel or now_media!=prior_media:chosen.add(i)
-            prior_lines.update(current)
+            current=lines[i]
+            native=text_by_time.get(self.frames[i][0]) or {}
+            if isinstance(native,dict):
+                native={line_tokens(v) for v in native.get('visibleText',[]) if meaningful(v) and v not in native.get('interfaceControls',[])}
+            else:native={line_tokens(native)} if meaningful(native) else set()
+            observed=lines[i-1]|(lines[i+1] if i+1<n else set())
+            novel={v for v in current if not any(same_text(v,k) for k in prior_lines)
+                   and (v in native or any(same_text(v,k) for k in observed))}
+            # Media metadata can change independently of the actual content;
+            # retain it via the separate full observation inventory, not a
+            # redundant visual keyframe.
+            if novel:
+                chosen.add(i)
+                text_importance[i]=sum(len(v) for v in novel)
+            prior_lines.update(novel)
+        # Owner-requested duration budget: eight in the first minute plus
+        # two per additional started minute of actual complete playback. Preserve actual endpoints; rank meaningful
+        # text and coherent scenery changes rather than selecting motion.
+        # Relative ranks make the independent signal units comparable.
+        import math
+        limit=8+2*max(0,math.ceil((self.last-self.start)/60)-1)
+        if len(chosen)>limit:
+            score={}
+            for signal in (importance,text_importance):
+                ordered=sorted(signal,key=lambda i:signal[i])
+                for rank,i in enumerate(ordered,1):
+                    score[i]=score.get(i,0)+rank/len(ordered)
+            kept={0,n-1}
+            while len(kept)<limit:
+                remaining=chosen-kept
+                if not remaining:break
+                # For equal content value prefer the distinct interval
+                # furthest from a retained visual observation.
+                i=max(remaining,key=lambda i:(score.get(i,0),min(abs(i-j) for j in kept),-i))
+                kept.add(i)
+            chosen=kept
         return [self.frames[i] for i in sorted(chosen)]
 
 
@@ -1871,17 +1913,15 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         if words!=old or delta>normal or peak:
                             if delta or words!=old:legacy.append(i)
                     if len(playback.frames)>1 and legacy[-1]!=len(playback.frames)-1:legacy.append(len(playback.frames)-1)
+                    received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last,wrap_at=getattr(playback,'wrap_at',None)) if capture else None
+                    capture=None
                     raw_count=len(playback.frames);selection_started=time.monotonic()
                     playback.frames=playback.keyframes(visible,media,controls,self.check)
                     print("Room study keyframes: raw=%d prior selection=%d major selection=%d selectorSeconds=%.3f"%(raw_count,len(legacy),len(playback.frames),time.monotonic()-selection_started),flush=True)
                     captions=[dict(frame=i,text=visible[t]) for i,(t,_) in enumerate(playback.frames) if t in visible]
-                    # Close the actual app-scoped stream before leaving this
-                    # verified player. Raw PCM is transient until after Back.
-                    received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last,wrap_at=getattr(playback,'wrap_at',None)) if capture else None
-                    capture=None
                     return ui, dict(key=key, text=text, frames=[_url(jpeg) for _,jpeg in playback.frames],
                                     visibleTextSamples=captions,
-                                    mediaLabels=list(dict.fromkeys(label for t,_ in playback.frames for label in media.get(t,[]))),
+                                    mediaLabels=list(dict.fromkeys(label for values in media.values() for label in values)),
                                     audio=dict(status='unavailable',reason='no paired digital speech source'),
                                     _audioCapture=received,audioIdentity=audio_id,audioClipEnd=playback.last,
                                     playback=evidence, watchedSeconds=round(playback.last-playback.start,3),

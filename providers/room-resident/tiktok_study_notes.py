@@ -350,18 +350,27 @@ Capture the specific spoken meaning and distinct concrete points naturally and c
 
 def _interpret_speech(service,check,config,fields,audio,segments):
     schema=_object({key:dict(type="string") for key in ("speechSummary",*fields)})
+    import brain
+    def study(rows):
+        try:
+            answer=_ask(service,check,config,SPEECH,
+                        dict(interpret={k:(FIELDS[k] if k in FIELDS else "Natural presentation tone conveyed by actual wording") for k in fields},
+                             speechSamples=[x["text"] for x in rows]),schema)
+            if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
+                raise ValueError("Unexpected speech interpretation")
+            return {k:_text(v) for k,v in answer.items()}
+        except (_TooLarge,brain.TruncatedResponse):
+            if len(rows)<2:raise
+            mid=len(rows)//2
+            parts=[study(rows[:mid]),study(rows[mid:])]
+            return {k:"; ".join(dict.fromkeys(p[k] for p in parts if p.get(k))) for k in schema["properties"]}
     try:
-        answer=_ask(service,check,config,SPEECH,
-                    dict(interpret={k:(FIELDS[k] if k in FIELDS else "Natural presentation tone conveyed by actual wording") for k in fields},
-                         speechSamples=[x["text"] for x in segments]),schema)
-        if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
-            raise ValueError("Unexpected speech interpretation")
-        row={k:_text(v) for k,v in answer.items()}
+        row=study(segments)
         if row["speechSummary"]:
             audio.update(interpretation="available",speechSummary=row["speechSummary"],
                          themes={k:row[k] for k in fields if row[k]})
     except (ValueError,HTTPError,OSError):
-        check()  # Preserve genuine study interruption, but not optional ASR errors.
+        check()
     return audio
 
 def analyze(service, handle, section, item, check):
@@ -380,6 +389,10 @@ def analyze(service, handle, section, item, check):
     audio,speech_segments=_speech_source(item,section)
     check()
     config = brain.read_config(service.data)
+    # Speech is the primary semantic evidence. Complete its interpretation
+    # before requesting visual batches; images supplement, not replace it.
+    if speech_segments:
+        audio=_interpret_speech(service,check,config,(*fields,"tone"),audio,speech_segments)
     content_fields=("description",*fields)
     if section!="following":content_fields+=("mood","atmosphere","tone")
     field_meanings = {"description": "Concrete subject, actions, setting and specific communicated meaning of the video; not descriptions of player chrome or generic screen text.",
@@ -390,6 +403,9 @@ def analyze(service, handle, section, item, check):
     description_properties["soundChoice"]=dict(type="string",description="Actual displayed track title, artist, named sound, or original-sound credit and its content-relevant meaning; not a generic label or invented audio. Empty when not present.")
     description_schema = _object(description_properties)
     context = dict(source=label, interpret={k: FIELDS[k] for k in fields})
+    if audio.get("speechSummary"):
+        context["spokenContent"]=audio["speechSummary"]
+        context["spokenThemes"]=audio.get("themes") or {}
     heard=(item.get("audio") or {}).get("soundLabels")
     if isinstance(heard,list) and heard:context["audibleContent"]=heard
 
@@ -465,7 +481,6 @@ def analyze(service, handle, section, item, check):
     # only identical observation records, not different appearances.
     unique={_json(obj):obj for obj in objects}
     if speech_segments:
-        audio=_interpret_speech(service,check,config,(*fields,"tone"),audio,speech_segments)
         speech_tone=(audio.get("themes") or {}).pop("tone","")
         if speech_tone and section!="following":
             row["tone"]="; ".join(dict.fromkeys(x for x in (row.get("tone"),speech_tone) if x))
