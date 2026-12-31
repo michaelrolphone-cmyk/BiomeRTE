@@ -1739,6 +1739,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
     def _tap_public_readonly(self,ui,node,predicate):
         """Use the measured target itself, not a different enclosing action."""
         import phone_control as android
+        canonical=ui['nodes'][android.canonical_control_index(ui,ui['nodes'].index(node))]
+        # Prefer the existing positive clickable target over a passive label
+        # with matching text whenever native geometry proves the parent.
+        if canonical.get('clickable') and predicate(canonical):node=canonical
         point=dict(x=node['x'],y=node['y'])
         hit=android.control(ui,'tap',point)
         if hit is not None and not predicate(hit):
@@ -1772,7 +1776,17 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             pending=[n for n in candidates if (_label(n),n['x'],n['y']) not in tried]
             if not pending:raise StudyUnavailable('No remaining observed public comments navigation control')
             node=pending[0];tried.add((_label(node),node['x'],node['y']))
-            pair=self._tap_public_readonly(v,node,self._comment_button_label)
+            try:pair=self._tap_public_readonly(v,node,self._comment_button_label)
+            except StudyUnavailable as exc:
+                # A changed paired target did not dispatch. Re-observe the
+                # same authored player rather than repeatedly returning to
+                # the profile and reopening the already captured clip.
+                if 'navigation target changed; reobserve' not in str(exc):raise
+                pair=self._read(newer=True)
+                actual=_movie(pair[0])
+                if not actual or actual[0]!=movie[0]:raise
+                tried.discard((_label(node),node['x'],node['y']))
+                continue
             # A real drawer can load across observations. Return through
             # the actual OS if a different screen opened, rather than
             # waiting forever for an unrelated Search result.
