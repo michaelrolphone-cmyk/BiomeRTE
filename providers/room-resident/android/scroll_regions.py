@@ -99,14 +99,19 @@ def region_digest(region):
 
 def resolve(ui, binding):
     if (not ui or ui.get("sensitive") or ui.get("blocked") or not isinstance(binding,dict)
-            or set(binding)!={"regionId","regionDigest","fingerDirection"}):return None
+            or set(binding) not in ({"regionId","regionDigest","fingerDirection"},{"regionId","regionDigest","fingerDirection","gesture"})):return None
     matches=[row for row in normalize(ui.get("scrollRegions"))
              if row["id"]==binding["regionId"]]
     if len(matches)!=1:return None
     region=matches[0];finger=binding["fingerDirection"]
     if region_digest(region)!=binding["regionDigest"] or finger not in [d for d,_ in finger_directions(region)]:return None
-    value=gesture(region,finger)
-    return (region,value) if value else None
+    value=binding.get("gesture") if "gesture" in binding else gesture(region,finger)
+    if not isinstance(value,dict) or set(value)!={"x","y","x2","y2"} or any(type(v) is not int for v in value.values()):return None
+    l,t,r,b=region["bounds"];x,y,x2,y2=(value[k] for k in ("x","y","x2","y2"))
+    if not (l<x<r and l<x2<r and t<y<b and t<y2<b):return None
+    movement=("up" if x==x2 and y2<y else "down" if x==x2 and y2>y else "left" if y==y2 and x2<x else "right" if y==y2 and x2>x else None)
+    if movement!=finger:return None
+    return region,value
 
 
 def options(ui):

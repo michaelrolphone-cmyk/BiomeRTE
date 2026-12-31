@@ -213,7 +213,12 @@ def _proof(ui,frame,target,data,boxes,control,scroll=None,semantic=None):
         result['controlBounds']=semantic['bounds']
         mask=_region(target,coords,image.size,boxes,{'bounds':semantic['bounds']})
         result['actionableControls']=_local_nodes(ui,mask,actionable=True,bound_bounds=result['controlBounds'])
-    if scroll is not None:result['scrollRegion']=dict(scroll)
+    if scroll is not None:
+        result['scrollRegion']=dict(scroll)
+        if 'gesture' in scroll:
+            result['version']=6
+            result['scrollBounds']=measured[0]['bounds']
+            result['actionableControls']=_local_nodes(ui,mask,actionable=True,bound_bounds=result['scrollBounds'])
     return result
 
 
@@ -226,7 +231,7 @@ def verify(proof,ui,frame,target,data):
     """Return non-disclosing before/current evidence, never authority to replay."""
     result=dict(status='rejected',selectedView=(proof or {}).get('observedView'),
                 currentView=(ui or {}).get('view'),mapping=(proof or {}).get('mapping'))
-    if not isinstance(proof,dict) or proof.get('version') not in (1,2,3,4,5) or target not in TOUCH or proof.get('target')!=target:
+    if not isinstance(proof,dict) or proof.get('version') not in (1,2,3,4,5,6) or target not in TOUCH or proof.get('target')!=target:
         return dict(result,reason='No valid local Android interaction proof')
     try:
         if proof.get('coordinates')!=_coords(target,data):
@@ -259,6 +264,11 @@ def verify(proof,ui,frame,target,data):
                      {'bounds':proof['controlBounds']} if proof.get('controlBounds') else None)
         if _local_nodes(ui,mask,actionable=True,bound_bounds=proof.get('controlBounds') if proof.get('version') in (4,5) else None)!=proof.get('actionableControls'):
             return dict(result,reason='Android gesture target or overlapping actionable controls changed')
+    elif proof.get('version')==6 and scroll is not None:
+        image=_image(frame)
+        mask=_region(target,proof['coordinates'],image.size)
+        if _local_nodes(ui,mask,actionable=True,bound_bounds=proof.get('scrollBounds'))!=proof.get('actionableControls'):
+            return dict(result,reason='Android measured scroll overlapping actionable controls changed')
     elif current['localControls']!=proof.get('localControls'):
         return dict(result,reason='Android gesture target or overlapping controls changed')
     if proof.get('version')==5:
@@ -283,7 +293,7 @@ def verify(proof,ui,frame,target,data):
     # still match. Animation within that region is not a changed gesture
     # target. Keep the pixel digests as observation evidence, and retain
     # exact pixel proof for all unbound coordinates/gestures.
-    if scroll is not None and proof.get('version')==2:
+    if scroll is not None and proof.get('version') in (2,6):
         result['scrollRegion']=dict(scroll)
         return dict(result,status='verified',reason='Same focused surface and measured scroll region')
     if current['localPixels']!=proof.get('localPixels'):

@@ -428,6 +428,15 @@ def _study_list_region(ui):
     return max(candidates,key=lambda x:x[:3],default=(False,0,0,{}))[3]
 
 
+def _measured_study_scroll(ui,region,point):
+    from android import scroll_regions
+    x,y,x2,y2=(point[k] for k in ('x','y','x2','y2'))
+    finger=('up' if x==x2 and y2<y else 'down' if x==x2 and y2>y else 'left' if y==y2 and x2<x else 'right' if y==y2 and x2>x else None)
+    if not region or not finger:return None
+    binding=dict(regionId=region['id'],regionDigest=scroll_regions.region_digest(region),fingerDirection=finger,gesture=point)
+    return binding if scroll_regions.resolve(ui,binding) else None
+
+
 def _study_scroll_step(region,top,rows,limit=None):
     """Keep measured complete interior items available to overlap."""
     l,t,r,b=region.get('bounds',(0,top,1000,920))
@@ -485,20 +494,23 @@ def _observed_selected_grid(ui, frame):
     # adjacent to the grid, not a divider spanning the entire native pane.
     lines=[b for b in boxes if b[2]-b[0]>b[3]-b[1] and b[2]-b[0]<x1-x0]
     if not lines:return None
-    underline=max(lines,key=lambda b:(b[3],b[2]-b[0]))
-    candidates=[b for b in boxes if underline[0]<=b[0]<b[2]<=underline[2] and b[3]<=underline[1]]
-    # Repeated aligned column components in distinct grid rows identify a
-    # grid rather than a pair of arrows, heart or arbitrary text glyph.
-    matches={}
-    for a in candidates:
-        for b in candidates:
-            if a[3]>b[1] or a[0]!=b[0] or a[2]!=b[2]:continue
-            matches.setdefault((a[1],a[3],b[1],b[3]),set()).add((a[0],a[2]))
-    layouts=[(k,cols) for k,cols in matches.items() if len(cols)>1]
-    if not layouts:return None
-    rows,cols=max(layouts,key=lambda r:(r[0][3],len(r[1])))
-    left,right=min(a for a,b in cols)+x0,max(b for a,b in cols)+x0
-    top,bottom=rows[0],rows[3]
+    # The bottommost dark fragment can be the first thumbnail boundary.
+    # Select the first measured underline with a positive grid structure,
+    # preferring the actual two nearest aligned glyph rows over page text.
+    for underline in sorted(lines,key=lambda b:(b[3],b[2]-b[0]),reverse=True):
+        candidates=[b for b in boxes if underline[0]<=b[0]<b[2]<=underline[2] and b[3]<=underline[1]]
+        matches={}
+        for a in candidates:
+            for b in candidates:
+                if a[3]>b[1] or max(a[0],b[0])>=min(a[2],b[2]):continue
+                matches.setdefault((a[1],a[3],b[1],b[3]),set()).add((max(a[0],b[0]),min(a[2],b[2])))
+        layouts=[(k,cols) for k,cols in matches.items() if len(cols)>1]
+        if not layouts:continue
+        rows,cols=max(layouts,key=lambda r:(r[0][3],r[0][1],len(r[1])))
+        left,right=min(a for a,b in cols)+x0,max(b for a,b in cols)+x0
+        top,bottom=rows[0],rows[3]
+        break
+    else:return None
     return dict(state='selected',box=dict(x1=left/w,y1=top/h,x2=right/w,y2=bottom/h),
                 top=round(1000*y0/h),region=region.get('id'),surface=ui.get('surface'))
 
@@ -951,7 +963,7 @@ class Browser:
                     return pair
             pair=self._read(newer=True)
 
-    def _send(self, ui, target, *, search=False, owner_follow=None, visual_navigation=False, readonly_navigation=None, semantic_navigation=None, **data):
+    def _send(self, ui, target, *, search=False, owner_follow=None, visual_navigation=False, readonly_navigation=None, semantic_navigation=None, measured_scroll=None, **data):
         import phone_control as android
         self.check()
         if target == 'open':
@@ -1019,11 +1031,13 @@ class Browser:
                     control=None if visual or readonly_navigation else android.control(ui,target,data)
                     proof=interaction_proof.create(ui,frame,target,data,
                          boxes=[visual['box']] if visual else (),control=control,
-                         semantic=semantic_navigation)
+                         semantic=semantic_navigation,scroll=measured_scroll)
                     if proof:ticket['interactionProof']=proof
             if semantic_navigation is not None:ticket['studyNavigationPurpose']='public-comment-control'
             elif readonly_navigation:ticket['studyNavigationPurpose']='profile-navigation'
-            if (visual_navigation or readonly_navigation or owner_follow and owner_follow.get('visual')) and not ticket.get('interactionProof'):
+            elif measured_scroll:ticket['studyNavigationPurpose']='measured-study-scroll'
+            else:ticket['studyNavigationPurpose']=target
+            if (visual_navigation or readonly_navigation or measured_scroll or owner_follow and owner_follow.get('visual')) and not ticket.get('interactionProof'):
                 raise StudyUnavailable('Measured visible navigation proof unavailable')
             w.study_input = ticket
         try:
@@ -1304,7 +1318,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             x,y,step=_study_scroll_step(_study_list_region(ui),top,rows,limit)
             half=step//2
             start,end=(y-half,y+step-half) if reverse else (y+step-half,y-half)
-            moved=self._send(ui,'swipe',x=x,y=start,x2=x,y2=end)
+            point=dict(x=x,y=start,x2=x,y2=end)
+            moved=self._send(ui,'swipe',measured_scroll=_measured_study_scroll(ui,_study_list_region(ui),point),**point)
             moved=self._wait(moved,active)
             return moved,step
 
@@ -1331,7 +1346,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 # smaller overlapping gesture did not move the viewport.
                 region=_study_list_region(pair[0])
                 left,top,right,bottom=region['bounds']
-                pair=self._wait(self._send(pair[0],'swipe',x=(left+right)//2,y=top+1,x2=(left+right)//2,y2=bottom-1),active)
+                point=dict(x=(left+right)//2,y=top+1,x2=(left+right)//2,y2=bottom-1)
+                pair=self._wait(self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point),active)
                 after=[(k,n.get('bounds')) for k,n,_ in entries(pair)]
                 if before==after and set(_study_list_region(pair[0]).get('nativeActions',())).intersection(('up','backward')):
                     raise StudyUnavailable('Native list still offers backward scrolling without moving; beginning not reached')
@@ -1402,7 +1418,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     left,top,right,bottom=bounds
                     if bottom>top:
                         x=(left+right)//2
-                        pair=self._send(pair[0],'swipe',x=x,y=bottom-1,x2=x,y2=top+1)
+                        point=dict(x=x,y=bottom-1,x2=x,y2=top+1)
+                        pair=self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point)
                         pair=self._wait(pair,active)
                         after=entries(pair)
 
@@ -1869,7 +1886,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             last=max((b[1] for b in rows),default=bottom)
             step=max(1,last-top)
             x=(left+right)//2
-            pair=self._wait(self._send(v,'swipe',x=x,y=bottom-1,x2=x,y2=max(top+1,bottom-1-step)),
+            point=dict(x=x,y=bottom-1,x2=x,y2=max(top+1,bottom-1-step))
+            pair=self._wait(self._send(v,'swipe',measured_scroll=_measured_study_scroll(v,sr,point),**point),
                             lambda x:self._comments_panel(x) or self._comments_unavailable(x))
             after=anchor(pair[0],bounds)
             if before and after and not before.intersection(after):
@@ -1878,7 +1896,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 reverse=set((region(pair[0]) or {}).get('nativeActions',()))
                 if reverse.intersection(('backward','up')):
                     back=max(1,step//2)
-                    pair=self._wait(self._send(pair[0],'swipe',x=x,y=top+1,x2=x,y2=min(bottom-1,top+1+back)),
+                    current_region=region(pair[0])
+                    point=dict(x=x,y=top+1,x2=x,y2=min(bottom-1,top+1+back))
+                    pair=self._wait(self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],current_region,point),**point),
                                     lambda x:self._comments_panel(x) or self._comments_unavailable(x))
             # Actual endpoint/no native forward is handled next; no
             # arbitrary number of comments, pages or replies.
