@@ -41,9 +41,9 @@ Describe visible content separately from tentative interpretations. Leave
 unsupported interpretations empty. Return only the requested JSON."""
 STUDY = RULES + """
 You are writing a useful memory of the video itself. What happens, what does it communicate, and how is it presented? Give one or two natural concrete sentences describing the subject, action and setting. Read authored captions, actual hashtags and in-video text for their specific meaning; include the actual meaningful hashtag words and displayed track title, artist or sound choice when legible, and how these choices relate to the content. Music and effects help explain the presentation; do not invent unreadable values. Do not quote song lyrics or invent speech.
-In the objects list, name specific depicted things (e.g. a blue water bottle, knitted sweater, or purple ambient lighting) and their role in the scene. A digital effect that transforms the video is part of its presentation. Text is meaningful for what it says, not a generic object called text, captions, hashtags, or an overlay. The app interface delivers the video; its generic label for music credits, engagement rail and navigation are not the video subject; the actual track/artist/sound choice is useful content. If the actual subject is a demonstration of a phone or an interface, describe what the demonstration communicates.
+The depictedPhysicalItems list is an inventory of tangible things someone could handle or use: for example a blue water bottle, knitted sweater, shoes, furniture, or a decoration. Describe people, lighting, digital filters, written messages, captions, hashtags, and music choices in the content description or relevant interpretation instead. An inventory may be empty. Text is meaningful for what it says, not for the fact that text appears. The app interface delivers the video; its generic label for music credits, engagement rail and navigation are not the video subject; the actual track/artist/sound choice is useful content. If the actual subject is a demonstration of a phone or an interface, describe what the demonstration communicates.
 Describe the perceived mood, atmosphere and presentation tone naturally. Give the requested section-specific interpretation as a brief useful phrase. For a followed profile describe its advertised work or themes; for reposts or likes describe the original clip without attributing it to the friend. Leave a genuinely unsupported field empty. No routine commentary about the source or audio availability.
-For each depicted thing, provide a short specific name, plain context, actual supplied frame indices and visibility. If an ownership statement is directly visible, give its exact brief excerpt as ownershipClaim, otherwise leave this empty."""
+For each tangible item, provide a short specific item name, plain context, actual supplied frame indices and visibility. If an ownership statement is directly visible, give its exact brief excerpt as ownershipClaim, otherwise leave this empty."""
 COMPACT = RULES + """
 Condense actual subject, action, presentation mood, atmosphere, tone, topics and meaningful objects into a concise profile overview. Ignore outer app/transport interface and routine disclaimer prose. Where speech interpretation is available, use meaningful speech content separately from visual observations. Keep only supported
 themes. Retain conflicting actual observations and meaningful exceptions without uncertainty/disclaimer prose. Avoid claims
@@ -379,8 +379,8 @@ def analyze(service, handle, section, item, check):
         return row
 
     def study(indices):
-        schema=_object(dict(description_schema["properties"],objects=dict(type="array",items=_object(dict(
-            name=dict(type="string",description="Specific thing depicted in the scene, not a generic category of screen text or app interface."),context=dict(type="string",description="Concrete role, appearance or placement of that thing in the depicted scene."),visibility=dict(type="string",enum=["clear","uncertain"]),
+        schema=_object(dict(description_schema["properties"],depictedPhysicalItems=dict(type="array",description="Inventory of tangible depicted possessions, clothing, accessories, furniture or other physical items. Empty when none.",items=_object(dict(
+            name=dict(type="string",description="Specific tangible item depicted in the scene, such as a sweater, bottle, chair or decoration."),context=dict(type="string",description="Concrete role, appearance or placement of that thing in the depicted scene."),visibility=dict(type="string",enum=["clear","uncertain"]),
             frames=dict(type="array",items=dict(type="integer",enum=indices)),ownershipClaim=dict(type="string"))))))
         try:
             # The model needs ordered frame indices, not raw source hashes,
@@ -402,10 +402,10 @@ def analyze(service, handle, section, item, check):
                 images=[frames[i] for i in indices]
                 answer=_ask(service,check,config,STUDY+"\\nReturn only the requested description fields.",data,description_schema,images)
                 row=descriptions(answer)
-                object_schema=_object(dict(objects=schema["properties"]["objects"]))
-                observed=_ask(service,check,config,STUDY+"\\nReturn only source-linked visible objects.",data,object_schema,images)
-                if not isinstance(observed,dict) or set(observed)!={"objects"}:raise ValueError("Unexpected object response fields")
-                return row,_object_rows(observed["objects"],set(indices),visible)
+                object_schema=_object(dict(depictedPhysicalItems=schema["properties"]["depictedPhysicalItems"]))
+                observed=_ask(service,check,config,STUDY+"\\nReturn only the tangible item inventory.",data,object_schema,images)
+                if not isinstance(observed,dict) or set(observed)!={"depictedPhysicalItems"}:raise ValueError("Unexpected object response fields")
+                return row,_object_rows(observed["depictedPhysicalItems"],set(indices),visible)
             mid=len(indices)//2
             parts=[study(indices[:mid]),study(indices[mid:])]
             segments=[x[0] for x in parts]
@@ -414,9 +414,9 @@ def analyze(service, handle, section, item, check):
             return descriptions(answer),[obj for _,objects in parts for obj in objects]
         if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
             raise ValueError("Unexpected study response fields")
-        objects=_object_rows(answer["objects"],set(indices),visible)
+        objects=_object_rows(answer["depictedPhysicalItems"],set(indices),visible)
         try:
-            row=descriptions({k:v for k,v in answer.items() if k!="objects"})
+            row=descriptions({k:v for k,v in answer.items() if k!="depictedPhysicalItems"})
         except _ContentMissing:
             # Keep the actual captured item/objects and retry only useful
             # content description if the model returned transport prose.
