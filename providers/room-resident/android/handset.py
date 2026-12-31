@@ -209,7 +209,7 @@ def hierarchy(xml, width, height, *, root=None):
             rows[key] = (rank, row)
     if auth_prompt and editable_visible or account_choice and account_identity:return [],True
     ordered = sorted(rows.values(), key=lambda p:(p[0], p[1]["y"], p[1]["x"], p[1]["label"]))
-    return [row for _,row in ordered[:48]], False
+    return [row for _,row in ordered], False
 
 
 def supports_replace(adb):
@@ -295,7 +295,7 @@ def observation(adb, component, png, *, capture=None):
     if not (0 < width <= 16384 and 0 < height <= 16384):
         raise Declined("Invalid display size")
     nodes, sensitive, blocked, focus_window = [], False, "", None
-    room_text=[];scroll_regions=[]
+    room_text=[];scroll_regions=[];hierarchy_complete=False
     if package != APP or (capture and b'password="true"' in capture[3]) or capture:
         try:
             xml = capture[3] if capture else adb("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty", timeout=8)
@@ -303,6 +303,7 @@ def observation(adb, component, png, *, capture=None):
             if capture:focus_window=window_evidence(root,component)
             if package != APP or b'password="true"' in xml:
                 nodes,sensitive=hierarchy(xml,width,height,root=root)
+                hierarchy_complete=bool(capture and not sensitive)
             protection=(focus_window or {}).get("protection")
             if protection:
                 sensitive=True;nodes=[]
@@ -332,6 +333,7 @@ def observation(adb, component, png, *, capture=None):
         result["nativeComponent"]=component
     if room_text and not sensitive and not blocked:
         result["roomVisibleTextFingerprints"]=room_text
+    if hierarchy_complete and not sensitive and not blocked:result["hierarchyComplete"]=True
     if scroll_regions and not sensitive and not blocked:
         result["scrollRegions"]=scroll_regions
     return result

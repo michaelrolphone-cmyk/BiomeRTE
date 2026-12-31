@@ -1,8 +1,0 @@
-{
-  "d1": "DB",
-  "r2": "JOURNAL_ARCHIVE",
-  "project_id": "YOUR_SITE_PROJECT_ID",
-  "capabilities": [
-    "mcp"
-  ]
-}

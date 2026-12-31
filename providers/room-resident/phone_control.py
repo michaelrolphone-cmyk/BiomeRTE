@@ -521,7 +521,9 @@ def observation(data):
     nodes = []
     if name != ROOM and not sensitive:
         if not isinstance(data.get('nodes', []), list): raise ValueError('Expected UI controls')
-        for n in data.get('nodes', [])[:48]:
+        raw_nodes=data.get('nodes', [])
+        full_native=data.get('hierarchyComplete') is True and (data.get('device'),data.get('physical')) in (('play',False),('physical',True)) and data.get('captureState')=='current'
+        for n in raw_nodes if full_native else raw_nodes[:48]:
             if not isinstance(n, dict) or not isinstance(n.get('label'), str): continue
             node=dict(label=n['label'], x=coordinate(n.get('x')), y=coordinate(n.get('y')),
                       editable=bool(n.get('editable')), focused=bool(n.get('focused')))
@@ -606,6 +608,7 @@ def observation(data):
         from android import scroll_regions
         regions=scroll_regions.normalize(data.get('scrollRegions'))
         if regions:result['scrollRegions']=regions
+        if data.get('hierarchyComplete') is True:result['hierarchyComplete']=True
     if name==ROOM and not sensitive and not blocked and (result.get('focusWindow') or {}).get('package')==ROOM and result.get('captureState')=='current':
         raw=data.get('roomVisibleTextFingerprints')
         if isinstance(raw,list):

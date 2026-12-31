@@ -1,9 +1,0 @@
-__pycache__/
-.pytest_cache/
-*.egg-info/
-.venv/
-node_modules/
-.lmstudio/
-dist/
-state/
-*.log

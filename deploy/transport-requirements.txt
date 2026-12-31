@@ -1,2 +1,0 @@
-websocket-client==0.59.0
-six==1.16.0

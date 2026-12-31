@@ -365,16 +365,16 @@ def _contacts(ui, mutual):
     return [row for row,state in _contact_rows(ui) if not mutual or state=='mutual']
 
 
-def _tiles(ui, frame, section):
+def _tiles(ui, frame, section, *, verified_top=None):
     """Native post ID when exposed, otherwise the visible cover and stable label.
 
     Mask view totals and relative dates. Never use a screen position, rank or
     today's view count as identity. A wholly unlabelled, blank cell is pending.
     """
-    if not _active(ui, section):
+    if verified_top is None and not _active(ui, section):
         raise StudyUnavailable('Unverified profile tab')
     from PIL import ImageStat
-    top = _tab(ui, section)['y']
+    top = _tab(ui, section)['y'] if verified_top is None else verified_top
     cells = []
     with Image.open(io.BytesIO(frame)) as image:
         for n in ui['nodes']:
@@ -406,6 +406,16 @@ def _tiles(ui, frame, section):
     return sorted(cells, key=lambda row:(row[1]['y'], row[1]['x']))
 
 
+def _visual_posts_top(ui,frame,handle,evidence):
+    if not isinstance(evidence,dict) or evidence.get('handle')!=handle or _header(ui) not in (None,handle):
+        return None
+    if ui.get('package') not in PACKAGES or not _eligible(ui) or not frame:return None
+    from android import interaction_proof
+    coord=evidence.get('point');proof=evidence.get('proof')
+    if not isinstance(coord,dict) or interaction_proof.verify(proof,ui,frame,'tap',coord).get('status')!='verified':return None
+    return coord['y']
+
+
 def _readonly_profile_point(ui,frame,binding):
     if not isinstance(binding,dict) or not frame:return None
     section=binding.get('section');handle=binding.get('handle')
@@ -414,8 +424,10 @@ def _readonly_profile_point(ui,frame,binding):
         if _header(ui)!=handle:return None
         node=_tab(ui,section)
     elif binding.get('kind')=='tile':
-        if _header(ui) not in (None,handle) or not _active(ui,section):return None
-        node=_one(n for key,n,_ in _tiles(ui,frame,section) if key==binding.get('key'))
+        if _header(ui) not in (None,handle):return None
+        top=_visual_posts_top(ui,frame,handle,binding.get('visualPosts')) if section=='posts' else None
+        if top is None and not _active(ui,section):return None
+        node=_one(n for key,n,_ in _tiles(ui,frame,section,verified_top=top) if key==binding.get('key'))
     else:return None
     if not node or node.get('editable'):return None
     data=dict(x=node['x'],y=node['y'])
@@ -582,6 +594,7 @@ class Browser:
         self.last_pair = None
         self.link_attempts=set()
         self.verified_links=set()
+        self.visual_posts=None
 
     def _read(self, *, newer=False, receipt=None, timeout=15):
         """Read controls and JPEG together, never from the separate owner preview."""
@@ -891,6 +904,39 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             pair = self._wait(self._tap(pair[0], friends), lambda v:_active(v,'friends'))
         return pair
 
+    def _section_top(self,ui,section,subject):
+        if _active(ui,section):return _tab(ui,section)['y']
+        if section!='posts' or not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):return None
+        return _visual_posts_top(ui,self.last_pair[2],subject,self.visual_posts)
+
+    def _observe_default_posts(self,pair,handle):
+        ui,frame=pair
+        if _header(ui)!=handle:return None
+        import brain
+        import tiktok_study_notes as notes
+        from android import interaction_proof
+        box_schema=notes._object({k:dict(type='number',minimum=0,maximum=1) for k in ('x1','y1','x2','y2')})
+        schema=notes._object(dict(selected=dict(type='string',enum=['posts','unknown']),box=box_schema))
+        answer=notes._ask(self.service,self.check,brain.read_config(self.service.data),
+            'Inspect this actual current TikTok profile screenshot. Identify only whether the Posts/video grid tab is visibly selected (grid icon and selected underline/highlight), not a repost, likes, or relationship control. If unsure return unknown. Give the normalized visible selected tab icon rectangle, top-left origin. Do not guess a coordinate or use another screen.',
+            dict(field='selected default profile tab',exactProfile=handle),schema,[_url(frame)],lane='tiktok-study-navigation')
+        if not isinstance(answer,dict) or answer.get('selected')!='posts':return None
+        box=answer.get('box')
+        if not isinstance(box,dict) or not all(isinstance(box.get(k),(int,float)) and 0<=box[k]<=1 for k in ('x1','y1','x2','y2')):return None
+        point=dict(x=round(500*(box['x1']+box['x2'])),y=round(500*(box['y1']+box['y2'])))
+        stats=_following(ui)
+        if not (stats and box['x1']<box['x2'] and box['y1']<box['y2'] and stats['y']<point['y']):return None
+        # Actual visible native grid geometry must be below this visual
+        # selected tab; no synthetic tile or guessed coordinates.
+        if not _tiles(ui,frame,'posts',verified_top=point['y']):return None
+        proof=interaction_proof.create(ui,frame,'tap',point,boxes=[box])
+        if not proof:return None
+        evidence=dict(handle=handle,point=point,proof=proof)
+        fresh=self._read()
+        if _header(fresh[0])!=handle or _visual_posts_top(fresh[0],fresh[1],handle,evidence) is None:return None
+        self.visual_posts=evidence
+        return fresh
+
     def _pages(self, pair, section, *, mutual=False, subject=None, known=()):
         """Re-anchor every item on the current viewport after back or analysis.
 
@@ -900,15 +946,15 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         def active(v):
             if section in TABS and _header(v) not in (None, subject):
                 raise StudyUnavailable('Returned to a different account')
-            return _active(v, section) or mutual and _active(v,'friends')
+            return self._section_top(v,section,subject) is not None if section in TABS else (_active(v,section) or mutual and _active(v,'friends'))
 
         def entries(snapshot):
             ui, frame = snapshot
             if section in ROWS:
                 return _contacts(ui, False)
-            return _tiles(ui, frame, section)
+            return _tiles(ui,frame,section,verified_top=self._section_top(ui,section,subject))
 
-        seen, previous, stalled, partial = set(), None, 0, False
+        seen, previous, stalled, partial = set(), None, 0, set()
         while True:
             self.check()
             pair = self._wait(pair, active)
@@ -921,13 +967,15 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             keys = [row[0] for row in rows if row[0]]
             if not keys:
                 raise StudyUnavailable('No identifiable list entries or explicit empty marker')
-            # The standard bridge caps a frame at 48 controls. Never certify
-            # exhaustive coverage from a potentially truncated observation.
-            if len(ui['nodes']) >= 48 or len(rows) != len(set(keys)):
-                partial = True
+            # A legacy bridge may have truncated actual measured controls.
+            # The new complete native hierarchy is not bounded by model
+            # projection size; duplicate/unidentified tiles still are gaps.
+            if not ui.get('hierarchyComplete') and len(ui['nodes'])>=48:
+                partial.add('legacy native hierarchy truncated')
+            if len(rows)!=len(set(keys)):partial.add('unidentified or duplicate visible items')
             viewport = [(k,n['y']) for k,n,_ in rows]
             if previous and not set(keys).intersection(k for k,_ in previous):
-                partial = True
+                partial.add('adjacent viewport has no shared item anchor')
             stalled = stalled + 1 if previous == viewport else 0
             previous = viewport
             confirmed = {k for k,_,_ in _contacts(ui, True)} if mutual else set()
@@ -938,11 +986,11 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 seen.add(key)
                 if mutual and key not in confirmed:
                     state=_one(state for row,state in _contact_rows(ui) if row[0]==key)
-                    partial |= state=='unverified'
+                    if state=='unverified':partial.add('mutual relationship unverified')
                     continue
                 current = _one(row for row in current_rows if row[0] == key)
                 if not current or mutual and current not in _contacts(pair[0], True):
-                    partial = True
+                    partial.add('visible item changed before opening')
                     continue
                 yield pair, current
                 pair = self._wait(self._read(), active)
@@ -956,16 +1004,16 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             region = max(regions, key=lambda r:r['bounds'][1], default={})
             actions = set(region.get('nativeActions', ()))
             forward = bool(actions.intersection(('forward','down')))
-            if (any(END.fullmatch(v) for v in names)
-                    or not forward and (actions.intersection(('up','backward')) or stalled >= 2)):
+            if any(END.fullmatch(v) for v in names) or not forward and actions.intersection(('up','backward')):
                 if partial:
-                    raise StudyUnavailable('Incomplete list evidence')
+                    raise StudyUnavailable('Incomplete list evidence: '+'; '.join(sorted(partial)))
                 return
             if stalled >= 2:
-                raise StudyUnavailable('Android list stalled before native end')
+                raise StudyUnavailable('Android list stalled without verified native end')
             # Deliberately short, overlapping scrolls. Stop if the app flings
             # past an entire page without a common anchor.
-            top = _tab(ui, 'friends' if mutual and _active(ui,'friends') else section)['y']
+            top = self._section_top(ui,section,subject) if section in TABS else _tab(ui,'friends' if mutual and _active(ui,'friends') else section)['y']
+            if top is None:raise StudyUnavailable('Current selected profile tab evidence unavailable')
             l,t,r,b = region.get('bounds', (0,top,1000,920))
             t = max(top,t)
             if b - t < 120:
@@ -1185,7 +1233,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         except StudyUnavailable as exc:
             if not str(exc).startswith('Ambiguous measured navigation target'):raise
         binding=dict(kind='tab' if key is None else 'tile',handle=handle,section=section)
-        if key is not None:binding['key']=key
+        if key is not None:
+            binding['key']=key
+            if section=='posts' and self.visual_posts:binding['visualPosts']=self.visual_posts
         data=_readonly_profile_point(ui,frame,binding)
         if not data:raise StudyUnavailable('Measured '+binding['kind']+' target unavailable')
         return self._send(ui,'tap',readonly_navigation=binding,**data)
@@ -1198,8 +1248,12 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if section == 'following':
             pair = self._list(ui)
         elif not _active(ui,section):
-            pair = self._wait(self._tap_readonly_profile(pair,handle,section,_tab(ui,section)),
-                              lambda v:_active(v,section))
+            visual=self._observe_default_posts(pair,handle) if section=='posts' else None
+            if visual:pair=visual
+            else:
+                tab=_tab(ui,section)
+                if not tab:raise StudyUnavailable('No measured '+section+' profile tab; visibility unverified')
+                pair=self._wait(self._tap_readonly_profile(pair,handle,section,tab),lambda v:_active(v,section))
         incomplete = False
         for page, (key,node,followed) in self._pages(pair, section, subject=handle, known=known):
             opened = (self._tap_readonly_profile(page,handle,section,node,key=key)
@@ -1226,7 +1280,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 incomplete = True
                 item = None
             # Return before Qwen starts. No video loops while it is analyzing.
-            self._wait(self._send(profile,'back'),lambda v:_active(v,section))
+            self._wait(self._send(profile,'back'),lambda v:self._section_top(v,section,handle) is not None if section in TABS else _active(v,section))
             if item:
                 from pathlib import Path
                 import tiktok_study_audio as audio

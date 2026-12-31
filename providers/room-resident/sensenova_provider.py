@@ -73,7 +73,7 @@ def _state(observation):
     ui=observation.get("android") or {}
     state["android"]={k:deepcopy(ui[k]) for k in ("package","device","online","blocked","sensitive","observedAt","observationAgeSeconds") if k in ui}
     if not (ui.get("sensitive") or ui.get("blocked")):
-        state["android"]["controls"]=[{k:node[k] for k in ("label","hint","x","y","bounds","clickable","editable","focused","checked","selected","editorState","textUnits") if k in node} for node in ui.get("nodes",[])]
+        state["android"]["controls"]=[{k:node[k] for k in ("label","hint","x","y","bounds","clickable","editable","focused","checked","selected","editorState","textUnits") if k in node} for node in ui.get("nodes",[])[:48]]
     turns=observation.get("roomTurns") or {}
     state["roomTurns"]={k:deepcopy(turns[k]) for k in ("latestOwnerMessageId","latestCoachMessageId","latestResidentMessageId","perceivedThroughId","incomingAfterLastResidentMessage") if k in turns}
     return state

@@ -1,3 +1,0 @@
-# Awake idle numerical recovery
-
-Exact runtime side: `b59238c312860356dd2293f7537a02053eaff489`. See [manifest](benchmarks/results/awake-idle-recovery-manifest-20261230.json). Canonical divergent runtime files remain unchanged. The earlier real native wardrobe requests each exhausted ~56 seconds of computation, with no accepted interval and retained parent; the awake passive proposal clock prevented the existing paused-only recovery latch. This exact side keys recovery to the actual durable boundary and real physical dependencies, preserves independent material work and does not claim a new clock or action. The current actual helper input passed; the integrated recovery itself must be verified following separately authorized renderer activation.
