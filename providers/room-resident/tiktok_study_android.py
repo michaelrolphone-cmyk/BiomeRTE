@@ -572,6 +572,50 @@ def _readonly_profile_point(ui,frame,binding):
     return data if android.resident_effect_safe(ui,'tap',data) else None
 
 
+def _visual_seek_clock(ui,frame):
+    """Measured visible playback fraction from an actual native SeekBar.
+
+    A progress label is not guaranteed on every player. Never tap or scrub
+    to reveal it; require a real native horizontal region and a visible,
+    coherent two-plateau track in the paired frame.
+    """
+    if not frame:return None
+    region=_one(r for r in ui.get('scrollRegions',())
+                if str(r.get('label','')).casefold()=='seekbar'
+                and set(r.get('nativeActions',())).intersection(('forward','backward')))
+    if not region:return None
+    bounds=region.get('bounds')
+    if not isinstance(bounds,(list,tuple)) or len(bounds)!=4:return None
+    with Image.open(io.BytesIO(frame)) as original:
+        im=original.convert('L');w,h=im.size
+        x0,y0,x1,y1=[round(v*d/1000) for v,d in zip(bounds,(w,h,w,h))]
+        if not (0<=x0<x1<=w and 0<=y0<y1<=h and x1-x0>y1-y0):return None
+        n=x1-x0;middle=(y0+y1)//2;half=max(2,(y1-y0)//6);pix=im.load()
+        rows=[]
+        margin=max(2,n//100)
+        if n<=2*margin:return None
+        for y in range(max(y0,middle-half),min(y1,middle+half+1)):
+            sums=[0];squares=[0]
+            for x in range(x0,x1):
+                v=pix[x,y];sums.append(sums[-1]+v);squares.append(squares[-1]+v*v)
+            def variance(a,b):
+                return max(0.,squares[b]-squares[a]-(sums[b]-sums[a])**2/(b-a))
+            split=min(range(margin,n-margin+1),key=lambda j:variance(0,j)+variance(j,n))
+            left=sums[split]/split;right=(sums[n]-sums[split])/(n-split)
+            contrast=abs(left-right);error=(variance(0,split)+variance(split,n))/n
+            # Track separation must dominate actual residual pixel noise.
+            # Adjacent native-track rows independently corroborate the
+            # same boundary, rather than accepting a video-edge artifact.
+            if contrast>=16 and error*16<=contrast*contrast:
+                rows.append((y,split,error))
+        tolerance=max(1,round(n*.003))
+        pairs=[(a[2]+b[2],(a[1]+b[1])/2) for a in rows for b in rows
+               if b[0]==a[0]+1 and abs(a[1]-b[1])<=tolerance]
+        if not pairs:return None
+        _,split=min(pairs)
+        return round(1000*split/n),1000
+
+
 def _clock(ui):
     for n in ui['nodes']:
         match = re.fullmatch(r'(?:playback |video )?(?:progress[,:]? )?(\d+):([0-5]\d)\s*(?:/|of)\s*(\d+):([0-5]\d)', _label(n))
@@ -661,6 +705,7 @@ class _Playback:
         self.match = 0
         self.clock = None
         self.clock_progress=False
+        self.using_visual_clock=False
         self.visual_history=[]
 
     def feed(self, stamp, frame, clock):
@@ -682,10 +727,13 @@ class _Playback:
             if previous and previous[1] == clock[1] and previous[0] != clock[0]:
                 self.clock_progress=True
                 self.moved = stamp
-                if previous[0] > clock[0] and previous[0] >= clock[1]*.75:
+                # A genuine end-to-start reset is large, unlike small
+                # pixel quantization or clock jitter on a visible seekbar.
+                if (previous[0]>=clock[1]*.75 and clock[0]<=clock[1]*.25
+                        and previous[0]-clock[0]>=clock[1]*.5):
                     if self.near_start and len(self.frames) > 1:
                         return 'playback clock loop'
-                    self.near_start = True
+                    self.near_start = clock[0]<=max(1,clock[1]*.05)
                     self.start, self.frames = stamp, [(stamp,frame)]
                 if self.near_start and previous[0] < clock[0] == clock[1]:
                     return 'playback clock end'
@@ -1402,7 +1450,12 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 if ui['package'] not in PACKAGES or not movie or movie[0] != identity:
                     raise StudyUnavailable('Player identity changed')
                 stamp=ui['capturedAt']
-                evidence = playback.feed(stamp, frame, _clock(ui))
+                visual_clock=_visual_seek_clock(ui,frame)
+                if visual_clock is not None:playback.using_visual_clock=True
+                # Retain the same clock scale across momentary endpoint
+                # occlusion; never mix visual fractions with native seconds.
+                clock=visual_clock if playback.using_visual_clock else _clock(ui)
+                evidence = playback.feed(stamp, frame, clock)
                 # Retain visible text only at actually retained frames, including
                 # changing captions. They are screen labels, never a transcript.
                 visible[stamp]=movie[1]
