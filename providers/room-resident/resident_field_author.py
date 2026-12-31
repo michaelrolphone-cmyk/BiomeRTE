@@ -202,7 +202,9 @@ def _generate(service, request, config, execution, ticket, interrupted, diagnost
     diagnostic["stage"]="native-slot"
     import brain
     ctl = service.quinn_controller
-    slot, headers = brain.model_access(config)
+    # Native host admission already supports exact-ticket priority. Use it
+    # only for this still-active bound field, not unrelated resident calls.
+    slot, headers = brain.model_access(dict(config,inference_priority=lambda: not interrupted()))
     with slot as instance:
         diagnostic["stage"]="native-lane"
         ctl.native_enter(execution, ticket, instance,
@@ -221,7 +223,7 @@ def _generate(service, request, config, execution, ticket, interrupted, diagnost
                           strict=execution["explicit"])
             diagnostic["stage"]="shared-cache"
             with service.thought_budget.reserve(lane, capacity, prompt, wanted,
-                                               protect_reasoning=True, **limits) as allowed:
+                                               protect_reasoning=True, field_operation=request['operationId'], **limits) as allowed:
                 diagnostic["stage"]="wire-preparation"
                 if execution["explicit"]:
                     body = quinn_config.lane_wire(body, row, prompt_tokens=prompt, actual_context=capacity)

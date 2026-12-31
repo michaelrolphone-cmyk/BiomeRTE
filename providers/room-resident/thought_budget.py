@@ -71,11 +71,12 @@ def _tokenize(args):
 
 
 class SharedContext:
-    """Conservative actual token reservations, not task or action priority.
+    """Conservative actual token reservations and owner-selected admission.
 
-    Do not assume that two prompts share native KV cells. The quick thought's
-    measured footprint is kept available if possible; other requests wait only
-    when actual cache accounting says they cannot fit. No elapsed deadline.
+    Do not assume that two prompts share native KV cells. An active, exact
+    field request has priority over queued background thoughts; granted
+    reservations remain intact. The quick thought's measured footprint is
+    kept available when not superseded by that pending field. No deadline.
     """
     def __init__(self,publish,stop,caption_priority=None):
         self.publish=publish;self.stop=stop;self.cv=threading.Condition()
@@ -118,13 +119,15 @@ class SharedContext:
             allocated=min(wanted,space-base,limit-base)
             if strict and allocated<wanted:return None
             if allocated<wanted and other and wanted<=capacity-fast-base:return None
+            field=self.active[lane].get('fieldOperationId')
             self.active[lane]=dict(prompt=prompt,reasoning=allocated,requested=wanted,protectReasoning=protected,
                                    answerReserve=answer,laneContext=limit,total=base+allocated,state='generating')
+            if field:self.active[lane]['fieldOperationId']=field
             self.publish(self.snapshot());self.cv.notify_all()
             return allocated
 
     @contextlib.contextmanager
-    def reserve(self,lane,capacity,prompt,wanted,*,protect_reasoning=False,lane_context=None,answer_reserve=None,strict=False):
+    def reserve(self,lane,capacity,prompt,wanted,*,protect_reasoning=False,lane_context=None,answer_reserve=None,strict=False,field_operation=None):
         # Default answer space is a reservation, never a hidden output cap.
         answer=FINAL_RESERVE if answer_reserve is None else answer_reserve
         limit=min(capacity,lane_context) if lane_context is not None else capacity
@@ -137,6 +140,7 @@ class SharedContext:
             self.capacity=capacity
             if lane==1:self.quick_need=base
             self.waiting[lane]=dict(prompt=prompt,requested=wanted,protectReasoning=protect_reasoning,state='waiting for shared cache')
+            if field_operation:self.waiting[lane]['fieldOperationId']=field_operation
             self.publish(self.snapshot());self.cv.notify_all()
             try:
                 while True:
@@ -148,10 +152,15 @@ class SharedContext:
                     # granted thought. Hold only new admissions while the
                     # running thoughts drain; then captioning owns capacity.
                     blocked=priority and (lane!='training-caption' or any(k!='training-caption' for k in self.active))
-                    state='waiting for caption priority' if blocked else 'waiting for shared cache'
+                    # Only this exact bound field gets the owner-approved
+                    # next-cache admission preference. Existing explicit
+                    # caption priority and all active reservations stay intact.
+                    first_field=next((k for k,v in self.waiting.items() if v.get('fieldOperationId')),None)
+                    field_wait=(first_field is not None and first_field!=lane and lane!='training-caption')
+                    state=('waiting for caption priority' if blocked else 'waiting for active field' if field_wait else 'waiting for shared cache')
                     if self.waiting[lane]['state']!=state:
                         self.waiting[lane]['state']=state;self.publish(self.snapshot())
-                    if blocked:self.cv.wait(.3);continue
+                    if blocked or field_wait:self.cv.wait(.3);continue
                     remaining=self.capacity-sum(v['total'] for v in self.active.values())
                     # Reserve room for a measured rapid thought even if it
                     # is between calls. Don't create a deadlock if a large
@@ -163,7 +172,7 @@ class SharedContext:
                     if protect_reasoning:
                         # FIFO for the resident lanes. A stream of small
                         # admissions must not starve an older, larger request.
-                        first=next((k for k,v in self.waiting.items() if v.get('protectReasoning')),lane)
+                        first=(first_field if field_operation else next((k for k,v in self.waiting.items() if v.get('protectReasoning')),lane))
                         if first!=lane or remaining < min(capacity,base+wanted):
                             self.cv.wait(.3);continue
                         fast=0
@@ -178,6 +187,7 @@ class SharedContext:
                             self.cv.wait(.3);continue
                         self.active[lane]=dict(prompt=prompt,reasoning=allocated,requested=wanted,protectReasoning=protect_reasoning,
                                                answerReserve=answer,laneContext=limit,total=base+allocated,state='generating')
+                        if field_operation:self.active[lane]['fieldOperationId']=field_operation
                         self.waiting.pop(lane,None);self.publish(self.snapshot())
                         break
                     self.cv.wait(.3)

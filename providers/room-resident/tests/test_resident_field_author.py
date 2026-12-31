@@ -194,6 +194,30 @@ class FieldAuthor(unittest.TestCase):
                              [("field:editor-search", "chosen", 1, "authored")])
             self.assertNotIn("🍋", json.dumps(svc.brain, ensure_ascii=False))
 
+    def test_exact_active_field_passes_native_ticket_and_cache_priority(self):
+        with isolated() as svc:
+            req=example()
+            native=brain.model_access
+            cancelled=threading.Event()
+            def access(config):
+                self.assertTrue(callable(config["inference_priority"]))
+                self.assertTrue(config["inference_priority"]())
+                return native(config)
+            def complete(body,headers):
+                active=svc.thought_budget.snapshot()["active"]
+                self.assertEqual([row.get("fieldOperationId") for row in active.values()],[req["operationId"]])
+                self.assertEqual(next(iter(active.values()))["reasoning"],body["thinking_budget_tokens"])
+                return response()
+            with patch.object(brain,"model_access",side_effect=access) as slot, \
+                 patch.object(thought_budget,"measure",return_value=(32768,1000)), \
+                 patch.object(brain,"_complete",side_effect=complete):
+                result=author.author(svc,req,cancelled.is_set)
+            self.assertEqual(result["status"],"authored")
+            callback=slot.call_args.args[0]["inference_priority"]
+            cancelled.set()
+            self.assertFalse(callback())
+            self.assertEqual(svc.thought_budget.snapshot()["reserved"],0)
+
     def test_general_reasoning_sampling_in_actual_field_payload(self):
         with isolated() as svc:
             req=example()
