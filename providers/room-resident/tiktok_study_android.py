@@ -825,32 +825,43 @@ class Browser:
         return observed(pair[0],_relationship(pair[0],handle)[0])
 
     def _watch(self, pair, key):
+        import tiktok_study_audio as audio
         ui, frame = self._wait(pair, _movie)
         identity, text = _movie(ui)
-        playback = _Playback(ui['capturedAt']);visible={}
-        while True:
-            self.check()
-            _guard(ui)
-            movie = _movie(ui)
-            if ui['package'] not in PACKAGES or not movie or movie[0] != identity:
-                raise StudyUnavailable('Player identity changed')
-            stamp=ui['capturedAt']
-            evidence = playback.feed(stamp, frame, _clock(ui))
-            # Retain visible text only at actually retained frames, including
-            # changing captions. They are screen labels, never a transcript.
-            visible[stamp]=movie[1]
-            visible={t:visible[t] for t,_ in playback.frames if t in visible}
-            if evidence:
-                sources=[dict(index=i,capturedAt=t,offsetSeconds=t-playback.start,
-                              sha256=hashlib.sha256(jpeg).hexdigest())
-                         for i,(t,jpeg) in enumerate(playback.frames)]
-                captions=[dict(frame=i,text=visible[t]) for i,(t,_) in enumerate(playback.frames) if t in visible]
-                return ui, dict(key=key, text=text, frames=[_url(jpeg) for _,jpeg in playback.frames],
-                                frameSources=sources,visibleTextSamples=captions,
-                                audio=dict(status='unavailable',reason='no paired digital speech source'),
-                                playback=evidence, watchedSeconds=round(playback.last-playback.start,3),
-                                capturedAt=playback.start)
-            ui, frame = self._read(newer=True)
+        playback = _Playback(ui['capturedAt']); visible={}
+        audio_id=hashlib.sha256(repr((key,identity,self.bridge,self.session)).encode()).hexdigest()
+        capture=audio.start_for_study(self.service,ui,audio_id)
+        try:
+            while True:
+                self.check()
+                _guard(ui)
+                movie = _movie(ui)
+                if ui['package'] not in PACKAGES or not movie or movie[0] != identity:
+                    raise StudyUnavailable('Player identity changed')
+                stamp=ui['capturedAt']
+                evidence = playback.feed(stamp, frame, _clock(ui))
+                # Retain visible text only at actually retained frames, including
+                # changing captions. They are screen labels, never a transcript.
+                visible[stamp]=movie[1]
+                visible={t:visible[t] for t,_ in playback.frames if t in visible}
+                if evidence:
+                    sources=[dict(index=i,capturedAt=t,offsetSeconds=t-playback.start,
+                                  sha256=hashlib.sha256(jpeg).hexdigest())
+                             for i,(t,jpeg) in enumerate(playback.frames)]
+                    captions=[dict(frame=i,text=visible[t]) for i,(t,_) in enumerate(playback.frames) if t in visible]
+                    # Close the actual app-scoped stream before leaving this
+                    # verified player. Raw PCM is transient until after Back.
+                    received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last) if capture else None
+                    capture=None
+                    return ui, dict(key=key, text=text, frames=[_url(jpeg) for _,jpeg in playback.frames],
+                                    frameSources=sources,visibleTextSamples=captions,
+                                    audio=dict(status='unavailable',reason='no paired digital speech source'),
+                                    _audioCapture=received,audioIdentity=audio_id,audioClipEnd=playback.last,
+                                    playback=evidence, watchedSeconds=round(playback.last-playback.start,3),
+                                    capturedAt=playback.start)
+                ui, frame = self._read(newer=True)
+        finally:
+            if capture: capture.stop(valid=False)
 
     def items(self, handle, section, known, *, requested=False):
         if not re.fullmatch(HANDLE, handle) or section not in (*TABS,'following'):
@@ -888,6 +899,14 @@ class Browser:
             # Return before Qwen starts. No video loops while it is analyzing.
             self._wait(self._send(profile,'back'),lambda v:_active(v,section))
             if item:
+                from pathlib import Path
+                import tiktok_study_audio as audio
+                captured=item.pop('_audioCapture',None)
+                if captured is not None:
+                    # Do not keep looping the clip while local ASR or Qwen
+                    # works. The transient returned speech is never a note.
+                    self.check()
+                    item['audio']=audio.transcribe(captured,Path.home()/'.local/share/biome-room/auxiliary-speech/v1.9.6',self.check)
                 yield item
         if incomplete:
             raise StudyUnavailable('One or more items could not be fully observed')

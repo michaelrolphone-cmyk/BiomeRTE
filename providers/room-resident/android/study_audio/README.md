@@ -17,8 +17,10 @@ opened by the owner with package, socket, token. Android will request Record
 Audio if absent, then present the standard MediaProjection capture permission
 dialog. Select consent only if desired; the helper does not create a virtual
 display or capture screen pixels. User/system can stop the foreground service.
-Set up exact-device ADB forward to that socket and retain token, UID, device
-identity and local forwarded port privately. No secret in repository or logs.
+Use the owner-only owner_setup.py with exact APK digest and serial; it creates the
+forward and mode-0600 config containing exact device, package UID, ADB path and token.
+For production use the Room data directory tiktok-study-audio.json. No secret in
+repository or logs.
 
 Protocol: authenticated 64-character ASCII token; 24-byte big-endian RSA1
 header (magic, UID, rate, channels, Android elapsed real time ns). PCM blocks:
@@ -44,7 +46,10 @@ Remaining actual qualification, before enabling profiler: issue no live consent
 until owner coordinates; verify app-scoped capture on an original neutral
 speech fixture with expected UID; verify panel OFF and DND unchanged and no
 other-app playback is captured; verify actual consent+source identity, then
-wire host PlaybackCapture to _watch's matched player lifetime (including stop
-on every exit) and transient speech metadata to analysis, without retaining
-verbatim transcript. Do not activate before these tests. The existing profiler
-currently continues to report audio unavailable.
+activate the already staged runtime hook. It starts only on matched player and
+verified same-device/UID consent, stops on every exit before Back, processes speech
+after Back, and joins timed paraphrased semantic evidence (not raw transcript) to
+notes. Without actual consent/audio it explicitly reports unavailable. The neutral
+local 5.42s original speech through the same real classifier+ASR and source
+projection took 2.93s; semantic fact shape used a stub (no live model request).
+No live activation or physical Android qualification yet.

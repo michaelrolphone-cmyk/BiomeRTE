@@ -8,6 +8,9 @@ import json
 import os
 import socket
 import struct
+import stat
+import re
+import math
 import subprocess
 import tempfile
 import threading
@@ -46,6 +49,7 @@ class PlaybackCapture:
         self.closed = False
         self.error = None
         self.pcm = bytearray()
+        self.blocks = []
         self.first_device_time = self.last_device_time = None
         self.sock = socket.create_connection(("127.0.0.1", config["port"]),timeout=4)
         self.sock.sendall(config["token"].encode("ascii"))
@@ -66,11 +70,13 @@ class PlaybackCapture:
                         raise ValueError("device audio clock reversed")
                     if self.first_device_time is None: self.first_device_time=timestamp
                     self.last_device_time=timestamp
+                received=time.time()
+                self.blocks.append((len(self.pcm),len(chunk),received-count/48000,received,frame,timestamp))
                 self.pcm.extend(chunk)
         except (OSError,EOFError,ValueError) as exc:
             if not self.closed: self.error = type(exc).__name__
 
-    def stop(self, *, valid=False):
+    def stop(self, *, valid=False, clip_start=None, clip_end=None):
         self.closed=True
         try:self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:pass
@@ -80,9 +86,50 @@ class PlaybackCapture:
         if not valid or self.worker.is_alive() or self.error or not self.pcm:
             self.pcm.clear()
             return None
-        pcm=bytes(self.pcm);self.pcm.clear()
-        return dict(pcm=pcm,started=self.started,ended=ended,deviceAudioFirstNS=self.first_device_time,
-                    deviceAudioLastNS=self.last_device_time,identity=self.identity)
+        # Keep whole received blocks within the retained visual clip. The
+        # receiver clock estimate is explicit, not Android's media playhead.
+        selected=[b for b in self.blocks if (clip_start is None or b[2]>=clip_start)
+                  and (clip_end is None or b[3]<=clip_end)]
+        if not selected:
+            self.pcm.clear();return None
+        first,last=selected[0],selected[-1]
+        if sum(b[1] for b in selected)!=last[0]+last[1]-first[0]:
+            self.pcm.clear();return None
+        pcm=bytes(self.pcm[first[0]:last[0]+last[1]])
+        self.pcm.clear();self.blocks.clear()
+        return dict(pcm=pcm,started=first[2],ended=last[3],
+                    deviceAudioFirstNS=first[5] if first[5]>=0 else None,
+                    deviceAudioLastNS=last[5] if last[5]>=0 else None,
+                    identity=self.identity,timing="host-receive estimate; not exact media timestamps")
+
+def start_for_study(service, ui, identity):
+    """Verify the owner-only consent config against the actual sole USB and UID."""
+    if (ui.get("device"),ui.get("physical"))!=("physical",True):
+        return None
+    data=getattr(service,"data",None)
+    if data is None:return None
+    path=Path(data)/"tiktok-study-audio.json"
+    try:
+        st=path.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode & 0o077 or path.is_symlink():
+            return None
+        config=json.loads(path.read_text())
+        if config.get("helper")!="org.biomerte.room.studyaudio" or config.get("package")!=ui.get("package"):
+            return None
+        adb=Path(config["adb"])
+        if not adb.is_file():return None
+        def run(*args):
+            return subprocess.run([str(adb),*args],capture_output=True,text=True,check=True,timeout=4).stdout.strip()
+        if run("-d","get-serialno")!=config["serial"]:
+            return None
+        package=config["package"]
+        rows=run("-s",config["serial"],"shell","pm","list","packages","-U",package).splitlines()
+        matches=[re.fullmatch(r"package:"+re.escape(package)+r" uid:(\d+)",line.strip()) for line in rows]
+        uid=[int(x.group(1)) for x in matches if x]
+        if uid!=[config["uid"]]:return None
+        return PlaybackCapture(config,package,identity)
+    except (OSError,ValueError,KeyError,subprocess.SubprocessError):
+        return None
 
 def _speech_spans(windows):
     # Use only positive, clearly dominant speech support. Do not transcribe
@@ -107,8 +154,11 @@ def transcribe(capture, tools_dir, check=lambda:None):
     p=Path(tools_dir);check()
     with tempfile.TemporaryDirectory(prefix="room-study-speech-") as t:
         t=Path(t);wavepath=t/"playback.wav"
+        pcm=capture.pop("pcm")
+        capture["pcmDurationSeconds"]=len(pcm)/96000
         with wave.open(str(wavepath),"wb") as w:
-            w.setparams((1,2,48000,0,"NONE",""));w.writeframes(capture.pop("pcm"))
+            w.setparams((1,2,48000,0,"NONE",""));w.writeframes(pcm)
+        del pcm
         try:
             result=subprocess.run([str(p/"sound-classifier"),str(wavepath)],capture_output=True,text=True,check=True,timeout=45)
             spans=_speech_spans(json.loads(result.stdout)["windows"])
@@ -128,7 +178,9 @@ def transcribe(capture, tools_dir, check=lambda:None):
                     "--no-gpu","-t","2","-l","auto","-oj","-of",str(out)],capture_output=True,check=True,timeout=90)
                 for item in json.loads(out.with_suffix(".json").read_text()).get("transcription",[]):
                     offsets=item["offsets"];words=item["text"].strip()
-                    if words:text.append(dict(startSeconds=a+offsets["from"]/1000,endSeconds=a+offsets["to"]/1000,text=words))
+                    start=a+offsets["from"]/1000;end=min(b,a+offsets["to"]/1000)
+                    if words and math.isfinite(start) and math.isfinite(end) and a<=start<end:
+                        text.append(dict(startSeconds=start,endSeconds=end,text=words))
                 for file in (segment,native,out.with_suffix(".json")):file.unlink(missing_ok=True)
         except (OSError,ValueError,KeyError,subprocess.SubprocessError):
             return dict(status="unavailable",reason="local speech processing failed")

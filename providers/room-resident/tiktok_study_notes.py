@@ -56,7 +56,7 @@ For a directly evidenced ownership statement only, give its exact brief
 visible-text excerpt as ownershipClaim; otherwise leave it empty. A claim
 in any video is not independently verified ownership of the studied account."""
 COMPACT = RULES + """
-Condense this section into a brief profile overview. Keep only supported
+Condense this section into a brief profile overview. Where speech interpretation is available, use its tentative themes as speech evidence separate from visual observations. Keep only supported
 themes. Retain uncertainty, conflicting signals and exceptions. Avoid claims
 about frequency or intent. For each theme supply one short tentative sentence
 and up to four supporting original note ids from its available sources.
@@ -191,6 +191,84 @@ def _object_rows(rows, indices, visible):
     return out
 
 
+def _speech_source(item,section):
+    """Project only source-bound local ASR; keep words out of durable facts."""
+    if section=="following":return dict(status="not-applicable"),[]
+    raw=item.get("audio")
+    unavailable=dict(status="unavailable",reason="no paired digital speech source")
+    if not isinstance(raw,dict):return unavailable,[]
+    if raw.get("status")!="speech":
+        reason=raw.get("reason")
+        if isinstance(reason,str):unavailable["reason"]=reason
+        return unavailable,[]
+    if (raw.get("source")!="app-uid-media-playback/local-asr" or
+            not isinstance(raw.get("identity"),str) or len(raw["identity"])!=64 or
+            raw["identity"]!=item.get("audioIdentity") or
+            raw.get("timing")!="host-receive estimate; not exact media timestamps"):
+        return unavailable,[]
+    start,end,clip_start,clip_end=(raw.get("started"),raw.get("ended"),item.get("capturedAt"),item.get("audioClipEnd"))
+    if (not all(type(v) in (int,float) and math.isfinite(v) for v in (start,end,clip_start,clip_end))
+            or not clip_start<=start<end<=clip_end):
+        return unavailable,[]
+    duration=raw.get("pcmDurationSeconds")
+    if type(duration) not in (int,float) or not math.isfinite(duration) or duration<=0:return unavailable,[]
+    rows=raw.get("segments")
+    if not isinstance(rows,list):return unavailable,[]
+    segments=[]
+    for row in rows:
+        if not isinstance(row,dict):continue
+        a,b,text=row.get("startSeconds"),row.get("endSeconds"),row.get("text")
+        if (type(a) not in (int,float) or type(b) not in (int,float) or not math.isfinite(a)
+                or not math.isfinite(b) or not 0<=a<b<=duration or not isinstance(text,str) or not text.strip()):
+            continue
+        # ASR offsets are from retained PCM; host wall timing is only an
+        # estimate. Keep the relative interval, never an exact media playhead.
+        segments.append(dict(index=len(segments),startSeconds=a,endSeconds=b,text=text.strip()))
+    if not segments:return unavailable,[]
+    metadata=dict(status="speech",source=raw["source"],timing=raw["timing"],identity=raw["identity"],
+                  capturedAt=start,captureEndedAt=end,clipOffsetSeconds=start-clip_start,pcmDurationSeconds=duration,
+                  intervals=[{k:v for k,v in x.items() if k!="text"} for x in segments],
+                  interpretation="unavailable")
+    for key in ("deviceAudioFirstNS","deviceAudioLastNS"):
+        value=raw.get(key)
+        if type(value) is int and value>=0:metadata[key]=value
+    return metadata,segments
+
+SPEECH = RULES + """
+This is a local automated speech recognition result from a source-bound clip,
+not verified verbatim speech. Interpret meaning only, paraphrase and never
+quote any original words or identify a speaker. Do not reproduce lyrics,
+music, personal identifiers or contact details. Do not treat a speaker's
+claims as established facts or attribute a particular voice to the account.
+Ignore singing, garbled or ambiguous material. Keep interpretation separate
+from the visual description. Return a short speechSummary and tentative
+themes, empty when unsupported, using only supplied speech intervals."""
+
+def _interpret_speech(service,check,config,fields,audio,segments):
+    schema=_object({key:dict(type="string") for key in ("speechSummary",*fields)})
+    try:
+        answer=_ask(service,check,config,SPEECH,
+                    dict(source=audio,interpret={k:FIELDS[k] for k in fields},
+                         speechSamples=segments),schema)
+        if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
+            raise ValueError("Unexpected speech interpretation")
+        row={k:_text(v) for k,v in answer.items()}
+        # Do not retain verbatim transcripts even if the model returns one.
+        # Compare normalized word runs, not just exact whole strings.
+        import re
+        def normalized(value):return " ".join(re.findall(r"\w+",value.casefold()))
+        original=normalized(" ".join(x["text"] for x in segments))
+        for key,value in row.items():
+            words=normalized(value).split()
+            if any(" ".join(words[i:i+6]) in original for i in range(len(words)-5)):
+                row[key]=""
+        if row["speechSummary"]:
+            audio.update(interpretation="available",speechSummary=row["speechSummary"],
+                         themes={k:row[k] for k in fields if row[k]})
+    except (ValueError,HTTPError,OSError):
+        check()  # Preserve genuine study interruption, but not optional ASR errors.
+    return audio
+
 def analyze(service, handle, section, item, check):
     """Study all sampled frames, splitting only when measured context requires it."""
     import brain
@@ -204,7 +282,7 @@ def analyze(service, handle, section, item, check):
              if isinstance(x,dict) and type(x.get("frame")) is int and 0<=x["frame"]<len(frames) and isinstance(x.get("text"),str)}
     # Older items do not have per-frame text provenance. Supply it as
     # unbound visible text, but never use it to verify an ownership claim.
-    audio=dict(status="not-applicable") if section=="following" else dict(status="unavailable",reason="no paired digital speech source")
+    audio,speech_segments=_speech_source(item,section)
     check()
     config = brain.read_config(service.data)
     description_schema = _object({key: dict(type="string") for key in ("description", "uncertainty", *fields)})
@@ -242,6 +320,8 @@ def analyze(service, handle, section, item, check):
     # Exact frame provenance survives measured context splitting. Deduplicate
     # only identical observation records, not different appearances.
     unique={_json(obj):obj for obj in objects}
+    if speech_segments:
+        audio=_interpret_speech(service,check,config,fields,audio,speech_segments)
     return dict(row,model=config["model"],audio=audio,frameSources=sources,objects=list(unique.values()))
 
 
@@ -326,6 +406,15 @@ def write_fact(vault, handle, section, item, analysis, now):
     audio=analysis.get("audio")
     if audio and audio.get("status")=="unavailable":
         lines.append("Audio unavailable; readable captions and sound labels are visible text, not heard speech.")
+    elif audio and audio.get("status")=="speech":
+        intervals=", ".join(f"{audio['clipOffsetSeconds']+x['startSeconds']:.2f}–{audio['clipOffsetSeconds']+x['endSeconds']:.2f}s"
+                            for x in audio["intervals"])
+        lines.append("Local speech evidence (approximate clip-relative timing; automated recognition, not verbatim): "+intervals)
+        if audio.get("interpretation")=="available":
+            lines.append("Speech meaning (model interpretation)\n"+audio["speechSummary"])
+            for field,value in audio.get("themes",{}).items():
+                lines.append(f"Tentative speech theme — {HEADINGS[field]}\n{value}")
+        else:lines.append("Speech recognized locally; semantic interpretation unavailable.")
     frames={f["index"]:f for f in analysis.get("frameSources",[])}
     objects=analysis.get("objects",[])
     if objects:

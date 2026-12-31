@@ -41,7 +41,7 @@ def main():
     try:
         a.config.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         fd=os.open(a.config,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-        with os.fdopen(fd,"w") as f:json.dump(dict(serial=a.serial,uid=uid,package=target,port=port,token=token,socket=name,helper=helper),f)
+        with os.fdopen(fd,"w") as f:json.dump(dict(adb=str(a.adb.resolve()),serial=a.serial,uid=uid,package=target,port=port,token=token,socket=name,helper=helper),f)
         component=helper+"/org.biomerte.room.studyaudio.ConsentActivity"
         adb("shell","am","start","-n",component,"--es","package",target,"--es","token",token,"--es","socket",name)
     except BaseException:
