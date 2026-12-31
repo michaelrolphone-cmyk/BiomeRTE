@@ -65,13 +65,30 @@ class Coordination(unittest.TestCase):
         if not delayed:
             self.wait()
 
+    def native_field_pending(self):
+        # A field write has one native owner. It may be independent of the
+        # physical body action slot, but it must never be missing or duplicated.
+        slots=[(key,self.w.s.get(key)) for key in ("activity","residentPendingAndroid")
+               if self.w.s.get(key) is not None]
+        self.assertEqual(len(slots),1,self.f.view())
+        key, pending=slots[0]
+        self.assertEqual(pending["id"],self.operation)
+        self.assertEqual(pending["action"],"phone")
+        self.assertEqual(bool(pending.get("independentAndroid")),key=="residentPendingAndroid")
+        return pending
+
+    def native_field_settled(self):
+        self.assertIsNone(self.w.s.get("activity"))
+        self.assertIsNone(self.w.s.get("residentPendingAndroid"))
+
     def send(self):
-        self.assertIsNotNone(self.w.s.get("activity"), self.f.view())
+        self.native_field_pending()
         self.assertEqual(self.f.view()["inFlight"], self.operation)
         cmd = self.f.pair(self.ui)
         self.assertIsNotNone(cmd, self.f.view())
         self.assertEqual(cmd["id"], self.operation)
         self.assertIsNone(self.f.pair(self.ui))
+        self.native_field_pending()
         return cmd
 
     def ack(self, cmd, **override):
@@ -92,7 +109,7 @@ class Coordination(unittest.TestCase):
         self.assertEqual(view["latest"]["operation"], self.operation)
         self.assertEqual(view["latest"]["fieldResult"]["status"], status)
         self.assertNotIn(self.result["text"] or "no text", json.dumps(view, ensure_ascii=False))
-        self.assertIsNone(self.w.s.get("activity"))
+        self.native_field_settled()
         self.assertEqual(len(self.requests), 1)
 
     def success(self, case, suffix, *, physical=False):
@@ -154,7 +171,7 @@ class Coordination(unittest.TestCase):
         self.assertNotIn("inFlight",g)
         self.assertEqual(len(self.f.calls),n)
         self.assertEqual(len(self.requests),1)
-        self.assertIsNone(self.w.s.get("activity"))
+        self.native_field_settled()
         self.assertEqual(self.f.choose("No physical input"),"yielded")
         ep=self.f.calls[-1]["state"]["goalEpisode"]
         self.assertEqual(ep["steps"][-1]["fieldResult"],dict(mode="append",status="inserted",submitted=False))
@@ -333,7 +350,7 @@ class Coordination(unittest.TestCase):
             self.assertEqual(nova.apply(self.w,{"goal":"A new goal","change":"replace"},
                 {"novaGoal":self.f.view()},"explicit-replacement",self.f.now),"Physical goal active")
         self.wait()
-        self.assertIsNone(self.w.s.get("activity"))
+        self.native_field_settled()
         self.assertNotIn("earlierOperationInFlight", self.f.view())
         self.assertEqual(self.f.view()["priorWork"]["latest"]["operation"], self.operation)
         self.assertEqual(self.f.view()["outcomes"], 0)
@@ -344,7 +361,7 @@ class Coordination(unittest.TestCase):
             self.assertEqual(nova.apply(self.w,{"goal":"Do something else now","change":"replace"},
                 {"novaGoal":self.f.view()},"explicit-native-replacement",self.f.now),"Physical goal active")
         self.assertIsNone(self.f.pair(self.ui))
-        self.assertIsNone(self.w.s.get("activity"))
+        self.native_field_settled()
 
     def test_historical_rev7_field_dependency_retains_rephrased_rev8_proposal(self):
         import resident_reconcile
@@ -429,6 +446,7 @@ class Coordination(unittest.TestCase):
         self.assertTrue(pending["independentAndroid"])
         self.assertNotIn("fieldAuthor",self.f.mind)
         self.assertEqual(pending["id"],self.operation)
+        self.assertIs(self.native_field_pending(),pending)
         self.assertEqual(nova._field_dependency(self.w,self.f.mind["novaGoal"]),
                          dict(operation=self.operation,phase="awaiting native field readback"))
         other=deepcopy(self.f.mind["novaGoal"]);other["id"]="unrelated-goal"
@@ -473,7 +491,7 @@ class Coordination(unittest.TestCase):
             self.assertEqual(nova.apply(self.w,{"state":"paused"},
                 {"novaGoal":self.f.view()},"explicit-stop",self.f.now),"Physical goal paused")
         self.wait()
-        self.assertIsNone(self.w.s.get("activity"))
+        self.native_field_settled()
         self.assertEqual(self.f.view()["state"],"paused")
         rows=self.w.db.execute("SELECT body FROM resident_experience_events WHERE json_extract(body,'$.operation')=? ORDER BY seq",(self.operation,)).fetchall()
         receipts=[json.loads(r[0]) for r in rows if json.loads(r[0]).get("fieldResult")]
