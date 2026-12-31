@@ -658,6 +658,13 @@ def clean_input(target, data, ui):
                 or host.lower().endswith(('.internal','.localhost','.home','.local','.lan','.arpa'))
                 or '\\' in url):
             raise ValueError('Use a public HTTPS hostname')
+        # A programmatic caller may bind a public link to one actual
+        # installed handler; unbound browsing retains existing defaults.
+        if 'package' in data:
+            package=data['package']
+            if not isinstance(package,str) or not PACKAGE.fullmatch(package) or package not in ui['apps']:
+                raise ValueError('Choose an installed Android link handler')
+            return dict(url=url,package=package)
         return dict(url=url)
     if target == 'store' and 'text' in data:
         if set(data)!={'text'}:

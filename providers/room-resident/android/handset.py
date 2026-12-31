@@ -570,10 +570,28 @@ def perform(adb, cmd, state):
             argv += ["-d", url, "-p", PLAY]
             expected = PLAY
         else:
-            argv += ["-c", "android.intent.category.BROWSABLE", "-d", public_url(args.get("url"))]
+            url=public_url(args.get("url"))
+            argv += ["-c", "android.intent.category.BROWSABLE", "-d", url]
+            if "package" in args:
+                name=args["package"]
+                if not isinstance(name,str) or not PACKAGE.fullmatch(name) or name not in state["apps"]:
+                    raise Declined("Link handler is not installed")
+                # Resolve the actual public VIEW activity inside that package.
+                # Do not modify global link defaults or launch an arbitrary
+                # component. The native chooser must not become the target.
+                intent=["-a","android.intent.action.VIEW","-c","android.intent.category.BROWSABLE","-d",url,"-p",name]
+                # Quote through the existing shell transport so the URL is
+                # not put in process arguments or interpreted as shell text.
+                query=["cmd","package","resolve-activity","--brief","--user","current",*intent]
+                result=adb("shell","sh",stdin=(shlex.join(query)+"\n").encode(),timeout=8)
+                choices=[line.strip() for line in result.decode(errors="replace").splitlines()
+                         if re.fullmatch(re.escape(name)+r"/[.\w$]+",line.strip())]
+                if len(choices)!=1:raise Declined("No unique installed Android link handler")
+                argv += ["-p",name]
+                expected=name
             # The built-in WebView shell can ignore a second VIEW intent.
             # Use a full browser on the guest when installed. Leave USB defaults alone.
-            if not state.get("physical") and "org.mozilla.fennec_fdroid" in state["apps"]:
+            elif not state.get("physical") and "org.mozilla.fennec_fdroid" in state["apps"]:
                 argv += ["-p", "org.mozilla.fennec_fdroid"]
                 expected = "org.mozilla.fennec_fdroid"
     else:

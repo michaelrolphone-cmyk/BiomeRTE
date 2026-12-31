@@ -444,10 +444,91 @@ def _study_scroll_step(region,top,rows,limit=None):
     return (l+r)//2,(t+b)//2,step
 
 
+def _measured_posts_icon(ui,frame):
+    """Recognize a real grid glyph and selected underline in its measured tab strip.
+
+    The current layout may expose only icon pixels, not a Posts accessibility
+    label. Use the actual GridView boundary and repeated aligned glyph strokes,
+    never a saved x/y or inference from the grid's content.
+    """
+    region=_study_list_region(ui)
+    if not region or 'grid' not in str(region.get('label','')).lower() or not frame:return None
+    from PIL import ImageStat
+    with Image.open(io.BytesIO(frame)) as original:
+        im=original.convert('L')
+        w,h=im.size
+        left,top,right,_=[round(v*d/1000) for v,d in zip(region['bounds'],(w,h,w,h))]
+        span=right-left
+        strip=max(1,round(span*.13));y0=max(0,top-strip)
+        if span<1 or top-y0<1:return None
+        bg=ImageStat.Stat(im.crop((left,y0,right,top))).median[0]
+        pix=im.load()
+        # Contrast relative to the actual background supports light/dark mode.
+        def runs(y):
+            out=[];start=None
+            for x in range(left,right):
+                ink=abs(pix[x,y]-bg)>=45
+                if ink and start is None:start=x
+                elif not ink and start is not None:
+                    out.append((start,x));start=None
+            if start is not None:out.append((start,right))
+            return out
+        lines=[]
+        band=max(2,round(span*.018))
+        for y in range(max(y0,top-band),top):
+            for a,b in runs(y):
+                if span*.025<=b-a<=span*.25:
+                    hit=next((g for g in lines if abs((g[0]+g[1])-(a+b))<=span*.012),None)
+                    if hit:
+                        hit[0]=min(hit[0],a);hit[1]=max(hit[1],b);hit[3]=y
+                    else:lines.append([a,b,y,y])
+        lines=[g for g in lines if g[3]-g[2]+1<=band*.65]
+        if len(lines)!=1:return None
+        underline=lines[0]
+        groups=[];tol=max(1.,span*.004)
+        for y in range(y0,underline[2]):
+            short=[(a,b) for a,b in runs(y) if span*.0015<=b-a<=span*.025]
+            for j in range(len(short)-2):
+                triple=short[j:j+3]
+                centers=[(a+b)/2 for a,b in triple];widths=[b-a for a,b in triple]
+                gaps=[centers[1]-centers[0],centers[2]-centers[1]]
+                if min(gaps)<=0 or max(gaps)>min(gaps)*1.45 or max(widths)>min(widths)*2.5:continue
+                if not span*.008<=min(gaps)<=span*.055 or max(widths)>=min(gaps)*.7:continue
+                hit=next((g for g in groups if max(abs(a-b) for a,b in zip(g['centers'],centers))<=tol),None)
+                if hit:
+                    hit['ys'].add(y);hit['left']=min(hit['left'],triple[0][0]);hit['right']=max(hit['right'],triple[-1][1])
+                else:groups.append(dict(centers=centers,ys={y},left=triple[0][0],right=triple[-1][1]))
+        glyphs=[]
+        for g in groups:
+            ys=sorted(g['ys']);bands=[]
+            for y in ys:
+                if bands and y<=bands[-1][-1]+1:bands[-1].append(y)
+                else:bands.append([y])
+            # Repeated aligned strokes in at least two distinct rows, not
+            # text, arrows or a single horizontal decoration.
+            bands=[b for b in bands if len(b)>=max(2,round(span*.004))]
+            if len(bands)<2:continue
+            height=bands[-1][-1]-bands[0][0]+1;width=g['right']-g['left']
+            if not .5<=height/max(1,width)<=2.5:continue
+            if max(len(b) for b in bands)>min(len(b) for b in bands)*2.5:continue
+            if bands[-1][0]-bands[0][-1]>width:continue
+            glyphs.append((g['left'],bands[0][0],g['right'],bands[-1][-1]+1))
+        # Several valid grid-like glyphs would be ambiguous.
+        if len(glyphs)!=1:return None
+        a,b,c,e=glyphs[0];cx=(a+c)/2
+        state='selected' if underline[0]<=cx<=underline[1] else 'unselected'
+        return dict(state=state,box=dict(x1=a/w,y1=b/h,x2=c/w,y2=e/h))
+
+
 def _visual_posts_top(ui,frame,handle,evidence):
     if not isinstance(evidence,dict) or evidence.get('handle')!=handle or _header(ui) not in (None,handle):
         return None
     if ui.get('package') not in PACKAGES or not _eligible(ui) or not frame:return None
+    if evidence.get('mode')=='measured-grid-icon':
+        observed=_measured_posts_icon(ui,frame)
+        if not observed or observed['state']!='selected':return None
+        box=observed['box']
+        return round(500*(box['y1']+box['y2']))
     from android import interaction_proof
     coord=evidence.get('point');proof=evidence.get('proof')
     if not isinstance(coord,dict) or interaction_proof.verify(proof,ui,frame,'tap',coord).get('status')!='verified':return None
@@ -700,8 +781,9 @@ class Browser:
         elif target=='browse':
             # Exact public owner-nominated profile URL, through the existing
             # Android VIEW route. Never fetch or scrape the page from host.
-            if ui['package'] not in PACKAGES or not re.fullmatch(r'https://www\.tiktok\.com/'+HANDLE,data.get('url','')):
-                raise StudyUnavailable('Not an exact public TikTok profile link')
+            if (ui['package'] not in PACKAGES or data.get('package')!=ui['package']
+                    or not re.fullmatch(r'https://www\.tiktok\.com/'+HANDLE,data.get('url',''))):
+                raise StudyUnavailable('Not an exact public TikTok profile link and installed handler')
             _guard(ui,search=True)
         elif ui['package'] not in PACKAGES or target not in ('back','tap','swipe','query'):
             raise StudyUnavailable('Outside TikTok navigation')
@@ -971,9 +1053,12 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         from android import interaction_proof
         box_schema=notes._object({k:dict(type='number',minimum=0,maximum=1) for k in ('x1','y1','x2','y2')})
         schema=notes._object(dict(state=dict(type='string',enum=['selected','unselected','unknown']),box=box_schema))
-        answer=notes._ask(self.service,self.check,brain.read_config(self.service.data),
-            'Inspect this actual TikTok profile screenshot. Locate the visible Posts/video grid tab icon (not Reposts/arrows, Likes/heart, or any relationship control). Give its normalized icon rectangle, top-left origin, and whether this exact icon is selected (visible underline/highlight) or unselected. If not visible or unsure return unknown. Never guess a location or infer selection from the grid contents.',
-            dict(field='visible Posts profile tab',exactProfile=handle),schema,[_url(frame)],lane='tiktok-study-navigation')
+        answer=_measured_posts_icon(ui,frame)
+        measured=bool(answer)
+        if not answer:
+            answer=notes._ask(self.service,self.check,brain.read_config(self.service.data),
+                'Inspect this actual TikTok profile screenshot. Locate the visible Posts/video grid tab icon (repeated grid strokes, not Reposts/arrows, Likes/heart, or any relationship control). Give its normalized icon rectangle, top-left origin, and whether this exact icon is selected (visible underline/highlight) or unselected. If not visible or unsure return unknown. Never guess a location or infer selection from the grid contents.',
+                dict(field='visible Posts profile tab',exactProfile=handle),schema,[_url(frame)],lane='tiktok-study-navigation')
         if not isinstance(answer,dict) or answer.get('state') not in ('selected','unselected'):return None
         box=answer.get('box')
         if not isinstance(box,dict) or not all(isinstance(box.get(k),(int,float)) and 0<=box[k]<=1 for k in ('x1','y1','x2','y2')):return None
@@ -981,14 +1066,25 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         stats=_following(ui);region=_study_list_region(ui)
         if not (stats and box['x1']<box['x2'] and box['y1']<box['y2'] and stats['y']<point['y']):return None
         if region and point['y']>region['bounds'][1]:return None
+        if measured and answer['state']=='selected':
+            # This is already selected, not a proposed touch. Independently
+            # remeasure the next actual frame; tile action has its own proof.
+            evidence=dict(handle=handle,point=point,mode='measured-grid-icon')
+            fresh=self._read()
+            if _header(fresh[0])==handle and _visual_posts_top(fresh[0],fresh[1],handle,evidence) is not None:
+                self.visual_posts=evidence
+                return fresh
+            return None
         if answer['state']=='unselected' and (not allow_navigation or not region):return None
         if answer['state']=='selected' and not (_tiles(ui,frame,'posts',verified_top=point['y']) or
                 any(re.fullmatch(EMPTY['posts'],_label(n)) for n in ui['nodes'])):return None
         proof=interaction_proof.create(ui,frame,'tap',point,boxes=[box])
         if not proof:return None
-        evidence=dict(handle=handle,point=point,proof=proof)
+        evidence=dict(handle=handle,point=point,proof=proof,mode='measured-grid-icon' if measured else 'visual-model')
         fresh=self._read()
-        if _header(fresh[0])!=handle or _visual_posts_top(fresh[0],fresh[1],handle,evidence) is None:return None
+        if _header(fresh[0])!=handle:return None
+        if answer['state']=='selected' and _visual_posts_top(fresh[0],fresh[1],handle,evidence) is None:return None
+        if answer['state']=='unselected' and interaction_proof.verify(proof,fresh[0],fresh[1],'tap',point).get('status')!='verified':return None
         if answer['state']=='selected':
             self.visual_posts=evidence
             return fresh
@@ -1164,7 +1260,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 and ui.get('internet')):
             self.link_attempts.add(handle)
             try:
-                linked=self._send(ui,'browse',url='https://www.tiktok.com/'+handle)
+                linked=self._send(ui,'browse',url='https://www.tiktok.com/'+handle,package=ui['package'])
                 result=self._wait(linked,lambda v:_header(v)==handle,search=True,
                    private_profile=handle if relationship else None,
                    error='Public profile link did not resolve to the exact TikTok account')
@@ -1173,8 +1269,16 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             except StudyUnavailable as exc:
                 # Only a normal unavailable app-link route returns to search.
                 # Never swallow actual protected/login/content errors.
-                if str(exc) not in ('Public profile link did not resolve to the exact TikTok account','Android control unavailable'):raise
-                ui=self._read()[0]
+                if str(exc) not in ('Public profile link did not resolve to the exact TikTok account',
+                        'Android control unavailable','No unique installed Android link handler',
+                        'Requested app is not in the foreground. Check the screen.'):raise
+                fresh=self._read(newer=True)
+                ui=fresh[0]
+                if ui['package'] not in PACKAGES:raise
+                _guard(ui,search=True,private_profile=handle if relationship else None)
+                if _header(ui)==handle:
+                    self.verified_links.add(handle)
+                    return fresh
         # Reuse the actual current search surface instead of walking Back
         # through the user's prior search or re-opening our own profile.
         if not _search_field(ui):
