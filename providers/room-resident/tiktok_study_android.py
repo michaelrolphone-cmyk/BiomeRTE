@@ -469,6 +469,36 @@ def _distance(a, b):
     return sum(abs(x-y) for x,y in zip(a,b)) / len(a)
 
 
+def _recurrent_visual_cycle(history):
+    # A true repeating sequence may start mid-clip and its capture cadence
+    # need not reproduce the first three exact frames. Match actual ordered
+    # distinct visual states across two observed similar periods, with each
+    # correspondence bracketed by the real observation timestamps.
+    from bisect import bisect_left
+    if len(history)<7:return None
+    times=[t for t,_ in history];samples=[v for _,v in history]
+    now=times[-1];current=samples[-1]
+    for j in range(len(history)-2,0,-1):
+        if _distance(samples[j],current)>6:continue
+        period=now-times[j];start=times[j]-period
+        if start<times[0]:continue
+        first=bisect_left(times,start,0,j)
+        distinct=[];last_match=j-1
+        for k in range(first,j):
+            sample=samples[k]
+            if any(_distance(sample,prior)<=18 for prior in distinct):continue
+            m=bisect_left(times,times[k]+period,j,len(times))
+            choices=[i for i in (m-1,m) if j<=i<len(times) and i>last_match and _distance(sample,samples[i])<=6]
+            # Transition frames may fall between paired captures. They
+            # cannot erase independently matched distinct stable states.
+            if not choices:continue
+            match=min(choices,key=lambda i:abs(times[i]-(times[k]+period)))
+            distinct.append(sample);last_match=match
+        if len(distinct)>=3:
+            return period
+    return None
+
+
 class _Playback:
     """Use a clock or a moving sequence returning to its opening frames."""
     def __init__(self, start):
@@ -478,6 +508,8 @@ class _Playback:
         self.far = False
         self.match = 0
         self.clock = None
+        self.clock_progress=False
+        self.visual_history=[]
 
     def feed(self, stamp, frame, clock):
         if stamp <= self.last and self.frames:
@@ -496,6 +528,7 @@ class _Playback:
         if clock:
             previous = self.clock
             if previous and previous[1] == clock[1] and previous[0] != clock[0]:
+                self.clock_progress=True
                 self.moved = stamp
                 if previous[0] > clock[0] and previous[0] >= clock[1]*.75:
                     if self.near_start and len(self.frames) > 1:
@@ -519,6 +552,12 @@ class _Playback:
                         return 'visual loop (estimated)'
                 elif self.match and _distance(self.opening[self.match-1],sample) > 10:
                     self.match = 0
+        if not self.clock_progress:
+            if not self.visual_history or stamp-self.visual_history[-1][0]>=.45:
+                self.visual_history.append((stamp,sample))
+                period=_recurrent_visual_cycle(self.visual_history)
+                if period is not None:
+                    return 'visual loop (estimated; repeated ordered visual states)'
         if stamp-self.moved > 30:
             raise StudyUnavailable('Playback did not advance')
         # A moving stream, animated overlay or non-looping ad must not
