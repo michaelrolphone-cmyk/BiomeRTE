@@ -861,6 +861,15 @@ class _Playback:
         self.using_visual_clock=False
         self.visual_history=[]
 
+    def _complete_cycle(self, evidence):
+        # A playback observed from a nonzero phase is still complete after
+        # a genuine wrap and return to that phase. Put the actual beginning
+        # before the captured tail, without inventing or resampling frames.
+        if self.wrap_index is not None:
+            self.wrap_at=self.frames[self.wrap_index][0]
+            self.frames=self.frames[self.wrap_index:]+self.frames[:self.wrap_index]
+        return evidence
+
     def feed(self, stamp, frame, clock):
         if stamp <= self.last and self.frames:
             return
@@ -871,28 +880,59 @@ class _Playback:
         if clock:
             previous=self.clock
             if not previous or previous[1]!=clock[1]:
+                # Start at a directly measured phase. A later confirmed
+                # modulo wrap can recover the whole real cyclic interval.
                 self.first_clock=clock[0]
-                self.clock_high=clock[0]
-                self.clock_steps=[]
-                self.near_start=clock[0]==0
+                self.start=stamp
+                self.frames=[(stamp,frame)]
+                self.wrap_index=None
+                self.pending_wrap=None
+                self.pending_end=None
+                self.wrap_at=None
+                self.clock_progress=False
             elif previous[0]!=clock[0]:
-                if clock[0]>previous[0]:
-                    self.clock_steps.append(clock[0]-previous[0])
-                    self.clock_high=max(self.clock_high,clock[0])
+                phase,total=clock
+                prior=previous[0]
+                forward=(phase-prior)%total if total else 0
+                backward=(prior-phase)%total if total else 0
+                confirmed_wrap=False
+                if self.pending_wrap is not None:
+                    low,index=self.pending_wrap
+                    advance=(phase-low)%total if total else 0
+                    reverse=(low-phase)%total if total else 0
+                    # A distinct subsequent observation progressing from
+                    # the low phase corroborates the wrap. A one-frame
+                    # erroneous low estimate returning high does not.
+                    if phase!=low and phase>=low and advance<reverse:
+                        self.wrap_index=index
+                        self.pending_wrap=None
+                        confirmed_wrap=True
+                    elif phase>low and advance>=reverse:
+                        self.pending_wrap=None
+                    elif phase<low and reverse<advance:
+                        self.pending_wrap=(phase,len(self.frames)-1)
+                if phase>prior and forward<backward:
                     self.clock_progress=True
-                    if self.near_start and clock[0]==clock[1]:
-                        return 'playback clock end'
-                elif self.clock_steps and previous[0]==self.clock_high:
-                    excursion=previous[0]-clock[0]
-                    ordinary=max(self.clock_steps)
-                    origin=self.first_clock
-                    if excursion>ordinary and clock[0]<=origin+ordinary:
-                        if self.near_start and len(self.frames)>1:
-                            return 'playback clock loop'
-                        self.near_start=True
-                        self.first_clock=self.clock_high=clock[0]
-                        self.clock_steps=[]
-                        self.start,self.frames=stamp,[(stamp,frame)]
+                elif (phase<prior and (forward<backward or prior==total and phase==0) and self.clock_progress
+                      and self.wrap_index is None and self.pending_wrap is None):
+                    # Choose the shorter direction on the actual cyclic
+                    # seek scale, rather than requiring a noisy sample to
+                    # equal its historical maximum at the endpoint.
+                    self.pending_wrap=(phase,len(self.frames)-1)
+                if self.wrap_index is not None:
+                    if confirmed_wrap and phase>=self.first_clock:
+                        return self._complete_cycle('playback clock full cycle')
+                    if self.pending_end is not None:
+                        edge,index,edge_stamp=self.pending_end
+                        if phase>edge and (phase-edge)%total<(edge-phase)%total:
+                            self.frames=self.frames[:index+1]
+                            self.last=edge_stamp
+                            return self._complete_cycle('playback clock full cycle')
+                        elif phase<self.first_clock:self.pending_end=None
+                    if self.pending_end is None and prior<self.first_clock<=phase and phase>prior and forward<backward:
+                        self.pending_end=(phase,len(self.frames)-1,stamp)
+                if self.first_clock==0 and phase==total and self.clock_progress:
+                    return 'playback clock end'
             self.clock=clock
         if not self.clock_progress:
             if not self.visual_history or self.visual_history[-1][1]!=sample:
@@ -1837,7 +1877,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     captions=[dict(frame=i,text=visible[t]) for i,(t,_) in enumerate(playback.frames) if t in visible]
                     # Close the actual app-scoped stream before leaving this
                     # verified player. Raw PCM is transient until after Back.
-                    received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last) if capture else None
+                    received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last,wrap_at=getattr(playback,'wrap_at',None)) if capture else None
                     capture=None
                     return ui, dict(key=key, text=text, frames=[_url(jpeg) for _,jpeg in playback.frames],
                                     visibleTextSamples=captions,

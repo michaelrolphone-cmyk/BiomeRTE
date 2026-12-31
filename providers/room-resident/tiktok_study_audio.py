@@ -76,7 +76,7 @@ class PlaybackCapture:
         except (OSError,EOFError,ValueError) as exc:
             if not self.closed: self.error = type(exc).__name__
 
-    def stop(self, *, valid=False, clip_start=None, clip_end=None):
+    def stop(self, *, valid=False, clip_start=None, clip_end=None, wrap_at=None):
         self.closed=True
         try:self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:pass
@@ -96,6 +96,12 @@ class PlaybackCapture:
         if sum(b[1] for b in selected)!=last[0]+last[1]-first[0]:
             self.pcm.clear();return None
         pcm=bytes(self.pcm[first[0]:last[0]+last[1]])
+        if wrap_at is not None and first[2]<wrap_at<last[3]:
+            # Rotate whole actual received PCM blocks at the nearest
+            # measured visual wrap; no audio samples synthesized or lost.
+            # Host reception remains an estimate, not a media timestamp.
+            cut=min(selected,key=lambda block:abs(block[2]-wrap_at))[0]-first[0]
+            pcm=pcm[cut:]+pcm[:cut]
         self.pcm.clear();self.blocks.clear()
         return dict(pcm=pcm,started=first[2],ended=last[3],
                     deviceAudioFirstNS=first[5] if first[5]>=0 else None,
