@@ -197,6 +197,38 @@ class StudyAndroid(unittest.TestCase):
         with self.assertRaises(study.StudyUnavailable):
             study._contacts(dict(nodes=nodes),True)
 
+    def test_selected_friends_tab_is_not_mutual_evidence(self):
+        # Suggestions, one-way followers/following and contradictory badges
+        # must never join the automatic roster. Only exact reciprocal evidence.
+        rows=[n("Friends, tab, selected",300,80,selected=True),
+              n("@suggested",260,160),n("Follow",840,160),
+              n("@outbound",260,250),n("Following",840,250),
+              n("@inbound",260,340),n("Follows you",320,354),
+              n("@friend",260,430),n("Friends",840,430),
+              n("@reciprocal",260,520),n("Following",840,520),n("Follows you",320,534),
+              n("@contradiction",260,610),n("Friends",840,610),n("Follow",830,621),
+              n("@unknown",260,700)]
+        ui=dict(nodes=rows)
+        self.assertEqual([h for _,_,h in study._contacts(ui,True)],["@friend","@reciprocal"])
+        self.assertEqual({h for _,_,h in study._contacts(ui,False)},
+                         {"@suggested","@outbound","@inbound","@friend","@reciprocal","@contradiction","@unknown"})
+        # A nearby friend's badge must not be borrowed by either ambiguous row.
+        crowded=dict(nodes=[n("Friends, tab, selected",300,80,selected=True),
+                            n("@a",260,230),n("@b",260,269),n("Friends",840,250)])
+        self.assertEqual(study._contacts(crowded,True),[])
+
+    def test_fresh_opened_profile_contradiction_stops_automatic_scan(self):
+        bridge=self.bridge
+        paint=bridge.paint
+        def changed():
+            paint()
+            if bridge.page=="posts":
+                bridge.ui["nodes"][4]["label"]="Follow"
+        with patch.object(bridge,"paint",side_effect=changed), \
+             self.assertRaisesRegex(study.StudyUnavailable,"Mutual follow no longer verified"):
+            list(self.browser.items("@ari","posts",set()))
+        self.assertFalse(any(page=="posts" and verb=="tap" for page,verb,_ in bridge.trace))
+
     def test_explicit_username_uses_bound_search_and_never_follows(self):
         for initial, verb in (('', 'type'), ('other', 'replace')):
             self.bridge.query = initial

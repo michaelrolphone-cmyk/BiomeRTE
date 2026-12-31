@@ -234,8 +234,8 @@ def _guard(ui, *, search=False, private_profile=None):
         raise StudyUnavailable('TikTok requires attention or the content is unavailable')
 
 
-def _contacts(ui, mutual):
-    """Read profile links on the left. Never tap the relationship controls."""
+def _contact_rows(ui):
+    """Bind actual relationship evidence to one unambiguous profile row."""
     friends_tab = _active(ui, 'friends')
     header = _tab(ui, 'friends' if friends_tab else 'following')
     if not header or not _active(ui, 'friends' if friends_tab else 'following'):
@@ -254,15 +254,25 @@ def _contacts(ui, mutual):
         if names:
             links.append(max(names, key=lambda n:n['y']))
     result = []
+    # A selected Friends tab can contain suggestions, and Follows you alone
+    # establishes only the inbound direction. Associate each relationship
+    # badge with exactly one candidate row; never borrow a neighbor's state.
+    indicators=badges+[b for b in rows if _label(b)=='follows you']
     for n in sorted(links, key=lambda row:row['y']):
-        local = {_label(b) for b in badges if abs(b['y'] - n['y']) < 40}
-        confirmed = friends_tab or ('friends' in local or any(
-            _label(b) == 'follows you' and abs(b['y'] - n['y']) < 40 for b in rows))
-        if mutual and (not confirmed or local & {'follow', 'follow back', 'requested'}):
-            continue
+        local={_label(b) for b in indicators
+               if _one(row for row in links if abs(row['y']-b['y'])<40) is n}
+        negative=local & {'follow','follow back','requested'}
+        confirmed=not negative and ('friends' in local or {'following','follows you'}<=local)
+        state=('mutual' if confirmed else 'unverified' if negative and local & {'friends','following'}
+               else 'not-confirmed' if local & {'follow','follow back','requested','following','follows you'} else 'unverified')
         handle = '@' + _label(n).lstrip('@')
-        result.append((_hash(handle), n, handle))
+        result.append(((_hash(handle), n, handle),state))
     return result
+
+
+def _contacts(ui, mutual):
+    """Read profile links. Never let a tab or a follower alone prove friendship."""
+    return [row for row,state in _contact_rows(ui) if not mutual or state=='mutual']
 
 
 def _tiles(ui, frame, section):
@@ -621,9 +631,8 @@ class Browser:
                     continue
                 seen.add(key)
                 if mutual and key not in confirmed:
-                    partial |= not any(n['x'] >= 670 and _label(n) in ('following','follow back','follow','requested')
-                                       and abs(n['y'] - candidate['y']) < 40
-                                       for k,candidate,_ in rows if k == key for n in ui['nodes'])
+                    state=_one(state for row,state in _contact_rows(ui) if row[0]==key)
+                    partial |= state=='unverified'
                     continue
                 current = _one(row for row in current_rows if row[0] == key)
                 if not current or mutual and current not in _contacts(pair[0], True):
@@ -669,13 +678,23 @@ class Browser:
         for ui, node, handle in self._mutuals():
             if not _label(node).startswith('@'):
                 opened = self._wait(self._tap(ui,node), lambda v:_header(v) == handle)
+                status,_=_relationship(opened[0],handle)
                 self._send(opened[0],'back')
+                if status in ('not-following','requested'):
+                    continue
             yield handle
 
     def _profile(self, handle):
         for ui, node, candidate in self._mutuals():
             if candidate == handle:
-                return self._wait(self._tap(ui,node), lambda v:_header(v) == handle)
+                # The immediately preceding exact row proved mutuality;
+                # the opened profile must prove the same username. A new
+                # explicit Follow/Requested state contradicts that proof.
+                pair=self._wait(self._tap(ui,node),lambda v:_header(v)==handle)
+                status,_=_relationship(pair[0],handle)
+                if status in ('not-following','requested'):
+                    raise StudyUnavailable('Mutual follow no longer verified')
+                return pair
         raise StudyUnavailable('Mutual follow no longer verified')
 
     def _requested_profile(self, handle, *, relationship=False):
