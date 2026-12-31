@@ -9,6 +9,7 @@ Missing evidence interrupts a scan instead of silently advancing its checkpoint.
 import base64
 import hashlib
 import io
+import json
 import re
 import time
 import uuid
