@@ -3516,8 +3516,20 @@ def loop(service):
                             request=json.loads(marker.read_text())
                             handle,added=request['handle'],request['added']
                             relation=world.db.execute('SELECT status FROM tiktok_study_follow_requests WHERE handle=? AND added=?',(handle,added)).fetchone()
-                            item=world.db.execute('SELECT 1 FROM tiktok_study_items WHERE handle=? AND note IS NOT NULL LIMIT 1',(handle,)).fetchone()
-                            if relation and relation[0] in ('following','mutual','requested') and item:
+                            present=world.db.execute('SELECT 1 FROM tiktok_study_requests WHERE handle=? AND added=?',(handle,added)).fetchone()
+                            rows=world.db.execute("""SELECT i.analysis,n.body FROM tiktok_study_items i
+                              JOIN vault_notes n ON n.id=i.note JOIN vault_provenance p ON p.note_id=i.note
+                              WHERE i.handle=? AND i.section IN ('posts','likes','reposts') AND n.stamp>=?
+                              AND n.kind='fact' AND n.archived=0 AND p.writer='TikTok study · Qwen'""",(handle,added)).fetchall()
+                            video=False
+                            for analysis,body in rows:
+                                try:frames=json.loads(analysis).get('frameSources') or []
+                                except (ValueError,TypeError,AttributeError):continue
+                                source=body.splitlines()[0] if body else ''
+                                if (len(frames)>=2 and re.search(r'during [0-9.]+ s of playback',source)
+                                        and any(isinstance(f.get('offsetSeconds'),(int,float)) and f['offsetSeconds']>0 for f in frames)):
+                                    video=True;break
+                            if not present or relation and relation[0] in ('following','mutual','requested') and video:
                                 marker.unlink(missing_ok=True)
                             else:defer=True
                         except (OSError,ValueError,KeyError,TypeError):defer=False

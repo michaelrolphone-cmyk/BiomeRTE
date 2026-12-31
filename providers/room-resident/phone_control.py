@@ -766,6 +766,17 @@ def canonical_control_index(ui,index):
     parents=[i for i,n in enumerate(nodes) if i!=index and n.get('clickable')
              and not n.get('editable') and n.get('label')==child['label']
              and inside_control(n,point,strict=True)]
+    # A native generic Button wrapper can contain its actual visible label
+    # without duplicating it in accessibility. Only accept a uniquely measured
+    # enclosing control without a second named/interactive recipient.
+    if not parents:
+        parents=[i for i,n in enumerate(nodes) if i!=index and n.get('clickable')
+                 and not n.get('editable') and n.get('label') in ('','Button')
+                 and inside_control(n,point,strict=True)]
+        parents=[i for i in parents if not any(
+            j not in (i,index) and m.get('label') not in ('','Button',child['label'])
+            and inside_control(nodes[i],{k:m[k] for k in COORDS[:2]},strict=True)
+            for j,m in enumerate(nodes))]
     if len(parents)!=1:return index
     parent=parents[0]
     for i,n in enumerate(nodes):
