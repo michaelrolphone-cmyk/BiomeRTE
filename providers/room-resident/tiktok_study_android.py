@@ -1858,6 +1858,25 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         close=bool(labels&{'close comments','close comments panel','dismiss','close'})
         return (heading and (composer or close or 'reply' in labels)) or (composer and close)
 
+    @staticmethod
+    def _comment_list_region(ui):
+        # A public drawer is a child of the video player. Scroll only a
+        # native region actually inside its measured heading/composer
+        # extent, not the full-screen player/pager behind the sheet.
+        headings=[n for n in ui['nodes'] if re.fullmatch(r'(?:[\d,.]+[km]? )?comments?(?:[., ]+[\d,.]+[km]?)?',_label(n))]
+        close=[n for n in ui['nodes'] if _label(n) in ('close comments','close comments panel','dismiss','close')]
+        editors=[n for n in ui['nodes'] if n.get('editable') and re.search(r'\bcomment\b',n.get('hint','') or n.get('label',''),re.I)]
+        top_nodes=[n for n in headings+close if n.get('bounds')]
+        bottom_nodes=[n for n in editors if n.get('bounds')]
+        if not top_nodes:return {}
+        # An actual heading/close control identifies the sheet's upper
+        # edge; the actual composer identifies its lower edge if exposed.
+        top=min(n['bounds'][1] for n in top_nodes)
+        bottom=max((n['bounds'][3] for n in bottom_nodes),default=1000)
+        regions=[r for r in ui.get('scrollRegions',()) if r.get('bounds')
+                 and top<=r['bounds'][1]<r['bounds'][3]<=bottom]
+        return _study_list_region(dict(scrollRegions=regions))
+
     def _comments_unavailable(self,ui):
         if any(re.fullmatch(r'(?:comments (?:are |have been )?(?:turned off|disabled|unavailable)|no comments(?: yet)?|0 comments|comments are limited|add 1st|add first comment)',_label(n)) for n in ui['nodes']):return True
         # TikTok's actual empty discussion button reads 'Add 1st' on
@@ -1960,7 +1979,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 seen_views.add(identity);frames.append(dict(frame=_url(frame),text=public,nodes=nodes))
             return True
         def region(v):
-            return _study_list_region(v)
+            return self._comment_list_region(v)
         def anchor(v,b):
             if not b:return set()
             return {n['label'] for n in v['nodes'] if not n.get('editable') and n.get('label')
