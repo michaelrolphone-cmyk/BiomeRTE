@@ -433,10 +433,79 @@ def _study_scroll_step(region,top,rows,limit=None):
     return (l+r)//2,(t+b)//2,step
 
 
+def _observed_selected_grid(ui, frame):
+    """Positive structural measurement of the selected grid, with no fixed
+    image sizes, contrast, glyph aspect ratios, or saved screen coordinates."""
+    region=_study_list_region(ui)
+    if not region or 'grid' not in str(region.get('label','')).lower() or not frame:return None
+    import numpy as np
+    with Image.open(io.BytesIO(frame)) as image:
+        w,h=image.size
+        x0,y0,x1,_=[round(v*dim/1000) for v,dim in zip(region['bounds'],(w,h,w,h))]
+        if y0<=0 or x1<=x0:return None
+        ar=np.array(image.convert('L'))[:y0,x0:x1]
+    hist=np.bincount(ar.ravel(),minlength=256);prob=hist/hist.sum()
+    weight=np.cumsum(prob);mu=np.cumsum(prob*np.arange(256));total=mu[-1]
+    contrast=np.divide((total*weight-mu)**2,weight*(1-weight),out=np.zeros_like(weight),where=(weight>0)&(weight<1))
+    threshold=int(contrast.argmax());bg=int(hist.argmax())
+    mask=ar<=threshold if bg>threshold else ar>threshold
+    # Connected components from actual image rows, without an external
+    # shape model or prior geometry. Full original pixels remain the input.
+    parent=[];bounds=[]
+    def root(i):
+        while parent[i]!=i:
+            parent[i]=parent[parent[i]];i=parent[i]
+        return i
+    previous=[]
+    for y,row in enumerate(mask):
+        edges=np.flatnonzero(np.diff(np.r_[False,row,False].astype(np.int8)))
+        current=[]
+        for a,b in zip(edges[::2],edges[1::2]):
+            i=len(parent);parent.append(i);bounds.append((int(a),y,int(b),y+1));current.append((a,b,i))
+            for c,e,j in previous:
+                if c<b and a<e:parent[root(j)]=root(i)
+        previous=current
+    groups={}
+    for i,(a,b,c,e) in enumerate(bounds):
+        j=root(i);old=groups.get(j)
+        groups[j]=(min(a,old[0]),min(b,old[1]),max(c,old[2]),max(e,old[3])) if old else (a,b,c,e)
+    boxes=list(groups.values())
+    # A selected-tab underline is the bottommost horizontal component
+    # adjacent to the grid, not a divider spanning the entire native pane.
+    lines=[b for b in boxes if b[2]-b[0]>b[3]-b[1] and b[2]-b[0]<x1-x0]
+    if not lines:return None
+    underline=max(lines,key=lambda b:(b[3],b[2]-b[0]))
+    candidates=[b for b in boxes if underline[0]<=b[0]<b[2]<=underline[2] and b[3]<=underline[1]]
+    # Repeated aligned column components in distinct grid rows identify a
+    # grid rather than a pair of arrows, heart or arbitrary text glyph.
+    matches={}
+    for a in candidates:
+        for b in candidates:
+            if a[3]>b[1] or a[0]!=b[0] or a[2]!=b[2]:continue
+            matches.setdefault((a[1],a[3],b[1],b[3]),set()).add((a[0],a[2]))
+    layouts=[(k,cols) for k,cols in matches.items() if len(cols)>1]
+    if not layouts:return None
+    rows,cols=max(layouts,key=lambda r:(r[0][3],len(r[1])))
+    left,right=min(a for a,b in cols)+x0,max(b for a,b in cols)+x0
+    top,bottom=rows[0],rows[3]
+    return dict(state='selected',box=dict(x1=left/w,y1=top/h,x2=right/w,y2=bottom/h),
+                top=round(1000*y0/h),region=region.get('id'),surface=ui.get('surface'))
+
+
 def _visual_posts_top(ui,frame,handle,evidence):
     if not isinstance(evidence,dict) or evidence.get('handle')!=handle or _header(ui) not in (None,handle):
         return None
     if ui.get('package') not in PACKAGES or not _eligible(ui) or not frame:return None
+    if evidence.get('mode')=='observed-grid-structure':
+        measured=_observed_selected_grid(ui,frame)
+        if measured:return measured['top']
+        region=_study_list_region(ui)
+        # Same native grid and foreground window retain observed tab
+        # selection during scrolling; no guessed selected tab after a
+        # different native surface or region.
+        if region and region.get('id')==evidence.get('region') and ui.get('surface')==evidence.get('surface'):
+            return region['bounds'][1]
+        return None
     from android import interaction_proof
     coord=evidence.get('point');proof=evidence.get('proof')
     if not isinstance(coord,dict) or interaction_proof.verify(proof,ui,frame,'tap',coord).get('status')!='verified':return None
@@ -995,6 +1064,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if _active(ui,'posts'):
             self.visual_posts=None
             return pair
+        observed=_observed_selected_grid(ui,frame)
+        if observed:
+            self.visual_posts=dict(handle=handle,mode='observed-grid-structure',region=observed['region'],surface=observed['surface'])
+            return pair
         import brain
         import tiktok_study_notes as notes
         from android import interaction_proof
@@ -1375,6 +1448,114 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         finally:
             if capture: capture.stop(valid=False)
 
+    @staticmethod
+    def _comments_panel(ui):
+        labels={_label(n) for n in ui['nodes']}
+        composer=any(n.get('editable') and re.search(r'\bcomment\b',n.get('hint','') or n.get('label',''),re.I) for n in ui['nodes'])
+        heading=any(re.fullmatch(r'(?:[\d,.]+[km]? )?comments?(?:[., ]+[\d,.]+[km]?)?',x) for x in labels)
+        close=bool(labels&{'close comments','close comments panel','dismiss','close'})
+        return (heading and (composer or close or 'reply' in labels)) or (composer and close)
+
+    @staticmethod
+    def _comments_unavailable(ui):
+        return any(re.fullmatch(r'(?:comments (?:are |have been )?(?:turned off|disabled|unavailable)|no comments(?: yet)?|0 comments|comments are limited)',_label(n)) for n in ui['nodes'])
+
+    @staticmethod
+    def _reply_expander(node):
+        return (not node.get('editable') and re.fullmatch(
+            r'(?:view|show|see|load)(?:\s+\d+)?(?:\s+more)?\s+repl(?:y|ies)(?:\s*\([\d,.]+\))?',_label(node)))
+
+    def _public_creator_comments(self,ui,handle):
+        """Read the existing authored video's public drawer; never compose/send."""
+        import phone_control as android
+        movie=_movie(ui)
+        if not movie:raise StudyUnavailable('The authored video is not currently observed')
+        if self._comments_unavailable(ui):return ui,[]
+        candidates=[n for n in ui['nodes'] if not n.get('editable') and re.fullmatch(
+            r'(?:read or add )?comments?(?:[., ]+[\d,.]+[km]?(?: comments?)?)?',_label(n))]
+        # Native actionable-parent resolution, not a saved corner or fixed size.
+        controls=[]
+        for n in candidates:
+            c=ui['nodes'][android.canonical_control_index(ui,ui['nodes'].index(n))]
+            if c not in controls:controls.append(c)
+        button=_one(n for n in controls if n.get('clickable')) or _one(controls)
+        if not button:raise StudyUnavailable('The actual video has no observed public comments control')
+        pair=self._wait(self._tap(ui,button),lambda x:self._comments_panel(x) or self._comments_unavailable(x))
+        if self._comments_unavailable(pair[0]):return pair[0],[]
+        frames=[];seen_views=set();expanded=set()
+        def collect(pair):
+            v,frame=pair
+            # Only public drawer content enters this analysis, not unrelated
+            # typed drafts. Back leaves the editor without sending or erasing.
+            if any(n.get('editable') and n.get('focused') and n.get('textUnits',0) for n in v['nodes']):return False
+            public=[n['label'] for n in v['nodes'] if not n.get('editable') and n.get('label')]
+            identity=(v['view'],tuple(public))
+            if identity not in seen_views:
+                seen_views.add(identity);frames.append(dict(frame=_url(frame),text=public))
+            return True
+        def region(v):
+            return _study_list_region(v)
+        def anchor(v,b):
+            if not b:return set()
+            return {n['label'] for n in v['nodes'] if not n.get('editable') and n.get('label')
+                    and b[0]<=n['x']<=b[2] and b[1]<=n['y']<=b[3]
+                    and not self._reply_expander(n) and _label(n) not in ('reply','like','close','dismiss')}
+        while True:
+            self.check();v,frame=pair
+            if self._comments_unavailable(v):break
+            if not self._comments_panel(v):raise StudyUnavailable('Public comments drawer is no longer open')
+            if not collect(pair):
+                pair=self._send(v,'back');continue
+            # Expansion is a read-only actual native control. Never press
+            # Reply, Like, Send, or any editable composer.
+            choices=[n for n in v['nodes'] if self._reply_expander(n)]
+            pending=[n for n in choices if (v['view'],n['label'],n['x'],n['y']) not in expanded]
+            if pending:
+                node=pending[0];expanded.add((v['view'],node['label'],node['x'],node['y']))
+                pair=self._wait(self._tap(v,node),lambda x:self._comments_panel(x) or self._comments_unavailable(x))
+                continue
+            sr=region(v);bounds=sr.get('bounds') if sr else None
+            actions=set(sr.get('nativeActions',())) if sr else set()
+            labels={_label(n) for n in v['nodes']}
+            if any(END.fullmatch(x) or re.fullmatch(r'no more (?:comments|replies)|end of comments',x) for x in labels) or sr and not actions.intersection(('forward','down')):
+                break
+            if not bounds:
+                # Native hierarchy explicitly exposes the actual drawer but
+                # no scroll region: its visible content is the accessible list.
+                # Do not invent replies outside the observed public panel.
+                if v.get('hierarchyComplete'):break
+                pair=self._read(newer=True);continue
+            left,top,right,bottom=bounds
+            before=anchor(v,bounds)
+            # Move the last complete visible text row toward the top, so
+            # adjacent native viewport evidence overlaps without a fixed page cap.
+            rows=[n['bounds'] for n in v['nodes'] if n.get('bounds') and n.get('label')
+                  and not n.get('editable') and top<n['bounds'][1]<n['bounds'][3]<bottom]
+            last=max((b[1] for b in rows),default=bottom)
+            step=max(1,last-top)
+            x=(left+right)//2
+            pair=self._wait(self._send(v,'swipe',x=x,y=bottom-1,x2=x,y2=max(top+1,bottom-1-step)),
+                            lambda x:self._comments_panel(x) or self._comments_unavailable(x))
+            after=anchor(pair[0],bounds)
+            if before and after and not before.intersection(after):
+                # Preserve the missed overlap by re-observing the actual
+                # intervening drawer position with the reverse native scroll.
+                reverse=set((region(pair[0]) or {}).get('nativeActions',()))
+                if reverse.intersection(('backward','up')):
+                    back=max(1,step//2)
+                    pair=self._wait(self._send(pair[0],'swipe',x=x,y=top+1,x2=x,y2=min(bottom-1,top+1+back)),
+                                    lambda x:self._comments_panel(x) or self._comments_unavailable(x))
+            # Actual endpoint/no native forward is handled next; no
+            # arbitrary number of comments, pages or replies.
+        collect(pair)
+        # Return the actual same video through normal Back. The supplied
+        # player identity is independent of the contents of its drawer.
+        pair=self._send(pair[0],'back')
+        while self._comments_panel(pair[0]):
+            pair=self._send(pair[0],'back')
+        pair=self._wait(pair,lambda x:_movie(x) and _movie(x)[0]==movie[0])
+        return pair[0],frames
+
     def _tap_readonly_profile(self,pair,handle,section,node,*,key=None):
         ui,frame=pair
         # Prefer the existing named-control route. A proven tab or keyed
@@ -1453,6 +1634,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                 capturedAt=profile['capturedAt'])
                 else:
                     profile, item = self._watch(opened,key)
+                    if section=='posts':
+                        profile, item['commentFrames']=self._public_creator_comments(profile,handle)
             except StudyUnavailable:
                 # A private or unavailable item does not invalidate its
                 # neighbors. Only go back from a recognized detail screen.
