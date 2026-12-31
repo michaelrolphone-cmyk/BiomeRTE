@@ -1,6 +1,7 @@
 """Read-only TikTok study via Room's paired Android Play display and command channel.
 
-No owner queue, deep links, HTTP requests, text entry, or model-selected gestures.
+No owner input queue, deep links, HTTP requests or model-selected gestures.
+The only text input is an owner-selected handle in a verified search field.
 Every input is one-shot.  The next observation must postdate its native receipt.
 Missing evidence interrupts a scan instead of silently advancing its checkpoint.
 """
@@ -75,6 +76,12 @@ def dispatch(world, now, frame):
             or ticket['session'] != dev.session or ticket['view'] != ui['view']):
         ticket['ok'] = False
         return
+    if ticket['target'] in ('type', 'replace'):
+        import phone_control as android
+        if (not _search_field(ui, writing=True) or not ticket['input'].get('editorBinding')
+                or not android.rebind(ticket, ui)):
+            ticket['ok'] = False
+            return
     ticket['issued'] = True
     return dev.dispatch(ticket)
 
@@ -150,12 +157,31 @@ def _active(ui, section):
     return bool(_selected(tab))
 
 
-def _guard(ui):
+def _search_button(ui):
+    return _one(n for n in ui['nodes'] if n['y'] < 230 and not n.get('editable')
+                and _label(n) in ('search', 'search tiktok'))
+
+
+def _search_field(ui, *, writing=False):
+    """Require a search-specific header, not a generic editor on a feed."""
+    field = _one(n for n in ui['nodes'] if n.get('editable'))
+    if (not field or field['y'] >= 230 or field.get('multiline')
+            or any(_label(n) in ('send', 'reply', 'post', 'publish') for n in ui['nodes'])):
+        return None
+    hint = field.get('hint', '').strip().lower()
+    if re.match(r'^search\b', hint or (_label(field) if field.get('showingHint') else '')):
+        return field
+    # Some builds stop exposing the hint once the query is filled.
+    if not writing and not hint and _search_button(ui) and re.fullmatch(HANDLE, _label(field)):
+        return field
+
+
+def _guard(ui, *, search=False):
     names = {_label(n) for n in ui['nodes']}
     if any(HIDDEN.fullmatch(v) for v in names):
         raise Hidden('TikTok reports a private profile or list')
-    if any(BLOCKED.fullmatch(v) for v in names) or any(
-            n.get('editable') and n.get('focused') for n in ui['nodes']):
+    focused = any(n.get('editable') and n.get('focused') for n in ui['nodes'])
+    if any(BLOCKED.fullmatch(v) for v in names) or (focused and not (search and _search_field(ui))):
         raise StudyUnavailable('TikTok requires attention or the content is unavailable')
 
 
@@ -366,37 +392,44 @@ class Browser:
             ready.wait(.25)
         raise StudyUnavailable('No fresh paired Android frame after input')
 
-    def _wait(self, pair, predicate, *, timeout=10):
+    def _wait(self, pair, predicate, *, timeout=10, search=False, error='Expected TikTok screen was not verified'):
         deadline = time.monotonic() + timeout
         while True:
             self.check()
             ui, _ = pair
             if ui['package'] in PACKAGES:
-                _guard(ui)
+                _guard(ui, search=search)
                 if not any(_label(n) in LOADING for n in ui['nodes']) and predicate(ui):
                     return pair
             if time.monotonic() >= deadline:
-                raise StudyUnavailable('Expected TikTok screen was not verified')
+                raise StudyUnavailable(error)
             pair = self._read(newer=True)
 
-    def _send(self, ui, target, **data):
+    def _send(self, ui, target, *, search=False, **data):
         import phone_control as android
         self.check()
         if target == 'open':
             if data.get('package') not in PACKAGES:
                 raise StudyUnavailable('Not TikTok')
-        elif ui['package'] not in PACKAGES or target not in ('back','tap','swipe'):
+        elif ui['package'] not in PACKAGES or target not in ('back','tap','swipe','query'):
             raise StudyUnavailable('Outside TikTok navigation')
         elif target != 'back':
-            _guard(ui)
+            _guard(ui, search=search)
+        uid = 'study-' + uuid.uuid4().hex
         try:
+            if target == 'query':
+                field = _search_field(ui, writing=True)
+                editor = android.observed_editor(ui)
+                if not search or not field or not editor or not re.fullmatch(HANDLE, data['text']):
+                    raise StudyUnavailable('Could not bind the TikTok search editor')
+                edit = android.bound_edit(editor, data['text'], uid)
+                target, data = edit['target'], edit['input']
             plan = android.plan(ui, dict(view=ui['view'], target=target, input=data))
         except ValueError as exc:
             raise StudyUnavailable('Android control unavailable') from exc
         if plan['approval'] or not android.resident_effect_safe(ui, target, data):
             raise StudyUnavailable('Android action requires review')
         w = self.service.world
-        uid = 'study-' + uuid.uuid4().hex
         with w.lock:
             self.check()
             if w.s.get('paused') or getattr(w,'study_input',None) or _busy(w):
@@ -425,9 +458,10 @@ class Browser:
                 if getattr(w,'study_input',None) is ticket:
                     del w.study_input
 
-    def _tap(self, ui, n):
+    def _tap(self, ui, n, *, search=False):
         import phone_control as android
-        if not n or n.get('editable') or n not in ui['nodes']:
+        if (not n or n not in ui['nodes']
+                or n.get('editable') and not (search and n == _search_field(ui))):
             raise StudyUnavailable('Navigation target missing')
         data = dict(x=n['x'], y=n['y'])
         if android.control(ui, 'tap', data) != n:
@@ -436,7 +470,7 @@ class Browser:
                and _label(m) in ('friends','following','follow','unfollow','follow back','message',
                                  'like','share','send','repost','post') for m in ui['nodes']):
             raise StudyUnavailable('Overlapping controls')
-        return self._send(ui, 'tap', **data)
+        return self._send(ui, 'tap', search=search, **data)
 
     def _self(self):
         pair = self._read()
@@ -453,7 +487,7 @@ class Browser:
                 raise StudyUnavailable('Cannot reach own profile')
             visited.add(ui['view'])
             try:
-                _guard(ui)
+                _guard(ui, search=True)
             except Hidden:
                 pair = self._send(ui, 'back')
                 continue
@@ -468,7 +502,7 @@ class Browser:
             if profile:
                 pair = self._wait(self._tap(ui, profile), lambda v:_header(v, True))
             else:
-                pair = self._wait(self._send(ui, 'back'), lambda v:v['view'] != ui['view'])
+                pair = self._wait(self._send(ui, 'back'), lambda v:v['view'] != ui['view'], search=True)
 
     def _list(self, ui, *, mutual=False):
         pair = self._wait(self._tap(ui, _following(ui)),
@@ -581,6 +615,61 @@ class Browser:
                 return self._wait(self._tap(ui,node), lambda v:_header(v) == handle)
         raise StudyUnavailable('Mutual follow no longer verified')
 
+    def _requested_profile(self, handle):
+        """Use the native Users tab. Neither a query nor a result card proves identity."""
+        import phone_control as android
+        ui = self._self()
+        home = _one(n for n in ui['nodes'] if n['y'] > 820 and _label(n) == 'home')
+        if home:
+            ui, _ = self._wait(self._tap(ui, home), lambda v:_search_button(v) and not _header(v, True))
+        ui, _ = self._wait(self._tap(ui, _search_button(ui)), _search_field, search=True)
+        field = _search_field(ui)
+        if not field.get('focused'):
+            ui, _ = self._wait(self._tap(ui, field, search=True),
+                               lambda v: _search_field(v) and _search_field(v).get('focused'), search=True)
+        editor = android.observed_editor(ui)
+        if not editor:
+            raise StudyUnavailable('TikTok search field has no native identity')
+
+        def entered(v):
+            current = android.observed_editor(v)
+            return (current and current['id'] == editor['id'] and current['window'] == editor['window']
+                    and current['existingText'] == handle)
+
+        if not entered(ui):
+            ui, _ = self._wait(self._send(ui, 'query', text=handle, search=True), entered, search=True)
+
+        def users(v):
+            if any(_label(n) in ('no results', 'no results found', 'no users found') for n in v['nodes']):
+                raise StudyUnavailable('TikTok found no matching account')
+            if (not any(n['y'] < 230 and _label(n) == handle for n in v['nodes'])
+                    or not any(_label(n) in ('top', 'search results') for n in v['nodes'])):
+                return None
+            return _one(n for n in v['nodes'] if n['y'] < 350 and _label(n) in ('users', 'accounts'))
+
+        def matching(v):
+            tab = users(v)
+            if not tab or not _selected(tab):
+                return None
+            # Some app builds omit @ in results. A bare label like Follow
+            # could be the relationship control, regardless of its location.
+            actions = ('follow', 'following', 'friends', 'message', 'remove', 'requested',
+                       'unfollow', 'share', 'repost', 'like', 'send', 'post', 'subscribe')
+            return _one(n for n in v['nodes'] if n['y'] > tab['y'] and n['x'] < 670
+                        and not n.get('editable') and _label(n) in (handle, handle[1:])
+                        and _label(n) not in actions)
+
+        # Only tap an explicit Search action. A generic keyboard Enter could send text.
+        pair = self._wait(self._tap(ui, _search_button(ui), search=True), users, search=True)
+        tab = users(pair[0])
+        if not _selected(tab):
+            pair = self._tap(pair[0], tab, search=True)
+        ui, _ = self._wait(pair, matching, search=True, error='No unique exact TikTok username in Users results')
+        pair = self._wait(self._tap(ui, matching(ui), search=True), _header, search=True)
+        if _header(pair[0]) != handle:
+            raise StudyUnavailable('Opened TikTok account does not match the requested username')
+        return pair
+
     def _watch(self, pair, key):
         ui, frame = self._wait(pair, _movie)
         identity, text = _movie(ui)
@@ -598,10 +687,10 @@ class Browser:
                                 capturedAt=playback.start)
             ui, frame = self._read(newer=True)
 
-    def items(self, handle, section, known):
+    def items(self, handle, section, known, *, requested=False):
         if not re.fullmatch(HANDLE, handle) or section not in (*TABS,'following'):
             raise ValueError('Invalid study subject or section')
-        pair = self._profile(handle)
+        pair = self._requested_profile(handle) if requested else self._profile(handle)
         ui = pair[0]
         if section == 'following':
             pair = self._list(ui)

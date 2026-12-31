@@ -15,8 +15,8 @@ import resident_sleep
 import tiktok_study_notes as notes
 
 SECTIONS = ("posts", "likes", "reposts", "following")
-HANDLE = re.compile(r"@[a-z0-9_][a-z0-9_.]{0,23}")
-TABLES = ("tiktok_study_items", "tiktok_study_scans", "tiktok_study_profiles", "tiktok_study_cache")
+HANDLE = re.compile(r"@[a-z0-9_](?:[a-z0-9_.]{0,22}[a-z0-9_])?")
+TABLES = ("tiktok_study_requests", "tiktok_study_items", "tiktok_study_scans", "tiktok_study_profiles", "tiktok_study_cache")
 
 
 class Interrupted(Exception):
@@ -25,6 +25,8 @@ class Interrupted(Exception):
 
 def initialize(db):
     for sql in (
+        """CREATE TABLE IF NOT EXISTS tiktok_study_requests(
+            handle TEXT PRIMARY KEY, added REAL NOT NULL)""",
         """CREATE TABLE IF NOT EXISTS tiktok_study_items(
             handle TEXT, section TEXT, item TEXT, note INTEGER UNIQUE, analysis TEXT,
             PRIMARY KEY(handle,section,item))""",
@@ -39,12 +41,19 @@ def initialize(db):
         db.execute(sql)
 
 
+def profile_revision(coverage, note_ids):
+    payload = json.dumps([coverage, list(note_ids)], sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
 class Study:
     def __init__(self, service, night, clock=time.time):
         self.service, self.world, self.night, self.clock = service, service.world, night, clock
         self.pause_time = self.world.s.get("pauseTime")
         self.generation = self.world.sleep_generation
         self.session = self.world.device.session
+        self.manual = None
+        self.queue_revision = getattr(service, "tiktok_queue_revision", 0)
         self.added = 0
         self.friends = None
         self.private = self.failures = 0
@@ -62,6 +71,17 @@ class Study:
                     or not self.night["start"] <= now < self.night["end"]
                     or not resident_sleep.asleep(w, now) or resident_sleep.window(w, now) != self.night):
                 raise Interrupted()
+            # A removed explicit request must not authorize another tap. Leave
+            # independent mutual-friend discovery and owner Q&A unaffected.
+            if getattr(self, "manual", None) and not w.db.execute(
+                    "SELECT 1 FROM tiktok_study_requests WHERE handle=?", (self.manual,)).fetchone():
+                raise Interrupted()
+
+    def replan_if_changed(self):
+        # New work may arrive during a long collection. Finish the current
+        # observation, then use its checkpoint when rebuilding the queue.
+        if self.queue_revision != getattr(self.service, "tiktok_queue_revision", 0):
+            raise Interrupted()
 
     @contextmanager
     def transaction(self):
@@ -74,7 +94,7 @@ class Study:
         with self.world.lock:
             self.service.tiktok_study_status = dict(
                 phase=phase, night=self.night["id"], added=self.added, failures=self.failures,
-                friends=self.friends, private=self.private, lastError=self.last_error, **info)
+                friends=self.friends, requested=bool(self.manual), private=self.private, lastError=self.last_error, **info)
 
     def failed(self, exc):
         self.check()
@@ -115,7 +135,9 @@ class Study:
         status = "complete"
         try:
             self.status("browsing", friend=position, section=section, retained=len(known))
-            for item in browser.items(handle, section, known):
+            items = (browser.items(handle, section, known, requested=True) if self.manual else
+                     browser.items(handle, section, known))
+            for item in items:
                 self.check()
                 key = item["key"]
                 if not isinstance(key, str) or not key.strip():
@@ -132,6 +154,7 @@ class Study:
                     self.failed(exc)
                 else:
                     known.add(key)
+                self.replan_if_changed()
                 self.status("browsing", friend=position, section=section, retained=len(known))
         except android.Hidden:
             status = "private"
@@ -152,7 +175,7 @@ class Study:
         coverage = dict(db.execute("SELECT section,status FROM tiktok_study_scans WHERE handle=?", (handle,)))
         rows = db.execute("""SELECT i.note,i.section,i.item,i.analysis FROM tiktok_study_items i
                             JOIN vault_notes n ON n.id=i.note JOIN vault_provenance p ON p.note_id=i.note
-                            WHERE i.handle=? AND n.archived=0 AND p.writer=? ORDER BY i.note""",
+                            WHERE i.handle=? AND n.archived=0 AND n.kind='fact' AND p.writer=? ORDER BY i.note""",
                           (handle, notes.WRITER)).fetchall()
         return coverage, rows
 
@@ -163,7 +186,7 @@ class Study:
                                   (handle,)).fetchone()
         if not rows or any(coverage.get(s) in (None, "pending") for s in SECTIONS):
             return
-        revision = hashlib.sha256(json.dumps([coverage, [r[0] for r in rows]], sort_keys=True).encode()).hexdigest()
+        revision = profile_revision(coverage, (r[0] for r in rows))
         if previous and previous[1] == revision:
             return
         self.status("compacting", friend=position, retained=len(rows))
@@ -197,6 +220,15 @@ class Study:
         except Exception as exc:
             self.failed(exc)
         self.friends = len(handles)
+        # A requested account stays eligible even if the Friends tab is
+        # empty or unavailable. Reuse a verified mutual route when possible.
+        mutuals = set(handles)
+        with self.transaction() as db:
+            requested = [r[0] for r in db.execute(
+                "SELECT handle FROM tiktok_study_requests ORDER BY added,handle")]
+        for handle in requested:
+            handles.setdefault(handle, len(handles) + 1)
+        explicit = set(requested)
         queue = []
         for handle, position in handles.items():
             with self.transaction() as db:
@@ -208,14 +240,27 @@ class Study:
             for index, section in enumerate(SECTIONS):
                 status, last = progress.get(section, ("new", 0))
                 priority = {"pending": 0, "new": 1, "incomplete": 2}.get(status, 3)
+                # New nominations precede large existing backlogs. Completed
+                # sections participate in the ordinary refresh rotation.
+                if handle in explicit and status == "new":
+                    priority = -1
                 queue.append((priority, last, position, index, handle))
         remaining = dict.fromkeys(handles, len(SECTIONS))
         for _, _, position, index, handle in sorted(queue):
-            self.check()
-            self.scan(browser, handle, SECTIONS[index], position)
-            remaining[handle] -= 1
-            if not remaining[handle]:
-                self.try_compact(handle, position)
+            self.replan_if_changed()
+            with self.world.lock:
+                self.manual = None if handle in mutuals else handle
+                self.service.tiktok_active_subject = (handle, SECTIONS[index], bool(self.manual))
+            try:
+                self.check()
+                self.scan(browser, handle, SECTIONS[index], position)
+                remaining[handle] -= 1
+                if not remaining[handle]:
+                    self.try_compact(handle, position)
+            finally:
+                with self.world.lock:
+                    self.service.tiktok_active_subject = None
+                    self.manual = None
         self.status("retry pending" if self.failures else "refresh scheduled")
         return len(handles)
 
@@ -259,7 +304,8 @@ def admit(service, night, now, busy):
             delay = 30
         finally:
             with w.lock:
-                service.tiktok_study_next = (night["start"], time.time() + delay)
+                if study.queue_revision == getattr(service, "tiktok_queue_revision", 0):
+                    service.tiktok_study_next = (night["start"], time.time() + delay)
 
     service.tiktok_study_worker = threading.Thread(target=run, name="tiktok-study", daemon=True)
     service.tiktok_study_worker.start()

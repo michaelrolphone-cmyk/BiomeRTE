@@ -190,6 +190,7 @@
   <button data-tab="roll" aria-pressed="false">Gallery</button>
   <button data-tab="training" aria-pressed="false">Training</button>
   <button data-tab="memory" aria-pressed="false">Memory</button>
+  <button data-tab="profiles" aria-pressed="false" aria-controls="profiles">Profiles</button>
   <button data-tab="info" aria-pressed="false">Activity</button>
 </div>
 <section id="thread">
@@ -474,6 +475,54 @@
     <p id="note-status" role="status"></p>
   </div>
   <div id="notes"></div>
+</section>
+<section id="profiles" aria-labelledby="profiles-title" hidden>
+  <div class="profiles-inner">
+    <div class="profiles-row">
+      <h2 id="profiles-title">TikTok profiles</h2>
+      <button type="button" id="profiles-refresh">Refresh</button>
+    </div>
+    <form id="profiles-add">
+      <label for="profiles-username">Add a username for nightly indexing</label>
+      <div class="profiles-row">
+        <input id="profiles-username" type="text" placeholder="@username" maxlength="25" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+        <button type="submit" id="profiles-queue">Add</button>
+      </div>
+      <small>Sophia checks visible content during sleep. Mutual friends are included automatically.</small>
+      <p id="profiles-feedback" role="status"></p>
+    </form>
+    <p id="profiles-status" role="status"></p>
+    <div id="profiles-list" hidden>
+      <label for="profiles-account">Account</label>
+      <select id="profiles-account"></select>
+      <div class="profiles-row">
+        <p id="profiles-progress"></p>
+        <button id="profiles-remove" type="button" hidden>Remove request</button>
+      </div>
+      <p id="profiles-retention" hidden>Removing a request keeps the notes. Mutual friends still update.</p>
+      <div id="profiles-detail" hidden>
+        <dl id="profiles-counts" aria-label="Saved observations and coverage"></dl>
+        <details id="profiles-overview">
+          <summary>Profile overview</summary>
+          <p id="profiles-summary"></p>
+        </details>
+      </div>
+      <form id="profiles-ask">
+        <label id="profiles-prompt" for="profiles-question">Ask Qwen</label>
+        <textarea id="profiles-question" rows="3" maxlength="2000" placeholder="What interests show up in their posts and reposts?" required></textarea>
+        <div class="profiles-row">
+          <small id="profiles-context"></small>
+          <button id="profiles-send" type="submit" disabled>Ask Qwen</button>
+        </div>
+      </form>
+      <p id="profiles-reply-state" role="status"></p>
+      <article id="profiles-reply" aria-label="Answer and supporting notes" hidden>
+        <h3 id="profiles-asked"></h3>
+        <p id="profiles-answer"></p>
+        <div id="profiles-sources"></div>
+      </article>
+    </div>
+  </div>
 </section>
 <section id="info" hidden>
   <button id="open-log" type="button">Open LLM log</button>

@@ -30,6 +30,9 @@ class Bridge:
     """Only wait() simulates Android. Browser calls, checks and planning are real."""
     def __init__(self):
         self.page, self.seq, self.trace = 'launcher', 0, []
+        self.query, self.hint, self.editor = '', 'Search TikTok', 'b'*32
+        self.result, self.opened, self.private = '@solo', '@solo', False
+        self.wait_results = 0
         self.after = None
         self.world = SimpleNamespace(s={'paused':False},lock=threading.RLock(),sleep_generation=7)
         self.world.device = SimpleNamespace(current=lambda now:self.ui, dispatch=android.Handset.dispatch.__get__(self),
@@ -43,9 +46,28 @@ class Bridge:
         if page == 'launcher':
             nodes = [n('TikTok',370,490)]
         elif page == 'feed':
-            nodes = [n('For You',510,90),n('Friends',210,950),n('Home',90,950),n('Profile, tab',903,950)]
+            nodes = [n('For You',510,90),n('Friends',210,950),n('Home',90,950),n('Profile, tab',903,950),
+                     n('Search',924,80)]
         elif page == 'mine':
-            nodes = profile('@sophia',True)
+            nodes = profile('@sophia',True) + [n('Home',90,950)]
+        elif page in ('entry','search','top','users'):
+            nodes = [n(self.query or self.hint,412,87,editable=True,focused=page=='search',
+                       showingHint=not self.query,editorState='text' if self.query else 'empty',
+                       textUnits=len(self.query),editorId=self.editor,hint=self.hint,
+                       multiline=False,inputType=1),n('Search',920,86)]
+            if page in ('top','users'):
+                nodes += [n('Top',135,173,selected=page=='top'),n('Users',340,175,selected=page=='users'),
+                          n('@solos',311,261),n('Follow',840,259)]
+            if page == 'users' and self.wait_results:
+                self.wait_results -= 1
+            elif page == 'users':
+                nodes += [n(self.result,314,382),n('Follow',834,380)]
+        elif page == 'requested':
+            nodes = profile(self.opened)
+            nodes[-1]['label'] = 'Follow'
+            nodes += [n('Posts, tab',150,450,selected=True),n('No posts yet',440,601)]
+            if self.private:
+                nodes.append(n('This account is private',480,510))
         elif page in ('list1','list2'):
             nodes = [n('Following 3, tab, selected',240,87),n('Followers',541,87)]
             if page == 'list1':
@@ -83,7 +105,8 @@ class Bridge:
         self.screen_view = study._hash(page, str(nodes))
         self.ui = android.observation(dict(package=package,device='play',physical=False,
             focusWindow=dict(kind='resumed-activity',package=package,resumedPackage=package,windowId=1),
-            nodes=nodes,view=self.screen_view,capturedAt=self.screen_at,apps=[study.PACKAGES[0]],
+            nodes=nodes,view=self.screen_view,surface='a'*64,canReplace=True,
+            capturedAt=self.screen_at,apps=[study.PACKAGES[0]],
             frameSequence=self.seq,bridgeInstance='bridge',captureState='current'))
         self.world.device.lineage['afterReceipt'] = self.after
 
@@ -99,6 +122,7 @@ class Bridge:
             self.trace.append((self.page,target,data))
             if target == 'back':
                 self.page = {'list2':'mine','list1':'mine','posts':'list1','movie':'posts',
+                             'requested':'users','users':'feed','search':'feed',
                              'likes':'posts','reposts':'list1','potter':'follows','follows':'posts'}[self.page]
             elif target == 'open':
                 assert self.page == 'launcher' and data['package'] == study.PACKAGES[0]
@@ -108,10 +132,17 @@ class Bridge:
                 self.page = 'list2'
             elif target == 'tap':
                 self.page = {('feed',903):'mine',('mine',245):'list1',('list1',261):'posts',
+                             ('mine',90):'feed',('feed',924):'entry',('entry',412):'search',
+                             ('search',920):'top',('top',340):'users',('users',314):'requested',
                              ('posts',245):'follows',('posts',813):'likes',('posts',490):'reposts',
                              ('posts',166):'movie',('posts',500):'movie',('follows',260):'potter'}[
                                  self.page,data['x']]
                 self.position = 0
+            elif target in ('type','replace'):
+                assert self.page == 'search'
+                assert data['editorBinding']['operationId'] == uid
+                android.validate_bound_edit(self.ui, target, data)
+                self.query = data['text']
             else:
                 raise AssertionError(target)
             assert study.acknowledge(self.world,uid,True)
@@ -156,6 +187,78 @@ class StudyAndroid(unittest.TestCase):
         nodes = [n('Following',225,78,selected=True),n('Home',70,905),n('Friends',270,916),n('@solo',211,803)]
         with self.assertRaises(study.StudyUnavailable):
             study._contacts(dict(nodes=nodes),True)
+
+    def test_explicit_username_uses_bound_search_and_never_follows(self):
+        for initial, verb in (('', 'type'), ('other', 'replace')):
+            self.bridge.query = initial
+            self.bridge.wait_results = 2
+            self.bridge.trace.clear()
+            self.assertEqual(list(self.browser.items('@solo','posts',set(),requested=True)),[])
+            self.assertEqual([data['text'] for _,act,data in self.bridge.trace if act == verb],['@solo'])
+            self.assertFalse(any(d.get('x') in (840,834,311) or a == 'enter'
+                                 for _,a,d in self.bridge.trace))
+            self.assertEqual(self.bridge.page,'requested')
+        # Normal discovery still starts at the own profile and excludes @solo.
+        self.assertEqual(list(self.browser.friends()),['@ari','@bea'])
+
+    def test_nearby_search_result_and_wrong_profile_never_count(self):
+        self.bridge.result = '@other'
+        with patch.object(study.time,'monotonic',side_effect=lambda:self.bridge.screen_at), \
+                self.assertRaisesRegex(study.StudyUnavailable,'unique exact'):
+            list(self.browser.items('@solo','posts',set(),requested=True))
+        self.assertEqual(self.bridge.page,'users')
+        self.bridge.result = 'solo'
+        self.bridge.opened = '@solos'
+        with self.assertRaisesRegex(study.StudyUnavailable,'does not match'):
+            list(self.browser.items('@solo','posts',set(),requested=True))
+
+    def test_no_text_into_unbound_or_unrelated_field(self):
+        for editor, hint in (('missing','Search TikTok'),('a'*32,'Your comment')):
+            bridge = Bridge()
+            bridge.hint, bridge.editor = hint, editor
+            browser = study.Browser(bridge,Mock())
+            with patch.object(study.time,'monotonic',side_effect=lambda:bridge.screen_at), \
+                    self.assertRaises(study.StudyUnavailable):
+                list(browser.items('@solo','posts',set(),requested=True))
+            self.assertFalse(any(a in ('type','replace','enter') for _,a,_ in bridge.trace))
+
+    def test_stale_editor_rejected_even_when_view_matches(self):
+        self.bridge.page = 'search'
+        self.bridge.paint()
+        ui, _ = self.browser._read()
+        wait = self.bridge.wait
+        def change_editor(seconds):
+            self.bridge.ui['nodes'][0]['editorId'] = 'd'*32
+            wait(seconds)
+        with patch.object(self.bridge,'wait',side_effect=change_editor), \
+                self.assertRaisesRegex(study.StudyUnavailable,'declined'):
+            self.browser._send(ui,'query',text='@solo',search=True)
+        self.assertFalse(self.bridge.trace)
+        self.assertFalse(hasattr(self.bridge.world,'study_input'))
+
+    def test_bad_editor_readback_never_submits_search(self):
+        wait = self.bridge.wait
+        def wrong_readback(seconds):
+            wait(seconds)
+            if self.bridge.query:
+                self.bridge.query = '@solos'
+                self.bridge.paint()
+        with patch.object(self.bridge,'wait',side_effect=wrong_readback), \
+                patch.object(study.time,'monotonic',side_effect=lambda:self.bridge.screen_at), \
+                self.assertRaises(study.StudyUnavailable):
+            list(self.browser.items('@solo','posts',set(),requested=True))
+        self.assertEqual(self.bridge.page,'search')
+        self.assertEqual(self.bridge.trace[-1][1],'type')
+
+    def test_private_requested_account_and_bad_handles(self):
+        for handle in ['@foo/bar','@x@foo','@foo.','@x\ny']:
+            with self.assertRaises(ValueError):
+                list(self.browser.items(handle,'posts',set(),requested=True))
+        self.assertFalse(self.bridge.trace)
+        self.bridge.private = True
+        with self.assertRaises(study.Hidden):
+            list(self.browser.items('@solo','posts',set(),requested=True))
+        self.assertEqual(list(self.browser.friends()),['@ari','@bea'])
 
     def test_cover_fallback_ignores_view_totals_and_marks_blank_as_incomplete(self):
         out = io.BytesIO()

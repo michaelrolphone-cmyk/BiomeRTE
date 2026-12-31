@@ -99,7 +99,7 @@ def _interruptible(service, check):
             check()
 
 
-def _ask(service, check, config, guide, evidence, schema, frames=()):
+def _ask(service, check, config, guide, evidence, schema, frames=(), *, lane="tiktok-study"):
     import brain
     import model_log
     import thought_budget
@@ -121,7 +121,7 @@ def _ask(service, check, config, guide, evidence, schema, frames=()):
             check()
             if prompt + budget > capacity:
                 raise _TooLarge("Study input exceeds measured model context")
-            with service.thought_budget.reserve("tiktok-study", capacity, prompt, 0, answer_reserve=budget):
+            with service.thought_budget.reserve(lane, capacity, prompt, 0, answer_reserve=budget):
                 check()
                 # Keep third-party screen contents out of the raw HTTP log.
                 token = model_log.context.set((None, "tiktok_study"))

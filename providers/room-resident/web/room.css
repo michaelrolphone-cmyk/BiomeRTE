@@ -516,3 +516,43 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 #dermis-panel select,#dermis-panel input{min-height:40px;max-width:100%;background:#342828}
 #dermis-panel #dermis-strength{width:5em}
 @media(max-width:620px){#dermis-panel{top:58px;left:7px}#dermis-panel .dermis-panel-content{width:246px;max-width:calc(100vw - 24px)}}
+
+/* The account picker, saved evidence and private questions share one owner tab. */
+#profiles{flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;color:#f9eee1}
+.profiles-inner{max-width:760px;margin:auto;padding:14px 16px max(20px,env(safe-area-inset-bottom))}
+.profiles-row{display:flex;gap:10px;align-items:center;justify-content:space-between}
+#profiles h2{font:normal 24px/1.2 Georgia,serif;margin:0;letter-spacing:-.4px}
+#profiles label{font-size:14px;display:block;font-weight:550;margin-bottom:7px}
+#profiles input,#profiles select,#profiles textarea{min-width:0;width:100%;min-height:44px;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:#1d191b;color:inherit;font:inherit;font-size:16px}
+#profiles select:focus-visible,#profiles summary:focus-visible{outline:2px solid var(--peach);outline-offset:1px}
+#profiles input{flex:1}
+#profiles textarea{resize:vertical;display:block;margin-bottom:9px;line-height:1.4}
+#profiles button{flex-shrink:0;min-height:42px;padding:9px 12px;font-size:14px;color:var(--peach)}
+#profiles button[type=submit]{padding-inline:17px;background:var(--peach);color:#37251e;font-weight:600}
+#profiles button[type=submit]:enabled:hover{background:#ffdbb8}
+#profiles button:disabled{opacity:.52;cursor:default}
+#profiles small,#profiles-retention,#profiles-progress{display:block;font-size:13px;color:var(--quiet);line-height:1.4}
+#profiles-add{padding:12px 0 14px;border-bottom:1px solid var(--line)}
+#profiles-add small{margin-top:7px}
+#profiles [role=status]:not(:empty){font-size:14px;color:var(--peach);margin-top:10px}
+#profiles-list{margin-top:14px}
+#profiles-account+.profiles-row{margin-top:6px}
+#profiles #profiles-remove{padding:7px;font-size:13px;background:none;text-decoration:underline;text-underline-offset:3px}
+#profiles-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(122px,100%),1fr));gap:7px;margin:12px 0 4px}
+#profiles-counts div{border:1px solid var(--line);padding:9px 11px;border-radius:10px;background:#ffffff04}
+#profiles-counts dt{font-size:14px;font-weight:550;font-variant-numeric:tabular-nums}
+#profiles-counts dd{margin:2px 0 0;color:var(--quiet);font-size:13px}
+#profiles-counts dd::first-letter{ text-transform:uppercase }
+#profiles summary{cursor:pointer;padding:12px 0;color:var(--peach);font-size:14px}
+#profiles details p,#profiles-answer{white-space:pre-wrap;font-size:15px;line-height:1.55;user-select:text}
+#profiles details p{padding-bottom:12px;color:#e8dcd2}
+#profiles-ask{border-top:1px solid var(--line);padding-top:13px}
+#profiles-ask label{font-size:16px;color:#ffe0ba}
+#profiles-reply{border-left:2px solid var(--peach);padding-left:13px;margin-top:18px}
+#profiles-reply h3{font-size:15px;margin:0 0 7px;color:var(--quiet);font-weight:500}
+#profiles-sources:not(:empty){margin-top:12px}
+#profiles-sources details{border-top:1px solid var(--line)}
+@media(max-width:780px){
+  #workspace:has(#profiles:not([hidden])){grid-template-rows:18% minmax(0,82%)}
+  #workspace:has(#profiles textarea:focus){grid-template-rows:0 minmax(0,100%)}
+}

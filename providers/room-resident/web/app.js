@@ -236,6 +236,10 @@ function controls(){
   modelLogControls();
   portraitControls();
   layoutControls();
+  const profiles=mountTikTokStudy(api);
+  const showProfiles=()=>profiles.setActive(tab==='profiles'&&!document.hidden&&!$('#workspace > aside').hidden);
+  document.addEventListener('visibilitychange',showProfiles);
+  for(const b of document.querySelectorAll('#room-layout button'))b.addEventListener('click',showProfiles);
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
     tab=b.dataset.tab;
     if(tab!=='display')cancelOwnerContact?.();
@@ -246,6 +250,7 @@ function controls(){
       t.setAttribute('aria-pressed',String(t===b));
       t.classList.toggle('selected',t===b);$('#'+t.dataset.tab).hidden=t!==b;
     }
+    showProfiles();
     refreshPhone();
     if(tab==='thread')$('#conversation').scrollTop=$('#conversation').scrollHeight;
     if(tab==='memory')loadNotes();
@@ -1251,6 +1256,232 @@ function portraitControls(){
   };
   refreshPortraitPicker();
 }
+// Owner tools only. Never put the question in Sophia's conversation or goal queue.
+function mountTikTokStudy(api){
+  const username=$('#profiles-username'),picker=$('#profiles-account'),question=$('#profiles-question');
+  const refresh=$('#profiles-refresh'),remove=$('#profiles-remove'),send=$('#profiles-send');
+  const status=$('#profiles-status'),feedback=$('#profiles-feedback'),replyState=$('#profiles-reply-state');
+  const labels={posts:'Posts',likes:'Likes',reposts:'Reposts',following:'Following'};
+  const chats=new Map();
+  let active=false,selected='',retained=0,revision=0,saving=false,refreshTimer,replyTimer;
+
+  async function call(action,fields={}){
+    const data=await (await api('/api/memory',{method:'POST',cache:'no-store',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({operation:'tiktok-study',action,...fields})})).json();
+    if(data.error)throw Object.assign(new Error(data.error),{reported:true});
+    return data;
+  }
+  function chat(handle){
+    if(!chats.has(handle))chats.set(handle,{draft:''});
+    return chats.get(handle);
+  }
+  function canAsk(){
+    send.disabled=!selected||!retained||!question.value.trim()||chat(selected).busy;
+  }
+  function renderReply(){
+    const q=chat(selected),sources=$('#profiles-sources');
+    replyState.textContent=q.error||(q.busy?'Qwen is checking the saved notes for '+selected+'…':'');
+    $('#profiles-reply').hidden=!q.answer;
+    $('#profiles-asked').textContent=q.answer?q.asked:'';
+    $('#profiles-answer').textContent=q.answer||'';
+    sources.replaceChildren();
+    for(const note of q.sources||[]){
+      const item=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('p');
+      summary.textContent=(labels[note.section]||'Source')+' · Note '+note.id;
+      text.textContent=note.text;
+      item.append(summary,text);
+      sources.append(item);
+    }
+    canAsk();
+  }
+  // A result may arrive after a tab change. Keep it with the original handle
+  // and ticket, and only poll while that account is actually visible.
+  async function checkReply(handle){
+    const q=chats.get(handle);
+    if(!active||selected!==handle||!q?.ticket||q.polling)return;
+    const ticket=q.ticket;
+    q.polling=true;
+    try{
+      const result=await call('result',{handle,ticket});
+      if(result.handle!==handle||result.ticket!==ticket)throw Error('Mismatched response');
+      q.error='';
+      if(result.status==='complete'&&result.answer){
+        q.answer=result.answer;
+        q.sources=result.sources;
+        q.displayTicket=ticket;
+        q.ticket=null;q.busy=false;
+        if(q.draft.trim()===q.asked)q.draft='';
+      }else if(result.status!=='pending')throw Error('Invalid response');
+    }catch(e){
+      q.error=e.reported?e.message:'Waiting to reconnect for the answer…';
+      if(e.reported){q.ticket=null;q.busy=false}
+    }finally{
+      q.polling=false;
+      if(active&&selected===handle&&chats.get(handle)===q){
+        if(question.value!==q.draft)question.value=q.draft;
+        renderReply();
+        if(q.ticket)replyTimer=setTimeout(()=>checkReply(handle),q.error?5000:1500);
+      }
+    }
+  }
+  question.oninput=()=>{
+    if(selected)chat(selected).draft=question.value;
+    canAsk();
+  };
+  $('#profiles-ask').onsubmit=async event=>{
+    event.preventDefault();
+    canAsk();
+    if(send.disabled)return;
+    const handle=selected,q=chat(handle);
+    Object.assign(q,{busy:true,asked:question.value.trim(),draft:question.value,error:'',answer:'',sources:[],displayTicket:null});
+    renderReply();
+    try{
+      const response=await call('ask',{handle,question:q.asked});
+      if(response.handle!==handle||!response.ticket||response.status!=='pending')throw Error('Invalid receipt');
+      q.ticket=response.ticket;
+      await checkReply(handle);
+    }catch(e){
+      q.busy=false;
+      q.error=e.reported?e.message:'The request could not be confirmed. Your question is still here.';
+      if(selected===handle&&chats.get(handle)===q)renderReply();
+    }
+  };
+  function renderDetail(account){
+    $('#profiles-counts').replaceChildren(...Object.entries(labels).map(([section,label])=>{
+      const data=account.sections[section];
+      const cell=document.createElement('div'),name=document.createElement('dt'),value=document.createElement('dd');
+      name.textContent=label+' · '+data.count;
+      value.textContent=data.status;
+      cell.append(name,value);
+      return cell;
+    }));
+    const summary=$('#profiles-summary');
+    const overview=account.overview||'Qwen has not written an overview yet.';
+    if(summary.textContent!==overview)summary.textContent=overview;
+    $('#profiles-detail').hidden=false;
+  }
+  function select(account){
+    const handle=account?.handle||'';
+    if(selected!==handle){
+      clearTimeout(replyTimer);
+      selected=handle;
+      $('#profiles-detail').hidden=true;
+      $('#profiles-counts').replaceChildren();
+      $('#profiles-summary').textContent='';
+      $('#profiles-overview').open=false;
+      question.value=handle?chat(handle).draft:'';
+      renderReply();
+      if(handle)void checkReply(handle);
+    }
+    $('#profiles-list').hidden=!handle;
+    if(!handle)return;
+    picker.value=handle;
+    retained=account.retained;
+    remove.hidden=$('#profiles-retention').hidden=!account.requested;
+    $('#profiles-progress').textContent=account.phase.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase())+' · '+retained+' saved';
+    $('#profiles-prompt').textContent='Ask about '+handle;
+    $('#profiles-context').textContent=retained?'Qwen uses only this account’s saved observations.':
+      'Questions unlock when Sophia saves the first observation.';
+    canAsk();
+  }
+  function showList(accounts,preferred){
+    const signature=JSON.stringify(accounts.map(a=>a.handle));
+    if(picker.dataset.accounts!==signature){
+      picker.replaceChildren(...accounts.map(a=>new Option(a.handle,a.handle)));
+      picker.dataset.accounts=signature;
+    }
+    for(const handle of chats.keys())if(handle&&!accounts.some(a=>a.handle===handle))chats.delete(handle);
+    const found=accounts.find(a=>a.handle===preferred);
+    select(found||accounts[0]);
+    status.textContent=accounts.length?'':'No accounts yet. Add a username above or wait for a mutual friend.';
+  }
+  // Keep drafts and selection intact across periodic status reads. A newer
+  // selection or edit invalidates both stages of an outstanding refresh.
+  async function load(action='list',handle=''){
+    if(!active||saving)return;
+    clearTimeout(refreshTimer);
+    const version=++revision;
+    const edit=action==='add'||action==='remove';
+    let confirmed=false;
+    if(edit){
+      saving=remove.disabled=picker.disabled=username.disabled=$('#profiles-queue').disabled=true;
+      feedback.textContent=action==='add'?'Adding…':'Removing request…';
+    }
+    refresh.disabled=true;
+    if(!selected)status.textContent='Loading accounts…';
+    try{
+      if(action!=='detail'){
+        const data=await call(action,edit?{handle}:{});
+        if(version!==revision)return;
+        const added='@'+handle.replace(/^@/,'').toLowerCase();
+        if(action==='add'){
+          if(!data.accounts.some(a=>a.handle===added&&a.requested))throw Error('Unconfirmed');
+          username.value='';
+          feedback.textContent=added+' is on the nightly list.';
+        }else if(action==='remove'){
+          if(data.accounts.some(a=>a.handle===handle&&a.requested))throw Error('Unconfirmed');
+          feedback.textContent='Removed the request for '+handle+'. Saved notes remain.';
+        }
+        confirmed=true;
+        showList(data.accounts,action==='add'?added:selected);
+      }
+      if(!selected)return;
+      const q=chat(selected),displayTicket=q.displayTicket;
+      const account=await call('detail',{handle:selected,displayTicket});
+      if(version!==revision)return;
+      if(account.handle!==selected)throw Error('Mismatched profile');
+      if(displayTicket&&displayTicket===q.displayTicket&&account.answerCurrent===false){
+        Object.assign(q,{displayTicket:null,answer:'',sources:[],error:'The answer expired or a cited note changed. Ask again for an updated answer.'});
+        if(!q.draft)question.value=q.draft=q.asked;
+        renderReply();
+      }
+      select(account);
+      renderDetail(account);
+      status.textContent='';
+    }catch(e){
+      if(version!==revision)return;
+      if(edit&&!confirmed){
+        feedback.textContent=e.reported?e.message:'Could not confirm the change. Refresh before retrying.';
+        status.textContent='';
+      }else status.textContent=e.reported?e.message:'Could not refresh profiles. Check the connection and try again.';
+    }finally{
+      if(edit)saving=remove.disabled=picker.disabled=username.disabled=$('#profiles-queue').disabled=false;
+      if(version===revision){
+        refresh.disabled=false;
+        if(active)refreshTimer=setTimeout(()=>load(),20000);
+      }else if(edit){
+        feedback.textContent='Check the refreshed list to confirm the change.';
+        if(active)void load();
+      }
+    }
+  }
+  picker.onchange=()=>{
+    feedback.textContent='';
+    select({handle:picker.value,phase:'Loading',retained:0});
+    return load('detail');
+  };
+  refresh.onclick=()=>load();
+  $('#profiles-add').onsubmit=event=>{
+    event.preventDefault();
+    const name=username.value.trim();
+    if(!name){feedback.textContent='Enter a TikTok username.';return}
+    return load('add',name);
+  };
+  remove.onclick=()=>load('remove',selected);
+  return {setActive(value){
+    if(active===value)return;
+    active=value;
+    if(!active){
+      revision++;
+      clearTimeout(refreshTimer);clearTimeout(replyTimer);
+      return;
+    }
+    if(selected){question.value=chat(selected).draft;renderReply();void checkReply(selected)}
+    return load();
+  }};
+}
+
 function mountSleep(api){
   const panel=$('#sleep-panel'),input=$('#sleep-start'),save=$('#sleep-save'),feedback=$('#sleep-feedback');
   const onceForm=$('#sleep-once-form'),onceToggle=$('#sleep-once-enabled'),onceFields=$('#sleep-once-fields'),
@@ -1310,7 +1541,7 @@ function mountSleep(api){
     if(study){
       info.push((sleep.asleep?'TikTok':'Last TikTok study')+' · '+study.phase);
       if(study.friends!=null)info.push(study.friends+' mutuals');
-      if(study.section)info.push('friend '+study.friend+' · '+study.section);
+      if(study.section)info.push((study.requested?'requested account':'friend '+study.friend)+' · '+study.section);
       if(study.retained!=null)info.push(study.retained+' retained');
       info.push(study.added+' added this pass');
       if(study.private)info.push(study.private+' private');

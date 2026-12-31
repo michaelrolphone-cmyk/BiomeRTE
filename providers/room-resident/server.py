@@ -2270,7 +2270,10 @@ class Handler(BaseHTTPRequestHandler):
                 with w.lock: matches=w.vault.owner_search(term)
                 return self.reply(200,matches)
             if verb=='POST' and p=='/api/memory':
-                edit=self.data(8192)
+                edit=self.data(16384)
+                if edit.get('operation')=='tiktok-study':
+                    import tiktok_study_owner
+                    return self.reply(200,tiktok_study_owner.handle(service,edit))
                 if edit.get('operation')=='model-log':
                     import model_log
                     return self.reply(200,model_log.review(service.data,edit))
