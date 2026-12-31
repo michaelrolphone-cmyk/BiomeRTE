@@ -164,7 +164,9 @@ def hierarchy(xml, width, height, *, root=None):
         row = dict(label=label, x=x, y=y, editable=edit, focused=focused)
         # Keep the actual clipped rectangle for safe app-neutral editor
         # hit-testing. Coordinates share the existing normalized display space.
-        if edit or clickable or re.search(r"\b(?:send|submit|publish|post|confirm)\b", label, re.I):
+        # TikTok exposes many chat bubbles as passive text nodes. Keep their
+        # measured rectangles too, without promoting them to tap targets.
+        if edit or clickable or (a.get("package") in TIKTOK and text) or re.search(r"\b(?:send|submit|publish|post|confirm)\b", label, re.I):
             row["bounds"] = [round(1000*l/width), round(1000*t/height),
                              round(1000*r/width), round(1000*b/height)]
         if clickable:

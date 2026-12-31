@@ -2271,6 +2271,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,matches)
             if verb=='POST' and p=='/api/memory':
                 edit=self.data(16384)
+                if edit.get('operation')=='tiktok-dm':
+                    import tiktok_dm
+                    return self.reply(200,tiktok_dm.handle(service,edit))
                 if edit.get('operation')=='tiktok-study':
                     import tiktok_study_owner
                     return self.reply(200,tiktok_study_owner.handle(service,edit))

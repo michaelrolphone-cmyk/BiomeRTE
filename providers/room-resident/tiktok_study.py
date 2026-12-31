@@ -240,6 +240,8 @@ class Study:
             ident = notes.write_overview(self.world.vault, handle, summary, facts, coverage,
                                          self.clock(), previous[0] if previous else None)
             db.execute("INSERT OR REPLACE INTO tiktok_study_profiles VALUES(?,?,?)", (handle, ident, revision))
+            import tiktok_dm_memory
+            tiktok_dm_memory.link_profile(db, self.world.vault, handle)
 
     def sweep(self, browser):
         """One verified roster. Finish interrupted sections before refreshes.

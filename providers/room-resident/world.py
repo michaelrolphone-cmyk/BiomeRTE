@@ -2239,6 +2239,9 @@ class World:
                     from tiktok_study_android import dispatch
                     return dict(command=dispatch(self,now,frame))
                 return dict(command=None)
+            if getattr(self, 'dm_active', False) and not (manual_nova or dev.manual or self.s['paused']):
+                from tiktok_dm_android import dispatch
+                return dict(command=dispatch(self, now, frame))
             if getattr(self,'autonomous_resident',False) and not manual_nova:
                 import resident_experience
                 change=resident_experience.foreground_transition(previous_ui,dev.ui,self.s.get('activity'),now)
@@ -2373,6 +2376,12 @@ class World:
                 data=dict(data,ok=False,error=data.get('error') or reason)
             if not data['ok'] and (not isinstance(data.get('error'),str) or not data['error'].strip()):
                 data=dict(data,error='Android declined')
+            if image is None and uid.startswith('dm-'):
+                from tiktok_dm_android import acknowledge
+                if acknowledge(self,uid,data['ok'],data.get('error'),
+                               not_started=data.get('inputStarted') is False and not data.get('uncertain')):
+                    self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
+                    return
             if image is None and uid.startswith('study-'):
                 from tiktok_study_android import acknowledge
                 if acknowledge(self,uid,data['ok'],data.get('error')):return

@@ -237,7 +237,12 @@ function controls(){
   portraitControls();
   layoutControls();
   const profiles=mountTikTokStudy(api);
-  const showProfiles=()=>profiles.setActive(tab==='profiles'&&!document.hidden&&!$('#workspace > aside').hidden);
+  const direct=mountTikTokDM(api);
+  const showProfiles=()=>{
+    const visible=!document.hidden&&!$('#workspace > aside').hidden;
+    profiles.setActive(tab==='profiles'&&visible);
+    direct.setActive(tab==='direct'&&visible);
+  };
   document.addEventListener('visibilitychange',showProfiles);
   for(const b of document.querySelectorAll('#room-layout button'))b.addEventListener('click',showProfiles);
   for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
@@ -1257,6 +1262,121 @@ function portraitControls(){
   refreshPortraitPicker();
 }
 // Owner tools only. Never put the question in Sophia's conversation or goal queue.
+function mountTikTokDM(api){
+  const list=$('#dm-list'),scan=$('#dm-scan'),status=$('#dm-state'),error=$('#dm-error');
+  let active=false,timer,serial=0,edits=0,queue=Promise.resolve(),snapshot='';
+  function noteLink(id,text){
+    const button=document.createElement('button');
+    button.textContent=text;
+    button.onclick=()=>{
+      noteQuery.value='#'+id;
+      $('[data-tab="memory"]').click();
+    };
+    return button;
+  }
+  function item(row,problem){
+    const article=document.createElement('article'),label=document.createElement('label');
+    const toggle=document.createElement('input'),identity=document.createElement('span');
+    toggle.type='checkbox';
+    toggle.checked=row.enabled;
+    toggle.disabled=row.ambiguous&&!row.enabled;
+    toggle.onchange=()=>change('set',{id:row.id,enabled:toggle.checked});
+    identity.textContent=row.name||row.handle;
+    const account=document.createElement('small');
+    account.textContent=[row.handle!==row.name&&row.handle,'via '+row.account].filter(Boolean).join(' · ');
+    identity.append(account);
+    label.append(identity,toggle);
+    article.append(label);
+    if(row.preview){
+      const preview=document.createElement('p');
+      preview.textContent=row.preview;
+      preview.className='dm-preview';
+      article.append(preview);
+    }
+    const detail=document.createElement('small');
+    const state=row.ambiguous?'Duplicate name · waiting for a distinct TikTok identity':
+      !row.visible?'Outside the latest inbox':
+      !row.enabled?'Replies off':
+      row.uncertain?'Send unconfirmed · checking the thread before replying':
+      !row.initialized?'Reading history':
+      row.pending?row.pending+' new · waiting for Qwen':'Replies on';
+    detail.textContent=[row.unread&&'Unread',state,problem].filter(Boolean).join(' · ');
+    article.append(detail);
+    if(row.note)article.append(noteLink(row.note,'Conversation memory'));
+    if(row.profile)article.append(noteLink(row.profile,'Profile'));
+    return article;
+  }
+  function render(result){
+    const rows=result.conversations,enabled=rows.filter(row=>row.enabled).length;
+    scan.disabled=result.active;
+    status.textContent=result.status.phase+(result.checkedAt?' · Last check '+new Date(result.checkedAt*1000)
+      .toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'');
+    const key=JSON.stringify([rows,result.status.errors]);
+    if(key===snapshot)return;
+    snapshot=key;
+    $('#dm-count').textContent=rows.length?enabled+' enabled · '+rows.length+' total':'';
+    $('#dm-empty').hidden=!!rows.length;
+    $('#dm-empty').textContent=result.checkedAt?'No conversations in the last inbox check.':'Check the paired phone for conversations.';
+    const focus=[...list.children].find(a=>a.contains(document.activeElement))?.dataset.id;
+    list.replaceChildren(...rows.map(row=>{
+      const article=item(row,result.status.errors?.[row.id]);
+      article.dataset.id=String(row.id);
+      return article;
+    }));
+    if(focus)list.querySelector('[data-id="'+focus+'"] input')?.focus({preventScroll:true});
+  }
+  async function request(action,data={}){
+    const response=await api('/api/memory',{method:'POST',body:JSON.stringify({operation:'tiktok-dm',action,...data})});
+    const result=await response.json();
+    if(result.error)throw Error(result.error);
+    return result;
+  }
+  async function refresh(){
+    clearTimeout(timer);
+    if(!active||edits)return;
+    const token=++serial;
+    try{
+      const result=await request('list');
+      if(token!==serial||!active)return;
+      render(result);
+    }catch(e){
+      if(token===serial)status.textContent='Could not reach the Room. Retrying…';
+    }finally{
+      if(active&&token===serial)timer=setTimeout(refresh,3000);
+    }
+  }
+  function change(action,data={}){
+    ++serial;
+    ++edits;
+    clearTimeout(timer);
+    error.textContent='';
+    scan.disabled=true;
+    queue=queue.then(async()=>{
+      try{
+        const result=await request(action,data);
+        if(active&&edits===1)render(result);
+      }catch(e){
+        snapshot='';
+        error.textContent='Change unconfirmed. '+e.message;
+      }finally{
+        --edits;
+        if(!edits)await refresh();
+      }
+    });
+    return queue;
+  }
+  scan.onclick=()=>change('scan');
+  return {setActive(value){
+    if(active===value)return;
+    active=value;
+    ++serial;
+    clearTimeout(timer);
+    if(active)return refresh();
+    list.replaceChildren();
+    snapshot='';
+  }};
+}
+
 function mountTikTokStudy(api){
   const username=$('#profiles-username'),picker=$('#profiles-account'),question=$('#profiles-question');
   const refresh=$('#profiles-refresh'),remove=$('#profiles-remove'),send=$('#profiles-send');

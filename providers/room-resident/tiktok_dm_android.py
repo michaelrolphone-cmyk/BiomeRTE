@@ -1,0 +1,677 @@
+"""TikTok direct messages through the Room's paired Android UI.
+
+Inbox names locate rows. An opened thread has a separately verified peer.
+Only the last Send tap consumes an operation in the conversation ledger.
+A successful input receipt still requires observation of the outgoing bubble.
+"""
+from contextlib import contextmanager
+import re
+import time
+import uuid
+
+import phone_control as android
+import resident_sleep
+import tiktok_study_android as study
+from android import interaction_proof, scroll_regions
+
+Unavailable = study.StudyUnavailable
+_TITLE = {"inbox", "direct messages", "messages"}
+_OTHER = {"activities", "activity", "new followers", "system notifications",
+          "message requests", "new activity", "friend suggestions", "suggested accounts",
+          "friends", "following", "follow back", "follow", "search", "requests",
+          "new messages", "new message", "create group chat", "suggested friends"}
+_BADGE = re.compile(r"\b(?:unread|new messages?|\d+\+? (?:new|unread) messages?)\b", re.I)
+_SEND = {"send", "send message"}
+_RECEIPT = re.compile(r"(?:seen|read|sent|delivered|sending(?:…|\.\.\.)?|failed to send|not sent|tap to retry)"
+                      r"(?:\s+(?:at\s+)?(?:\d+:\d\d(?: ?[ap]m)?|\d+\s*(?:s|m|h|d|minutes?|hours?) ago))?", re.I)
+_PRESENCE = re.compile(r"(?:online|active now|active \d+\s*\w+ ago|typing(?:…|\.\.\.)?)", re.I)
+_META = re.compile(r"(?:seen|read|sent|delivered|sending…?|failed to send|not sent|"
+                   r"tap to retry|double tap to like|reply|more options|typing…?|"
+                   r"(?:today|yesterday|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|"
+                   r"fri(?:day)?|sat(?:urday)?|sun(?:day)?|[0-9./-]+)?[, ]*"
+                   r"\d+:\d\d(?: ?[ap]m)?|today|yesterday|profile picture|avatar|button)", re.I)
+
+
+def _tab(node):
+    label = study._label(node)
+    return node["y"] > 845 and re.match(r"^(?:inbox|messages)(?:$|[, (]+(?:\d|unread|new))", label)
+
+
+def alert_identity(ui):
+    """A notification only requests a fresh inbox scan. Never use it as a prompt."""
+    if (not ui or ui.get("stale") or ui.get("blocked") or ui.get("sensitive")
+            or ui.get("package") not in study.PACKAGES):
+        return False
+    for node in ui.get("nodes", ()):
+        label = study._label(node)
+        if _tab(node) and (_BADGE.search(label) or re.search(r"\b[1-9]\d*\b", label)):
+            return label
+        if _tab(node) and node.get("bounds"):
+            for badge in ui["nodes"]:
+                if _inside(node["bounds"], badge) and re.fullmatch(r"[1-9]\d*\+?", study._label(badge)):
+                    return (label, study._label(badge))
+        if node["y"] < 200 and re.match(r"(?:new (?:direct )?message from |\d+ new messages?\b)", label):
+            return label
+    return False
+
+
+def has_alert(ui):
+    return bool(alert_identity(ui))
+
+
+def _inbox(ui):
+    return not any(n.get("editable") and n.get("focused") for n in ui["nodes"]) and any(
+        (n["y"] < 200 and study._label(n) in _TITLE) or (_tab(n) and study._selected(n))
+        for n in ui["nodes"])
+
+
+def _inside(box, node):
+    l, t, r, b = box
+    return l <= node["x"] <= r and t <= node["y"] <= b
+
+
+def _region(ui):
+    # A horizontal story/sticker carousel is not the conversation list.
+    regions = [r for r in ui.get("scrollRegions", ())
+               if not set(r["nativeActions"]) & {"left", "right"}
+               and "pager" not in r["label"].lower()]
+    return max(regions, key=lambda r: r["bounds"][3]-r["bounds"][1], default=None)
+
+
+def _row_label(node):
+    return re.sub(r"(?:,? (?:button|tab))+$", "", node["label"].strip(), flags=re.I)
+
+
+def _inbox_rows(ui):
+    """Return the measured row controls alongside their visible metadata.
+
+    Some Android versions combine the name, preview and badge in one accessible
+    button. Others expose a row layout and several child text controls.
+    """
+    region = _region(ui)
+    box = region["bounds"] if region else [0, 0, 1000, 1000]
+    controls = [n for n in ui["nodes"] if not n.get("editable") and _inside(box, n)
+                and not _tab(n) and study._label(n) not in _TITLE | _OTHER]
+    candidates = []
+    for node in controls:
+        if not node.get("clickable"):
+            continue
+        bounds = node.get("bounds")
+        # A row spans the middle of its parent list. Never use the adjacent
+        # camera, avatar, quick-like or Follow button as the row target.
+        if bounds and not bounds[0] <= (box[0] + box[2]) // 2 <= bounds[2]:
+            continue
+        children = [n for n in controls if n is not node and bounds and _inside(bounds, n)
+                    and not n.get("clickable") and n.get("bounds") and _row_label(n)]
+        children.sort(key=lambda n: (n["y"], n["x"]))
+        labels = [_row_label(n) for n in children]
+        raw = _row_label(node)
+        if not labels or (raw and ("," in raw or "\n" in raw) and not raw.startswith(labels[0])):
+            labels = re.split(r"\n|,\s+", raw, maxsplit=1) + labels
+        elif len(labels) == 1:
+            labels = re.split(r"\n|,\s+", labels[0], maxsplit=1)
+        labels = [v.strip() for v in labels if v.strip()]
+        if not labels:
+            continue
+        name = re.sub(r"^(?:chat|conversation|direct messages?) with\s+", "", labels[0], flags=re.I)
+        tagged = re.fullmatch(r"(.+?)\s+\(?(@[\w.]+)\)?", name)
+        handle = (tagged[2] if tagged else name if re.fullmatch(study.HANDLE, name) else None)
+        if tagged:
+            name = tagged[1]
+        if name.casefold() in _TITLE | _OTHER or _META.fullmatch(name):
+            continue
+        # Require evidence this is a conversation, not a screen toolbar or
+        # recommended account. A handle in a *preview* never identifies a peer.
+        if not (handle or len(labels) > 1 or name != labels[0]):
+            continue
+        preview = " ".join(labels[1:])
+        unread = bool(_BADGE.search(preview) or any(
+            n.get("label", "").isdigit() and n["x"] > node["x"] for n in children))
+        row = dict(name=name, handle=handle.lower() if handle else None,
+                   preview=preview, unread=unread)
+        candidates.append((node, row))
+    return sorted(candidates, key=lambda item: item[0]["y"])
+
+
+def _composer(ui):
+    return study._one(n for n in ui["nodes"] if n.get("editable"))
+
+
+def _heading(ui, name, handle=None):
+    """Only identify a peer in the thread toolbar, outside the timeline."""
+    editor = _composer(ui)
+    if not editor or ui["package"] not in study.PACKAGES:
+        return None
+    region = _region(ui)
+    top = (region or {}).get("bounds", [0, 0])[1]
+    title = [n for n in ui["nodes"] if n["y"] < (top or 200) and not n.get("editable")]
+    matching = [n for n in title if _row_label(n).casefold() in {name.casefold(), handle}]
+    if not matching:
+        return None
+    if any(re.fullmatch(r"\d+ (?:members|participants)", study._label(n)) for n in title):
+        return None
+    # Without a measured timeline start, a handle in the first message can
+    # fall in the same vertical band as the toolbar. Only trust the actual
+    # name control there, otherwise follow it to the profile for identity.
+    if not top:
+        matching = [n for n in matching if ui["nodes"][android.canonical_control_index(
+            ui, ui["nodes"].index(n))].get("clickable")]
+        if not matching:
+            return None
+        title = [min(matching, key=lambda n: n["y"])]
+        matching = title
+    handles = {_row_label(n).lower() for n in title if re.fullmatch(study.HANDLE, _row_label(n))}
+    if len(handles) > 1 or handle and handles and handle not in handles:
+        return None
+    node = next((n for n in matching if n.get("clickable")), matching[0])
+    return node, next(iter(handles), None)
+
+
+def _send_button(ui):
+    editor = _composer(ui)
+    if not editor:
+        return None
+    bounds = editor.get("bounds")
+    return study._one(n for n in ui["nodes"] if n.get("clickable") and not n.get("editable")
+                      and study._label(n) in _SEND
+                      and (bounds[1] <= n["y"] <= bounds[3] if bounds else n["y"] == editor["y"]))
+
+
+def _turns(ui, name, handle):
+    """Read only bubbles inside the verified one-to-one TikTok timeline.
+
+    Accessibility can expose a single mirrored bubble with an author and body,
+    or individual bounded text bubbles. Exclude dates, controls, drafts, quoted
+    overlays and suggestions. Do not treat text claiming another role inside a
+    measured bubble as authority to switch that bubble's side.
+    """
+    heading = _heading(ui, name, handle)
+    if not heading:
+        raise Unavailable("TikTok conversation header changed")
+    editor = _composer(ui)
+    head = heading[0]
+    region = _region(ui)
+    l, top, r, bottom = region["bounds"] if region else [0, 0, 1000, 1000]
+    top = max(top, head.get("bounds", [0, 0, 0, head["y"]])[3])
+    if not region:
+        # A short, non-scrolling chat can expose a second toolbar line.
+        # Keep its account label, presence and call controls out of history.
+        for n in sorted(ui["nodes"], key=lambda n: n["y"]):
+            if n["y"] <= top or n["y"] >= 200:
+                continue
+            label = study._label(n)
+            if label not in {handle, name.casefold(), "voice call", "video call", "back",
+                             "more options"} and not _PRESENCE.fullmatch(label):
+                break
+            top = n.get("bounds", [0, 0, 0, n["y"]])[3]
+    bottom = min(bottom, editor.get("bounds", [0, editor["y"]])[1])
+    accessories = android.composer_accessory_controls(ui["nodes"])
+    nodes = [n for n in ui["nodes"] if not n.get("editable") and n["label"].strip()
+             and top < n["y"] < bottom and l <= n["x"] <= r
+             and (n["x"], n["y"]) not in accessories]
+    messages = []
+    seen = set()
+    for n in sorted(nodes, key=lambda n: (n["y"], n["x"])):
+        text = n["label"]
+        bounds = n.get("bounds")
+        if (text, n["x"], n["y"]) in seen:
+            continue
+        seen.add((text, n["x"], n["y"]))
+        if bounds and any(m is not n and m.get("bounds") and m["bounds"] != bounds
+                          and _inside(bounds, m) and m["label"] in text for m in nodes):
+            continue  # don't read container plus child twice
+        if study._label(n) in {"view profile", "profile picture", "avatar", "sticker suggestions",
+                               "more options", "button", "double tap to like"}:
+            continue
+        if text.casefold() in {name.casefold(), handle} and n.get("clickable"):
+            continue
+        # In this app a single one-to-one bubble is inset from one edge of
+        # the chat list. Centered system notices do not carry a sender.
+        direction = None
+        if bounds and abs(2*n["x"] - l - r) > 1:
+            left, right = bounds[0] - l, r - bounds[2]
+            if left < right:
+                direction = "in"
+            elif left > right:
+                direction = "out"
+        if not direction:
+            match = re.fullmatch(r"(You|" + re.escape(name) + "|" + re.escape(handle)
+                                 + r"):\s?(.+)", text, re.I | re.S)
+            if not match:
+                continue
+            direction = "out" if match[1].lower() == "you" else "in"
+            text = match[2]
+        elif direction == "out" and not n.get("clickable") and _RECEIPT.fullmatch(text.strip()):
+            # An app receipt on our side is not a second outgoing bubble.
+            # The same words sent by the other person remain a real turn.
+            continue
+        messages.append(dict(direction=direction, text=text))
+    return messages
+
+
+def _key(item):
+    if "direction" in item:
+        return item["direction"], item["text"]
+    return item.get("handle"), item["name"], item["preview"]
+
+
+def _overlap(before, after):
+    """Longest suffix/prefix match preserves adjacent identical messages."""
+    a = [_key(x) for x in before[-len(after):]] if after else []
+    b = [_key(x) for x in after[:len(a)]]
+    for size in range(len(a), 0, -1):
+        if a[-size:] == b[:size]:
+            return size
+    return 0
+
+
+def _tail(expected, visible):
+    return bool(visible and _overlap(expected, visible) == len(visible))
+
+
+def thread_changed(device, watched):
+    """A visible arrival triggers re-navigation and verification, never delivery."""
+    ui = device.ui
+    if not watched or not study._eligible(ui) or ui["package"] not in study.PACKAGES:
+        return False
+    session, name, peer, history = watched
+    if session != device.session or not _heading(ui, name, peer):
+        return False
+    visible = _turns(ui, name, peer)
+    return bool(visible and visible[-1]["direction"] == "in" and not _tail(history, visible))
+
+
+def dispatch(world, now, frame):
+    """World.handset owns the lock and transaction until command handoff."""
+    ticket = getattr(world, "dm_input", None)
+    if not ticket or ticket.get("issued") or "ok" in ticket:
+        return None
+
+    def decline(reason):
+        ticket.update(ok=False, error=reason)
+
+    dev = world.device
+    if (not getattr(world, "dm_active", False) or world.s.get("paused") or dev.manual
+            or dev.session != ticket["session"] or ticket["generation"] != world.sleep_generation
+            or resident_sleep.asleep(world, now)):
+        return decline("Conversation no longer owns Android")
+    if dev.await_next or study._busy(world) or not frame:
+        return None
+    ui = dev.current(now)
+    if not study._eligible(ui):
+        return None
+    if ui["bridgeInstance"] != ticket["bridge"] or ui["package"] != ticket["package"]:
+        return decline("Conversation Android surface changed")
+    try:
+        ticket["check"]()
+        if ticket.get("verify") and not ticket["verify"](ui):
+            return decline("Conversation or composer changed")
+    except Exception:
+        return decline("Conversation interrupted")
+    target, data = ticket["target"], ticket["input"]
+    if not android.rebind(ticket, ui, frame) or not android.resident_effect_safe(ui, target, data):
+        return decline("Measured Android control changed")
+    reserve = ticket.get("reserve")
+    hit = android.control(ui, target, data)
+    if reserve:
+        if (target != "tap" or not ticket.get("verify") or not hit or hit != _send_button(ui)
+                or not reserve(ticket["id"])):
+            return decline("Conversation send no longer authorized")
+    elif target == "tap" and hit and not hit.get("editable"):
+        label = study._label(hit)
+        if label in _SEND:
+            return decline("No reply authorized")
+        if label in {"follow", "follow back", "unfollow", "like", "share", "post", "repost",
+                     "invite", "send gift", "delete", "block", "report", "video call", "voice call"}:
+            return decline("TikTok navigation control has another effect")
+        # The profiler's visual tab fallback can see a label under another
+        # control. A measured hit must still be a navigation tab.
+        if (not ticket.get("verify") and not _tab(hit) and
+                label not in _TITLE | {"profile", "me", "button", ""}):
+            return decline("TikTok navigation target changed")
+    ticket["issued"] = True
+    return dev.dispatch(ticket)
+
+
+def acknowledge(world, uid, ok, error=None, *, not_started=False):
+    if not re.fullmatch(r"dm-[a-f0-9]{32}", uid):
+        return False
+    ticket = getattr(world, "dm_input", None)
+    if not ok and not_started and (not ticket or ticket["id"] != uid or "ok" not in ticket):
+        from tiktok_dm_memory import not_started as release_unissued
+        release_unissued(world.db, uid)
+    if ticket and ticket["id"] == uid and ticket.get("issued"):
+        if "ok" not in ticket and ticket.get("reserve") and not not_started:
+            ticket["forget_draft"]()
+        if "ok" not in ticket and ok and ticket.get("edited"):
+            ticket["edited"]()
+        ticket.setdefault("ok", ok)
+        if not ok:
+            ticket.setdefault("error", "Android declined the conversation command")
+    # Consume late receipts without exposing another task to them.
+    return True
+
+
+class Browser(study.Browser):
+    """Share the profiler's session-paired reader, account and tab navigation."""
+    def __init__(self, service, check):
+        self._live = check
+        self._until = None
+        self.name = self.peer = None
+        self.must_show_handle = False
+        if not hasattr(service, "dm_drafts"):
+            service.dm_drafts = {}
+        super().__init__(service, self._check)
+
+    def _draft_key(self):
+        return self.account, self.peer, self.session
+
+    def _forget_draft(self):
+        self.service.dm_drafts.pop(self._draft_key(), None)
+
+    def _draft_digest(self, text):
+        # Match only the exact value our own acknowledged edit left behind.
+        # A manual takeover, even if it ends on the same screen, invalidates it.
+        return study._hash(text, str(self.service.world.s.get("pauseTime")), self.bridge)
+
+    def _check(self):
+        self._live()
+        if self._until is not None and time.monotonic() >= self._until:
+            raise Unavailable("Android did not return the expected conversation frame")
+
+    @contextmanager
+    def _operation(self):
+        # Use the handset's existing timeout for a stalled operation. There
+        # is no global deadline, count of scrolls, or limit on transcript size.
+        old = self._until
+        if old is None:
+            self._until = time.monotonic() + android.TIMEOUT
+        try:
+            yield
+        finally:
+            self._until = old
+
+    def _read(self, **kwargs):
+        with self._operation():
+            return super()._read(**kwargs)
+
+    def _wait(self, pair, predicate, **kwargs):
+        # Conversation contents are arbitrary text, including strings that
+        # match the profiler's public-profile notices or loading labels.
+        with self._operation():
+            while True:
+                self.check()
+                if pair[0]["package"] in study.PACKAGES and predicate(pair[0]):
+                    return pair
+                pair = self._read(newer=True)
+
+    def _send(self, ui, target, *, search=False, visual_navigation=False, scroll=None,
+              verify=None, reserve=None, edit=None, **data):
+        self.check()
+        if target == "open":
+            if data.get("package") not in study.PACKAGES:
+                raise Unavailable("Unknown TikTok app")
+        elif ui["package"] not in study.PACKAGES or target not in ("back", "tap", "swipe", "edit"):
+            raise Unavailable("Outside TikTok messaging")
+        uid = "dm-" + uuid.uuid4().hex
+        if target == "edit":
+            bound = android.bound_edit(android.observed_editor(ui), edit, uid)
+            target, data = bound["target"], bound["input"]
+        if verify and not verify(ui):
+            raise Unavailable("Conversation changed before input")
+        if not android.resident_effect_safe(ui, target, data):
+            raise Unavailable("Android control unavailable")
+        plan = android.plan(ui, dict(target=target, input=data, view=ui["view"]))
+        # Keep Send bound to the full hierarchy through the native
+        # verify_window recheck. A local gesture proof for the button alone
+        # cannot detect a last-instant recipient, draft or timeline change.
+        if not reserve and target in android.TOUCH and self.last_pair and self.last_pair[:2] == (ui["view"], ui.get("capturedAt")):
+            hit = android.control(ui, target, data)
+            proof = interaction_proof.create(ui, self.last_pair[2], target, data,
+                                             control=hit, scroll=scroll)
+            if proof:
+                plan["interactionProof"] = proof
+        if visual_navigation and "interactionProof" not in plan:
+            raise Unavailable("No paired navigation target")
+        w = self.service.world
+        with w.lock:
+            self.check()
+            if (not w.dm_active or getattr(w, "dm_input", None) or study._busy(w)
+                    or w.s.get("paused") or w.device.manual):
+                raise Unavailable("Android is in use")
+            ticket = dict(id=uid, action="phone", target=target, **plan, package=ui["package"],
+                          session=self.session, bridge=self.bridge, generation=w.sleep_generation,
+                          verify=verify, check=self.check, reserve=reserve, forget_draft=self._forget_draft)
+            if edit is not None:
+                key, value = self._draft_key(), self._draft_digest(edit)
+                ticket["edited"] = lambda: self.service.dm_drafts.__setitem__(key, value)
+            w.dm_input = ticket
+        try:
+            with self._operation():
+                while True:
+                    self.check()
+                    with w.lock:
+                        if "ok" in ticket:
+                            if not ticket["ok"]:
+                                raise Unavailable(ticket.get("error", "Android input declined"))
+                            break
+                        event = self.service.phone_ready
+                    event.wait(.25)
+            return self._read(newer=True, receipt=uid)
+        finally:
+            with w.lock:
+                if getattr(w, "dm_input", None) is ticket:
+                    del w.dm_input
+
+    def _navigate(self):
+        # Leave an opened thread (and any focused keyboard) before public
+        # profile navigation. A message body is not an app error or a tab.
+        ui = self._read()[0]
+        visited = set()
+        while (ui["package"] in study.PACKAGES and _composer(ui)
+               and not _inbox(ui) and ui["view"] not in visited):
+            visited.add(ui["view"])
+            ui = self._send(ui, "back")[0]
+        ui = self._self()
+        nav = study._one(n for n in ui["nodes"] if _tab(n))
+        pair = self._tap(ui, nav) if nav else self._navigation_tab(ui, ("inbox", "messages"), (0, 845, 1000, 1000))
+        if not pair:
+            raise Unavailable("TikTok Inbox tab not visible")
+        ui = self._wait(pair, _inbox)[0]
+        # Some layouts have a separate thread-list button on the Inbox tab.
+        direct = study._one(n for n in ui["nodes"] if n.get("clickable") and n["y"] < 200
+                            and study._label(n) in {"messages", "direct messages"})
+        if direct and not _inbox_rows(ui):
+            ui = self._wait(self._tap(ui, direct), _inbox)[0]
+        return self._edge(ui, older=True, verify=_inbox)
+
+    @staticmethod
+    def _can_move(ui, older):
+        region = _region(ui)
+        if not region:
+            if ui.get("hierarchyComplete") is not True:
+                raise Unavailable("Paired Android list hierarchy incomplete")
+            return False
+        directions = set(region["nativeActions"])
+        if directions & {"up", "down"}:
+            return ("up" if older else "down") in directions
+        if directions & {"forward", "backward"}:
+            return ("backward" if older else "forward") in directions
+        return region["scrollable"]
+
+    def _pages(self, ui, older, verify):
+        """Follow native scroll extent. Detect stalls, never loop on a page."""
+        visited = set()
+        while True:
+            self.check()
+            if not verify(ui):
+                raise Unavailable("TikTok list changed")
+            viewport = tuple((n["label"], n["x"], n["y"]) for n in ui["nodes"])
+            if viewport in visited:
+                if (_region(ui) or {}).get("nativeActions") and self._can_move(ui, older):
+                    raise Unavailable("TikTok list stopped before its native endpoint")
+                return
+            visited.add(viewport)
+            yield ui
+            if not self._can_move(ui, older):
+                return
+            region = _region(ui)
+            finger = "down" if older else "up"
+            data = scroll_regions.gesture(region, finger)
+            if not data:
+                raise Unavailable("No measured conversation scroll area")
+            binding = dict(regionId=region["id"], regionDigest=scroll_regions.region_digest(region),
+                           fingerDirection=finger)
+            pair = self._send(ui, "swipe", verify=verify, scroll=binding, **data)
+            ui = self._wait(pair, verify)[0]
+
+    def _edge(self, ui, older, verify):
+        for last in self._pages(ui, older, verify):
+            ui = last
+        return ui
+
+    def inbox(self):
+        """Read every page without opening or marking individual chats read."""
+        ui = self._navigate()
+        rows = []
+        for page in self._pages(ui, False, _inbox):
+            incoming = [item for _, item in _inbox_rows(page)]
+            common = _overlap(rows, incoming)
+            if rows and incoming and not common:
+                raise Unavailable("TikTok inbox pages did not overlap")
+            rows.extend(incoming[common:])
+        if not rows and not any(re.fullmatch(r"(?:no (?:direct )?messages(?: yet)?|no conversations(?: yet)?|"
+                                            r"your inbox is empty|start a (?:new )?chat)", study._label(n))
+                                for n in page["nodes"]):
+            raise Unavailable("No TikTok conversation rows or empty inbox visible")
+        return self.account, rows
+
+    def _same(self, ui):
+        heading = _heading(ui, self.name, self.peer)
+        return bool(heading and (not self.must_show_handle or heading[1] == self.peer))
+
+    def open_thread(self, row):
+        self.peer = self.name = None
+        ui = self._navigate()
+        if row["account"] != self.account or row.get("ambiguous"):
+            raise Unavailable("TikTok account or conversation changed")
+        name, peer = row["name"], row.get("handle")
+
+        def match(v):
+            return study._one((node, item) for node, item in _inbox_rows(v)
+                              if (item["handle"] == peer if item["handle"] and peer
+                                  else item["name"] == name))
+
+        for page in self._pages(ui, False, _inbox):
+            entry = match(page)
+            if entry:
+                break
+        else:
+            raise Unavailable("Selected conversation is not visible in this inbox")
+        node, item = entry
+        point = android.named_control_input(page, "tap", page["nodes"].index(node), {})
+        pair = self._send(page, "tap", verify=lambda v: _inbox(v) and match(v) == entry, **point)
+        self.name = item["name"]
+        expected = peer or item["handle"]
+        heading = lambda v: _heading(v, self.name, expected)
+        ui = self._wait(pair, heading)[0]
+        title, handle = heading(ui)
+        self.must_show_handle = bool(handle)
+        if not handle:
+            # Display names can collide. Follow the thread's actual toolbar
+            # link, verify its TikTok profile, and return to this same thread.
+            point = android.named_control_input(ui, "tap", ui["nodes"].index(title), {})
+            pair = self._send(ui, "tap", verify=heading, **point)
+            profile = self._wait(pair, study._header)[0]
+            handle = study._header(profile)
+            ui = self._wait(self._send(profile, "back"), heading)[0]
+        if not handle or handle == self.account or expected and handle != expected:
+            raise Unavailable("Selected peer does not match the TikTok account")
+        self.peer = handle
+        if not self._same(ui):
+            raise Unavailable("Conversation changed during account verification")
+        return handle
+
+    def _visible(self, ui):
+        if not self._same(ui):
+            raise Unavailable("TikTok conversation changed")
+        return _turns(ui, self.name, self.peer)
+
+    def messages(self, previous=()):
+        """Read chronologically. Revisit older pages only until the known tail."""
+        latest = self._edge(self._read()[0], False, self._same)
+        rows = []
+        for page in self._pages(latest, True, self._same):
+            older = self._visible(page)
+            common = _overlap(older, rows)
+            if rows and older and not common:
+                raise Unavailable("TikTok message pages did not overlap")
+            rows = older + rows[common:]
+            if previous and _overlap(previous, rows):
+                break
+        if page is not latest:
+            # Restore the composer and include any arrival during traversal.
+            latest = self._edge(page, False, self._same)
+            visible = self._visible(latest)
+            common = _overlap(rows, visible)
+            if rows and visible and not common:
+                raise Unavailable("TikTok thread changed while reading history")
+            rows.extend(visible[common:])
+        return rows
+
+    def send(self, text, expected, reserve):
+        """Focus, bind, type, recheck then reserve the one-shot Send tap."""
+        def fresh(v):
+            # For directionless scroll containers _edge already measured
+            # the endpoint by swiping until the same viewport was observed.
+            if (not self._same(v) or
+                    (_region(v) or {}).get("nativeActions") and self._can_move(v, False)):
+                return False
+            visible = self._visible(v)
+            if _tail(expected, visible):
+                return True
+            if visible and _overlap(expected, visible):
+                self.service.dm_due = 0
+                raise Unavailable("New TikTok messages arrived during the reply")
+            return False
+
+        ui = self._read()[0]
+        if not fresh(ui):
+            raise Unavailable("New TikTok message or changed conversation")
+        field = _composer(ui)
+        if not field.get("focused"):
+            point = android.named_control_input(ui, "tap", ui["nodes"].index(field), {})
+            pair = self._send(ui, "tap", verify=fresh, **point)
+            ui = self._wait(pair, lambda v: self._same(v) and android.observed_editor(v))[0]
+        editor = android.observed_editor(ui)
+        if not editor:
+            raise Unavailable("Conversation has no bound editor")
+        existing = editor["existingText"]
+        if existing and self.service.dm_drafts.get(self._draft_key()) != self._draft_digest(existing):
+            self._forget_draft()
+            raise Unavailable("Conversation has a draft or no bound editor")
+        if not existing:
+            self._forget_draft()
+        pair = self._send(ui, "edit", edit=text, verify=fresh) if existing != text else (ui, None)
+
+        def ready(v):
+            current = android.observed_editor(v)
+            return (current and current["id"] == editor["id"] and current["window"] == editor["window"]
+                    and current["existingText"] == text and _send_button(v) and fresh(v))
+
+        ui = self._wait(pair, ready)[0]
+        button = _send_button(ui)
+        point = android.named_control_input(ui, "tap", ui["nodes"].index(button), {})
+        pair = self._send(ui, "tap", verify=ready, reserve=reserve, **point)
+
+        def observed(v):
+            if not self._same(v):
+                raise Unavailable("TikTok conversation changed after Send")
+            visible = self._visible(v)
+            common = _overlap(expected, visible)
+            if not common:
+                return False
+            return any(m["direction"] == "out" and m["text"] == text for m in visible[common:])
+
+        self._wait(pair, observed)
+        return self.messages(previous=expected)

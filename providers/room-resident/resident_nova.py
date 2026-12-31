@@ -1015,6 +1015,7 @@ def _current(service, stamp):
     w = service.world
     g = _goal(w)
     return (not service.stop.is_set() and not resident_sleep.asleep(w) and not w.s["paused"]
+            and not getattr(w, "dm_active", False)
             and g.get("state") == "active" and stamp == _stamp(service, g)
             and (not _occupied(w) or _independent_android(w)))
 
@@ -1196,6 +1197,8 @@ def step(service, provider=None):
     import sensenova_android as hybrid
     w = service.world
     with w.lock, w.db:
+        if getattr(w, "dm_active", False):
+            return "TikTok conversations"
         if resident_field.reconcile(service):
             return "authoring"
         g = _goal(w)

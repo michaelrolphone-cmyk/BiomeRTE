@@ -190,6 +190,7 @@
   <button data-tab="roll" aria-pressed="false">Gallery</button>
   <button data-tab="training" aria-pressed="false">Training</button>
   <button data-tab="memory" aria-pressed="false">Memory</button>
+  <button data-tab="direct" aria-pressed="false" aria-controls="direct">TikTok DMs</button>
   <button data-tab="profiles" aria-pressed="false" aria-controls="profiles">Profiles</button>
   <button data-tab="info" aria-pressed="false">Activity</button>
 </div>
@@ -475,6 +476,19 @@
     <p id="note-status" role="status"></p>
   </div>
   <div id="notes"></div>
+</section>
+<section id="direct" aria-labelledby="dm-title" hidden>
+  <div class="dm-toolbar">
+    <h2 id="dm-title">TikTok DMs</h2>
+    <button type="button" id="dm-scan">Check inbox</button>
+  </div>
+  <p class="dm-guide">Select the conversations Qwen can answer. While awake, the resident replies to new messages first, with up to three replies per turn.</p>
+  <div id="dm-state" role="status"></div>
+  <div id="dm-error" role="alert"></div>
+  <div id="dm-count"></div>
+  <div id="dm-list"></div>
+  <p id="dm-empty">Check the paired phone for conversations.</p>
+  <p class="dm-guide">The first read saves the thread without replying to older messages. Turning replies off keeps its memory.</p>
 </section>
 <section id="profiles" aria-labelledby="profiles-title" hidden>
   <div class="profiles-inner">

@@ -2931,6 +2931,8 @@ def shortcuts(service):
         try:
             with service.world.lock:
                 if resident_sleep.asleep(service.world):continue
+                import tiktok_dm
+                if tiktok_dm.admit(service):continue
                 comfort_turn(service,time.time())
         except Exception as exc:
             print('Clothing adjustment deferred',type(exc).__name__,flush=True)
@@ -3125,7 +3127,7 @@ def loop(service):
             return resident_sleep.window(world,now)
     def interrupted(epoch,night,now):
         return (service.stop.is_set() or epoch!=service.epoch or world.s['paused'] or
-                night!=night_at(now))
+                getattr(world,'dm_active',False) or night!=night_at(now))
     def start_day():
         # Defer even the legacy intake/migration when restarted during sleep.
         purpose.resident_feedback(world.s,retire_unresolved=True)
@@ -3154,6 +3156,7 @@ def loop(service):
     if getattr(service,'thought_budget',None) is None:
         service.thought_budget=SharedContext(lambda snapshot:service.brain.update(resourceBudget=snapshot),service.stop,prioritize)
     day_started=False
+    service.dm_yieldable=set()
     slots=controller.slots
     def publish_threads():
         service.brain['threads']=controller.threads()
@@ -3220,8 +3223,12 @@ def loop(service):
                 dispatched.update(bundle)
         try:
             with service.model_priority.thought() as priority_ticket:
-                decision=choose(settings,metadata,service=service,autonomous=True,refresh=refresh,on_dispatch=mark_dispatch)
-                priority_ticket.finish()
+                with world.lock:service.dm_yieldable.add(priority_ticket)
+                try:
+                    decision=choose(settings,metadata,service=service,autonomous=True,refresh=refresh,on_dispatch=mark_dispatch)
+                    priority_ticket.finish()
+                finally:
+                    with world.lock:service.dm_yieldable.discard(priority_ticket)
             results.put((ticket,topic,dispatched['device'],epoch,decision,None,dispatched['observation'],night))
         except Exception as exc:results.put((ticket,topic,None,epoch,None,exc,{},night))
     def deliver(result):
@@ -3499,6 +3506,9 @@ def loop(service):
                 service.brain['captionPriority']=False
                 now=time.time()
                 night=night_at(now)
+                if getattr(world,'dm_active',False):
+                    service.brain.update(status='TikTok conversations',activeInferences=len(running))
+                    continue
                 mind=world.s.setdefault('residentMind',{})
                 if night:
                     received=False

@@ -1,0 +1,340 @@
+"""Replay paired displays and native receipts. No Android, model or network."""
+import io
+from pathlib import Path
+import sys
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import phone_control as android
+import tiktok_dm_android as dm
+from android import handset
+
+
+def node(label, x, y, width=150, height=50, **extra):
+    return dict(label=label, x=x, y=y, clickable=True,
+                bounds=[x-width//2, y-height//2, x+width//2, y+height//2], **extra)
+
+
+def profile(handle, own=False):
+    return [node(handle, 500, 120), node("Following", 220, 210), node("Followers", 500, 210),
+            node("Likes", 780, 210), node("Edit profile" if own else "Friends", 500, 300)]
+
+
+def incoming(text):
+    return {"direction": "in", "text": text}
+
+
+def outgoing(text):
+    return {"direction": "out", "text": text}
+
+
+class Bridge:
+    """The production command adapter operates against these scripted views."""
+    def __init__(self):
+        self.world = SimpleNamespace(s=dict(paused=False), dm_active=True, sleep_generation=4,
+                                     lock=threading.RLock())
+        self.world.device = SimpleNamespace(current=lambda now: self.ui, manual=None, await_next=False,
+                                            session="paired", lineage={}, dispatch=android.Handset.dispatch.__get__(self))
+        self.phone_ready = self
+        self.page = "profile"
+        self.messages = [incoming("hi"), outgoing("hi there"), incoming("hey"), incoming("hey")]
+        self.focus = False
+        self.draft = ""
+        self.peer = "@lee"
+        self.show_handle = False
+        self.receipt = None
+        self.before_send = None
+        self.seq = 0
+        self.trace = []
+        image = io.BytesIO()
+        Image.new("RGB", (200, 400), "blue").save(image, "JPEG")
+        self.jpeg = image.getvalue()
+        self.paint()
+
+    def display(self, now):
+        return self.jpeg
+
+    def paint(self):
+        self.seq += 1
+        regions = []
+        if self.page == "profile":
+            nodes = profile("@sophia", True) + [node("Inbox, 1 new message", 700, 950)]
+        elif self.page in ("inbox", "later"):
+            nodes = [node("Inbox", 500, 80), node("Profile", 900, 950)]
+            start = 0 if self.page == "inbox" else 1
+            for i, label in enumerate(["Sam (@sam), morning", "Lee, hey, unread", "@bob, check @alice"][start:start+2]):
+                nodes.append(node(label, 500, 200 + 120*i, 960, 110))
+            regions = [dict(id="a"*64, label="RecyclerView", bounds=[0, 120, 1000, 900],
+                            nativeActions=["up" if start else "down"], scrollable=True)]
+        elif self.page == "peer":
+            nodes = profile(self.peer)
+        else:
+            older = self.page == "history"
+            nodes = [node("Lee", 350, 72)]
+            if self.show_handle:
+                nodes.append(node(self.peer, 360, 124))
+            for i, msg in enumerate(self.messages[:2] if older else self.messages[1:]):
+                nodes.append(node(msg["text"], 250 if msg["direction"] == "in" else 750, 230 + 75*i, 400))
+            nodes.append(node(self.draft or "Message", 400, 900, 760, 80, editable=True,
+                              focused=self.focus, editorId="1"*32, multiline=True, inputType=1,
+                              hint="Message", showingHint=not self.draft,
+                              editorState="text" if self.draft else "empty",
+                              textUnits=len(self.draft.encode("utf-16-le"))//2))
+            if self.draft:
+                nodes.append(node("Send", 920, 900))
+            regions = [dict(id="b"*64, label="RecyclerView", bounds=[0, 160, 1000, 830],
+                            nativeActions=["down" if older else "up"], scrollable=True)]
+        self.screen_at = time.time()
+        self.screen_view = dm.study._hash(self.page, str(nodes))
+        pkg = dm.study.PACKAGES[0]
+        self.ui = android.observation(dict(package=pkg, device="play", physical=False, view=self.screen_view,
+                        focusWindow=dict(package=pkg, resumedPackage=pkg, kind="resumed-activity", windowId=7),
+                        surface="a"*64, canReplace=True, frameSequence=self.seq,
+                        bridgeInstance="native", capturedAt=self.screen_at, captureState="current",
+                        nodes=nodes, hierarchyComplete=True, scrollRegions=regions))
+        self.world.device.lineage["afterReceipt"] = self.receipt
+
+    def wait(self, seconds):
+        ticket = getattr(self.world, "dm_input", None)
+        if not ticket:
+            raise AssertionError("Expected a command before waiting on this view")
+        if ticket["reserve"] and self.before_send:
+            self.before_send()
+        def poll():
+            if hasattr(self.world, "handset"):
+                return self.world.handset({}, time.time(), self.jpeg)["command"]
+            return dm.dispatch(self.world, time.time(), self.jpeg)
+        command = poll()
+        if not command:
+            assert "ok" in ticket
+            return
+        # A second poll cannot issue an operation twice, including before ACK.
+        assert poll() is None
+        uid, target, data = command["id"], command["target"], command["input"]
+        self.trace.append((self.page, target, data.get("x"), uid))
+        if target == "tap":
+            x = data["x"]
+            if self.page == "thread":
+                if x == 400:
+                    self.focus = True
+                elif x == 350:
+                    self.page = "peer"
+                else:
+                    assert x == 920 and self.draft
+                    assert "interactionProof" not in command
+                    self.messages.append(outgoing(self.draft))
+                    self.draft = ""
+            else:
+                self.page = {("profile", 700): "inbox", ("later", 900): "profile",
+                             ("inbox", 900): "profile", ("inbox", 500): "thread"}[self.page, x]
+        elif target == "swipe":
+            binding = command["interactionProof"]["scrollRegion"]
+            assert binding["regionId"] == self.ui["scrollRegions"][0]["id"]
+            # The native check must keep the gesture tied to this container
+            # even if compression or the content underneath it changes.
+            animated = io.BytesIO()
+            Image.new("RGB", (200, 400), "red").save(animated, "JPEG")
+            verify = dm.interaction_proof.verify
+            assert verify(command["interactionProof"], self.ui, animated.getvalue(),
+                          target, data)["status"] == "verified"
+            assert verify(command["interactionProof"], dict(self.ui, scrollRegions=[]),
+                          self.jpeg, target, data)["status"] == "rejected"
+            self.page = {("inbox", False): "later", ("thread", True): "history",
+                         ("history", False): "thread"}[self.page, data["y"] < data["y2"]]
+        elif target == "back":
+            self.page = {"peer": "thread", "thread": "inbox"}[self.page]
+        elif target in ("type", "replace"):
+            android.validate_bound_edit(self.ui, target, data)
+            assert uid == data["editorBinding"]["operationId"]
+            self.draft = data["text"]
+        else:
+            raise AssertionError(command)
+        self.receipt = uid
+        if hasattr(self.world, "ack"):
+            self.world.ack(dict(id=uid, ok=True), time.time())
+        else:
+            assert dm.acknowledge(self.world, uid, True)
+        self.paint()
+
+
+class Messages(unittest.TestCase):
+    def setUp(self):
+        self.bridge = Bridge()
+        self.browser = dm.Browser(self.bridge, lambda: None)
+        self.reserved = []
+
+    def reserve(self, uid):
+        self.reserved.append(uid)
+        return True
+
+    def select(self):
+        own, rows = self.browser.inbox()
+        row = dict(rows[1], account=own, enabled=True)
+        self.assertEqual(self.browser.open_thread(row), "@lee")
+        return row
+
+    def test_inbox_notification_and_paginated_rows_do_not_open_threads(self):
+        self.assertTrue(dm.has_alert(self.bridge.ui))
+        self.assertFalse(dm.has_alert(dict(self.bridge.ui, package="org.biomerte.room")))
+        self.assertFalse(dm.has_alert(dict(self.bridge.ui, stale=True)))
+        own, rows = self.browser.inbox()
+        self.assertEqual(own, "@sophia")
+        self.assertEqual([r["handle"] for r in rows], ["@sam", None, "@bob"])
+        self.assertTrue(rows[1]["unread"])
+        self.assertEqual(self.bridge.page, "later")
+
+    def test_profile_resolution_history_incremental_and_reply(self):
+        row = self.select()
+        history = self.browser.messages()
+        self.assertEqual(history, self.bridge.messages)
+        self.assertEqual(self.bridge.page, "thread")
+        self.assertEqual(self.browser.open_thread(dict(row, handle="@lee")), "@lee")
+        start = len(self.bridge.trace)
+        turns = self.browser.messages(previous=history)
+        self.assertEqual(turns, history[1:])
+        self.assertEqual(len(self.bridge.trace), start)
+        reply = "hey 🍀\n" + "x" * 1000
+        result = self.browser.send(reply, history, self.reserve)
+        self.assertEqual(result, history[1:] + [outgoing(reply)])
+        self.assertEqual(self.reserved, [self.bridge.trace[-1][-1]])
+        self.assertTrue(dm.acknowledge(self.bridge.world, self.reserved[0], True))
+        self.assertFalse(dm.acknowledge(self.bridge.world, "study-"+"a"*32, True))
+
+    def test_wrong_peer_profile(self):
+        self.bridge.peer = "@double"
+        with self.assertRaises(dm.Unavailable):
+            self.browser.open_thread(dict(account="@sophia", handle="@lee", name="Lee"))
+        self.assertFalse(self.reserved)
+
+    def test_existing_draft_is_preserved(self):
+        self.select()
+        self.bridge.draft = "Owner's draft"
+        self.bridge.paint()
+        with self.assertRaisesRegex(dm.Unavailable, "draft"):
+            self.browser.send("do not send", self.browser.messages(), self.reserve)
+        self.assertEqual(self.bridge.draft, "Owner's draft")
+        self.assertFalse(self.reserved)
+
+    def test_interruption_before_send(self):
+        for kind in ("new", "sleep", "disable", "wrong", "draft", "manual"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                b = self.bridge
+                b.show_handle = True
+                self.select()
+                history = self.browser.messages()
+
+                def change():
+                    if kind == "new":
+                        b.messages.append(incoming("one more"))
+                    if kind == "sleep":
+                        b.world.sleep_generation += 1
+                    if kind == "disable":
+                        b.world.dm_active = False
+                    if kind == "wrong":
+                        b.peer = "@double"
+                    if kind == "draft":
+                        b.draft = "some other text"
+                    if kind == "manual":
+                        b.world.device.manual = {"id": "owner"}
+                    b.paint()
+
+                b.before_send = change
+                with self.assertRaises(dm.Unavailable):
+                    self.browser.send("reply", history, self.reserve)
+                self.assertFalse(self.reserved)
+                self.assertNotEqual(b.messages[-1], outgoing("reply"))
+
+    def test_reservation_declined(self):
+        self.select()
+        with self.assertRaisesRegex(dm.Unavailable, "authorized"):
+            self.browser.send("reply", self.browser.messages(), lambda uid: False)
+        self.assertNotEqual(self.bridge.messages[-1], outgoing("reply"))
+
+    def test_interrupted_draft_can_be_updated_after_new_message(self):
+        self.select()
+        b = self.bridge
+        old = self.browser.messages()
+
+        def receive():
+            b.messages.append(incoming("new question"))
+            b.paint()
+        b.before_send = receive
+        with self.assertRaises(dm.Unavailable):
+            self.browser.send("old answer", old, self.reserve)
+        self.assertFalse(self.reserved)
+        self.assertEqual(b.draft, "old answer")
+        self.assertEqual(b.dm_due, 0)
+        b.before_send = None
+        replacement = dm.Browser(b, lambda: None)
+        replacement.open_thread(dict(account="@sophia", handle="@lee", name="Lee"))
+        self.assertEqual(replacement.messages(previous=old)[-1], incoming("new question"))
+        replacement.send("new answer", b.messages.copy(), self.reserve)
+        self.assertEqual(b.messages[-1], outgoing("new answer"))
+        self.assertEqual(len(self.reserved), 1)
+        self.assertFalse(b.dm_drafts)
+
+    def test_interrupted_draft_is_not_reused_after_manual_takeover(self):
+        self.select()
+        old = self.browser.messages()
+        with self.assertRaises(dm.Unavailable):
+            self.browser.send("old answer", old, lambda uid: False)
+        self.bridge.world.s["pauseTime"] = time.time()
+        with self.assertRaisesRegex(dm.Unavailable, "draft"):
+            self.browser.send("answer", old, self.reserve)
+        self.assertFalse(self.reserved)
+
+    def test_passive_native_bubbles_keep_their_original_bounds_and_text(self):
+        self.select()
+        xml = b'''<hierarchy>
+            <node package="com.zhiliaoapp.musically" text="You: hello" bounds="[80,200][490,275]"/>
+            <node package="com.zhiliaoapp.musically" text="Today" bounds="[430,300][570,350]"/>
+            <node package="com.zhiliaoapp.musically" text="hey" bounds="[750,450][920,520]"/>
+            <node package="com.zhiliaoapp.musically" resource-id="opaque-id" bounds="[750,615][920,675]"/>
+            </hierarchy>'''
+        nodes, sensitive = handset.hierarchy(xml, 1000, 1000)
+        self.assertFalse(sensitive)
+        self.assertTrue(all(not n.get("clickable") for n in nodes))
+        ui = self.bridge.ui
+        page = dict(ui, nodes=nodes + [n for n in ui["nodes"] if n["y"] < 160 or n.get("editable")])
+        self.assertEqual(self.browser._visible(page), [incoming("You: hello"), outgoing("hey")])
+
+    def test_receipts_centered_status_and_short_thread_header_are_not_bubbles(self):
+        self.select()
+        b = self.bridge
+        nodes = [n for n in b.ui["nodes"] if n["y"] < 160 or n.get("editable")]
+        nodes.extend([dict(node("@lee", 350, 114), clickable=False),
+                      dict(node("Active now", 350, 151), clickable=False),
+                      node("Yesterday", 500, 243),
+                      node("hello", 790, 376),
+                      dict(node("Seen at 9:10 PM", 829, 405), clickable=False),
+                      dict(node("Seen", 200, 470), clickable=False),
+                      node("Send", 920, 900)])
+        ui = dict(b.ui, nodes=nodes, scrollRegions=[])
+        self.assertEqual(self.browser._visible(ui), [outgoing("hello"), incoming("Seen")])
+
+    def test_other_effects_are_never_navigation_controls(self):
+        b = self.bridge
+        for label in ("Follow", "Like", "Share", "Send", "Unfollow", "Post"):
+            with self.subTest(label=label):
+                b.ui["nodes"].append(node(label, 700, 725, editable=False, focused=False))
+                ui, _ = self.browser._read()
+                with self.assertRaises(dm.Unavailable):
+                    self.browser._send(ui, "tap", x=700, y=725, verify=lambda v: True)
+                b.paint()
+        self.assertFalse(b.trace)
+
+    def test_only_the_clickable_composer_button_can_send(self):
+        self.select()
+        page = self.bridge.ui
+        modes = [node("Send", 250, 480), dict(node("Send", 921, 900), clickable=False)]
+        self.assertIsNone(dm._send_button(dict(page, nodes=page["nodes"] + modes)))
+
+
+if __name__ == "__main__":
+    unittest.main()
