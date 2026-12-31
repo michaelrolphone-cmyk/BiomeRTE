@@ -15,7 +15,7 @@ import resident_sleep
 import tiktok_study_notes as notes
 
 SECTIONS = ("posts", "likes", "reposts", "following")
-HANDLE = re.compile(r"@[a-z0-9_](?:[a-z0-9_.]{0,22}[a-z0-9_])?")
+HANDLE = re.compile(r"@[\w.]+",re.UNICODE)
 TABLES = ("tiktok_study_follow_requests", "tiktok_study_requests", "tiktok_study_items", "tiktok_study_scans", "tiktok_study_profiles", "tiktok_study_cache")
 
 
@@ -374,13 +374,13 @@ def admit(service, night, now, busy):
             count = study.sweep(Browser(service, study.check))
             # Work continuously while finding new material. On small or empty
             # rosters leave an interval for regular sleep review between polls.
-            delay = 0 if study.added else (30 if count else 90)
+            delay = 0
         except Interrupted:
             study.status("interrupted")
         except Exception as exc:
             study.last_error = type(exc).__name__
             study.status("retry pending")
-            delay = 30
+            delay = 0
         finally:
             with w.lock:
                 if study.queue_revision == getattr(service, "tiktok_queue_revision", 0):

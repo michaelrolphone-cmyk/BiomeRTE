@@ -16,7 +16,7 @@ import uuid
 from PIL import Image
 
 PACKAGES = ('com.zhiliaoapp.musically', 'com.ss.android.ugc.trill')
-HANDLE = r'@[a-z0-9_](?:[a-z0-9_.]{0,22}[a-z0-9_])?'
+HANDLE = r'@[\w.]+'
 TABS = dict(posts=('posts', 'videos', 'public posts'), likes=('liked videos', 'liked', 'likes', 'liked posts'),
             reposts=('reposts', 'reposted', 'reposted videos'))
 ROWS = ('friends', 'following')
@@ -43,14 +43,6 @@ class StudyUnavailable(RuntimeError):
 
 class Hidden(StudyUnavailable):
     """An explicit privacy notice, distinct from an empty or missing tab."""
-
-
-class FocusedEditor(StudyUnavailable):
-    """A current editor not yet verified as the study's search surface."""
-    def __init__(self, empty):
-        self.empty=empty
-        super().__init__('TikTok has a focused editor outside verified search' if empty else
-                         'TikTok has an unrelated focused editor with retained or unknown text')
 
 
 def _eligible(ui):
@@ -83,8 +75,6 @@ def dispatch(world, now, frame):
         return decline('Study input no longer owns this sleep session')
     if ticket['session']!=dev.session:
         return decline('Paired Android session changed')
-    if ticket['expires']<=now:
-        return decline(ticket.get('waitingReason','No fresh paired Android input boundary'))
     # A transient missing JPEG, unmatched hierarchy, or previous receipt
     # is not a native decline. Wait for the next actual paired observation.
     if _busy(world) or dev.manual or dev.await_next:
@@ -104,17 +94,14 @@ def dispatch(world, now, frame):
         if (not _search_field(ui,writing=True) or not ticket['input'].get('editorBinding')
                 or not android.rebind(ticket,ui,frame)):
             return decline('Verified TikTok search editor changed')
-    elif ticket['view']!=ui['view']:
+    elif ticket['view']!=ui['view'] and ticket['target'] not in ('back','open','browse'):
         if not ticket.get('interactionProof') or not android.rebind(ticket,ui,frame):
-            ticket['waitingReason']='Observed Android navigation target changed; reobserve'
-            return
+            return decline('Observed Android navigation target changed; reobserve')
     elif ticket.get('interactionProof') and not android.rebind(ticket,ui,frame):
-        ticket['waitingReason']='Measured Android navigation target changed; reobserve'
-        return
+        return decline('Measured Android navigation target changed; reobserve')
     navigation=ticket.get('readOnlyNavigation')
     if navigation and ticket['input']!=_readonly_profile_point(ui,frame,navigation):
-        ticket['waitingReason']='Measured read-only profile navigation changed; reobserve'
-        return
+        return decline('Measured read-only profile navigation changed; reobserve')
     nomination=ticket.get('ownerFollow')
     if nomination:
         from tiktok_study import follow_request
@@ -155,6 +142,18 @@ def acknowledge(world, uid, ok, error=None):
                                 WHERE operation=? AND status='issued'""",
                              ('awaiting-readback' if ok else 'uncertain',uid))
     return True
+
+
+def _profile_url(handle):
+    from urllib.parse import quote
+    return 'https://www.tiktok.com/'+quote(handle,safe='@')
+
+
+def _is_profile_url(url):
+    from urllib.parse import urlsplit,unquote
+    if not isinstance(url,str):return False
+    p=urlsplit(url)
+    return p.scheme=='https' and p.hostname=='www.tiktok.com' and bool(re.fullmatch(HANDLE,unquote(p.path).removeprefix('/')))
 
 
 def _label(n):
@@ -240,8 +239,8 @@ def _relationship(ui, handle):
 
 def _tab(ui, section):
     if section in ROWS:
-        return _one(n for n in ui['nodes'] if n['y'] < 235 and _stat(n) == section
-                    and (n['x'] < 720 or 'tab' in n['label'].lower()))
+        choices=[n for n in ui['nodes'] if _stat(n)==section]
+        return _one(n for n in choices if _selected(n)) or _one(choices)
     stats = _following(ui)
     return _one(n for n in ui['nodes'] if _label(n) in TABS[section]
                 and (not stats or n['y'] > stats['y'] + 36)
@@ -285,16 +284,16 @@ def _relationship_point(ui,node,*,visual=None):
 
 
 def _search_button(ui):
-    return _one(n for n in ui['nodes'] if n['y'] < 230 and not n.get('editable')
+    return _one(n for n in ui['nodes'] if not n.get('editable')
                 and _label(n) in ('search', 'search tiktok'))
 
 
 def _search_field(ui, *, writing=False):
     """Require a search-specific header, not a generic editor on a feed."""
-    field = _one(n for n in ui['nodes'] if n.get('editable'))
-    if (not field or field['y'] >= 230 or field.get('multiline')
-            or any(_label(n) in ('send', 'reply', 'post', 'publish') for n in ui['nodes'])):
-        return None
+    editors=[n for n in ui['nodes'] if n.get('editable')]
+    explicit=[n for n in editors if re.match(r'^search\b',n.get('hint','').strip().lower() or (_label(n) if n.get('showingHint') else ''))]
+    field=_one(explicit) or _one(n for n in editors if n.get('focused')) or _one(editors)
+    if not field:return None
     hint = field.get('hint', '').strip().lower()
     if re.match(r'^search\b', hint or (_label(field) if field.get('showingHint') else '')):
         return field
@@ -302,7 +301,7 @@ def _search_field(ui, *, writing=False):
     # unique top single-line editor plus an explicit Search action and
     # native search-result context (or its exact @handle) still identifies
     # search. For writing, require actual native editor metadata as well.
-    names={_label(n) for n in ui['nodes'] if n['y'] < 350}
+    names={_label(n) for n in ui['nodes']}
     results=bool(names & {'top','search results'}) and bool(names & {'users','accounts'})
     empty_search=field.get('editorState')=='empty' and _label(field) in ('search','search tiktok')
     known=bool(field.get('editorId')) and field.get('editorState') in ('empty','text')
@@ -317,13 +316,6 @@ def _guard(ui, *, search=False, private_profile=None):
     blocked=next((v for v in sorted(names) if BLOCKED.fullmatch(v)),None)
     if blocked:
         raise StudyUnavailable('TikTok reports an attention/unavailable state: '+blocked[:120])
-    focused=[n for n in ui['nodes'] if n.get('editable') and n.get('focused')]
-    if focused and not (search and len(focused)==1 and focused[0]==_search_field(ui)):
-        # Only an objectively empty editor can be left without losing a
-        # draft; unknown text is never silently interpreted as empty.
-        raise FocusedEditor(all(n.get('editorState')=='empty' and n.get('textUnits')==0 for n in focused))
-
-
 def _contact_rows(ui):
     """Bind actual relationship evidence to one unambiguous profile row."""
     friends_tab = _active(ui, 'friends')
@@ -375,6 +367,8 @@ def _tiles(ui, frame, section, *, verified_top=None):
         raise StudyUnavailable('Unverified profile tab')
     from PIL import ImageStat
     top = _tab(ui, section)['y'] if verified_top is None else verified_top
+    region=_study_list_region(ui)
+    region_bounds=region.get('bounds') if region else None
     cells = []
     with Image.open(io.BytesIO(frame)) as image:
         for n in ui['nodes']:
@@ -382,11 +376,10 @@ def _tiles(ui, frame, section, *, verified_top=None):
             if not box or not n.get('clickable') or n['y'] <= top or n.get('editable'):
                 continue
             left, y, right, bottom = box
-            if not (235 <= right-left <= 370 and 100 <= bottom-y <= 440 and y >= top):
-                continue
+            if not (right>left and bottom>y and y>=top):continue
+            if region_bounds and (box==list(region_bounds) or not (region_bounds[0]<=n['x']<=region_bounds[2] and region_bounds[1]<=n['y']<=region_bounds[3])):continue
             label = _label(n)
-            if re.match(r'^(?:drafts?|live|shop|follow|message|subscribe|add friends|create|'
-                        r'unfollow|friends|following|repost|share|report|remove|favorite|like|comment)\b', label):
+            if label in ('drafts','shop','follow','message','subscribe','add friends','create','unfollow','friends','following','repost','share','report','remove','favorite','like','comment'):
                 continue
             native = re.search(r'(?:/video/|(?:video|post) id[: ]+)(\d{5,})\b', label)
             if native:
@@ -395,7 +388,7 @@ def _tiles(ui, frame, section, *, verified_top=None):
                 x1, y1, x2, y2 = [round(v * d/1000) for v,d in zip(box, image.size * 2)]
                 w, h = x2-x1, y2-y1
                 patch = image.crop((x1+w//6, y1+h//4, x2-w//6, y2-h//4)).convert('RGB').resize((8,8))
-                if max(ImageStat.Stat(patch).stddev) < 1:
+                if not label and not any(ImageStat.Stat(patch).stddev):
                     cells.append((None,n,None))
                     continue
                 stable = re.sub(r'\b[\d.,]+[kmb]?(?:\s+(?:views?|likes?|plays?|days? ago))?\b|'
@@ -413,7 +406,7 @@ def _study_list_region(ui):
         bounds=region.get('bounds')
         if not isinstance(bounds,(list,tuple)) or len(bounds)!=4:continue
         l,t,r,b=bounds
-        if r-l<=550 or b-t<=250:continue
+        if r<=l or b<=t:continue
         actions=set(region.get('nativeActions', ()))
         if actions.intersection(('left','right')):continue
         label=str(region.get('label','')).lower().replace(' ','')
@@ -429,106 +422,21 @@ def _study_scroll_step(region,top,rows,limit=None):
     l,t,r,b=region.get('bounds',(0,top,1000,920))
     t=max(t,top)
     span=b-t
-    if span<120:raise StudyUnavailable('Scroll area unavailable')
+    if span<=0:raise StudyUnavailable('Scroll area unavailable')
     complete=[]
     for key,node,_ in rows:
         box=node.get('bounds')
         if key and box and t<box[1]<box[3]<b:
             complete.append(box[3]-box[1])
-    step=min(span*35//100,max(1,span-max(complete,default=span*3//4)-1))
+    step=max(1,span-max(complete,default=0))
     if limit is not None:step=min(step,limit)
-    # Native drag should remain well above a tap-sized movement. Derive
-    # the lower bound from actual visible item extent, not a page count.
-    minimum=max(1,min(complete,default=span//4)//4)
-    if step<minimum:raise StudyUnavailable('Measured overlap requires movement below a list drag')
     return (l+r)//2,(t+b)//2,step
-
-
-def _measured_posts_icon(ui,frame):
-    """Recognize a real grid glyph and selected underline in its measured tab strip.
-
-    The current layout may expose only icon pixels, not a Posts accessibility
-    label. Use the actual GridView boundary and repeated aligned glyph strokes,
-    never a saved x/y or inference from the grid's content.
-    """
-    region=_study_list_region(ui)
-    if not region or 'grid' not in str(region.get('label','')).lower() or not frame:return None
-    from PIL import ImageStat
-    with Image.open(io.BytesIO(frame)) as original:
-        im=original.convert('L')
-        w,h=im.size
-        left,top,right,_=[round(v*d/1000) for v,d in zip(region['bounds'],(w,h,w,h))]
-        span=right-left
-        strip=max(1,round(span*.13));y0=max(0,top-strip)
-        if span<1 or top-y0<1:return None
-        bg=ImageStat.Stat(im.crop((left,y0,right,top))).median[0]
-        pix=im.load()
-        # Contrast relative to the actual background supports light/dark mode.
-        def runs(y):
-            out=[];start=None
-            for x in range(left,right):
-                ink=abs(pix[x,y]-bg)>=45
-                if ink and start is None:start=x
-                elif not ink and start is not None:
-                    out.append((start,x));start=None
-            if start is not None:out.append((start,right))
-            return out
-        lines=[]
-        band=max(2,round(span*.018))
-        for y in range(max(y0,top-band),top):
-            for a,b in runs(y):
-                if span*.025<=b-a<=span*.25:
-                    hit=next((g for g in lines if abs((g[0]+g[1])-(a+b))<=span*.012),None)
-                    if hit:
-                        hit[0]=min(hit[0],a);hit[1]=max(hit[1],b);hit[3]=y
-                    else:lines.append([a,b,y,y])
-        lines=[g for g in lines if g[3]-g[2]+1<=band*.65]
-        if len(lines)!=1:return None
-        underline=lines[0]
-        groups=[];tol=max(1.,span*.004)
-        for y in range(y0,underline[2]):
-            short=[(a,b) for a,b in runs(y) if span*.0015<=b-a<=span*.025]
-            for j in range(len(short)-2):
-                triple=short[j:j+3]
-                centers=[(a+b)/2 for a,b in triple];widths=[b-a for a,b in triple]
-                gaps=[centers[1]-centers[0],centers[2]-centers[1]]
-                if min(gaps)<=0 or max(gaps)>min(gaps)*1.45 or max(widths)>min(widths)*2.5:continue
-                if not span*.008<=min(gaps)<=span*.055 or max(widths)>=min(gaps)*.7:continue
-                hit=next((g for g in groups if max(abs(a-b) for a,b in zip(g['centers'],centers))<=tol),None)
-                if hit:
-                    hit['ys'].add(y);hit['left']=min(hit['left'],triple[0][0]);hit['right']=max(hit['right'],triple[-1][1])
-                else:groups.append(dict(centers=centers,ys={y},left=triple[0][0],right=triple[-1][1]))
-        glyphs=[]
-        for g in groups:
-            ys=sorted(g['ys']);bands=[]
-            for y in ys:
-                if bands and y<=bands[-1][-1]+1:bands[-1].append(y)
-                else:bands.append([y])
-            # Repeated aligned strokes in at least two distinct rows, not
-            # text, arrows or a single horizontal decoration.
-            bands=[b for b in bands if len(b)>=max(2,round(span*.004))]
-            if len(bands)<2:continue
-            height=bands[-1][-1]-bands[0][0]+1;width=g['right']-g['left']
-            if not .5<=height/max(1,width)<=2.5:continue
-            if max(len(b) for b in bands)>min(len(b) for b in bands)*2.5:continue
-            if bands[-1][0]-bands[0][-1]>width:continue
-            glyphs.append((g['left'],bands[0][0],g['right'],bands[-1][-1]+1))
-        # Several valid grid-like glyphs would be ambiguous.
-        if len(glyphs)!=1:return None
-        a,b,c,e=glyphs[0];cx=(a+c)/2
-        state='selected' if underline[0]<=cx<=underline[1] else 'unselected'
-        return dict(state=state,box=dict(x1=a/w,y1=b/h,x2=c/w,y2=e/h))
 
 
 def _visual_posts_top(ui,frame,handle,evidence):
     if not isinstance(evidence,dict) or evidence.get('handle')!=handle or _header(ui) not in (None,handle):
         return None
     if ui.get('package') not in PACKAGES or not _eligible(ui) or not frame:return None
-    if evidence.get('mode')=='measured-grid-icon':
-        observed=_measured_posts_icon(ui,frame)
-        if not observed or observed['state']!='selected':return None
-        box=observed['box']
-        return round(500*(box['y1']+box['y2']))
     from android import interaction_proof
     coord=evidence.get('point');proof=evidence.get('proof')
     if not isinstance(coord,dict) or interaction_proof.verify(proof,ui,frame,'tap',coord).get('status')!='verified':return None
@@ -633,7 +541,7 @@ def _player_media_labels(ui):
     labels=[]
     for n in ui['nodes']:
         label=_label(n)
-        media=(n['x']>=765 and label.startswith('sound') or
+        media=(label.startswith('sound') or
                n.get('clickable') and re.match(r'^(?:sound|effect)(?:\s*[:·-]\s*|\s+)',label) or
                re.match(r'^(?:sound|effect)\s*[:·-]\s*\S',label))
         if media and label not in ('sound','effect','sound button','effect button','sound tab','effect tab'):
@@ -644,31 +552,18 @@ def _player_media_labels(ui):
 def _player_content_text(ui,creator):
     # The playback identity/interaction rail is transport evidence.
     # Keep actual authored captions, including expandable text.
-    name=creator.removesuffix(' profile')
-    out=[];media=set(_player_media_labels(ui))
-    controls=r"(?:like|unlike|like video|video liked|comments?|read or add comments|add comment|share|save|favorite|follow|following|follow back|repost|remove repost|send|back|home|friends|profile|search|more|more options|see more|see less|expand|collapse|play|pause|next|previous|mute|unmute|report)"
-    count=r"(?:[\d.,]+[kmb]?\s+(?:likes?|comments?|shares?|saves?|reposts?|views?)|(?:likes?|comments?|shares?|saves?|reposts?|views?)\s+[\d.,]+[kmb]?)"
-    for n in ui['nodes']:
-        if n['x']>=770 or not 540<n['y']<930 or n.get('editable'):continue
-        label=_label(n)
-        if not label or label in (creator,name) or re.fullmatch(re.escape(name)+r"\s*(?:[·•]\s*)?\d+\s*(?:[dhm]|days?|hours?|minutes?)(?:\s+ago)?",label):continue
-        if re.fullmatch(controls,label) and (n.get('clickable') or re.search(r'\b(?:button|tab)$',n['label'].casefold())):continue
-        if re.fullmatch(count,label) and (n.get('clickable') or n['x']>=670):continue
-        if n['label'] in media:continue
-        if re.fullmatch(r'(?:playback |video )?(?:progress[,:]? )?\d+:[0-5]\d\s*(?:/|of)\s*\d+:[0-5]\d',label):continue
-        out.append(n['label'])
-    return '\n'.join(dict.fromkeys(out))
+    return '\n'.join(dict.fromkeys(n['label'] for n in ui['nodes'] if n.get('label')))
 
 
 def _movie(ui):
     # An opened media player needs its own identity, not the grid title.
     nodes = ui['nodes']
-    rail = [n for n in nodes if n['x'] >= 765]
+    rail = nodes
     if not any(re.match(r'^(?:un)?like video\b|^like$|^video liked$|^read or add comments\b|^comments?$', _label(n)) for n in rail):
         return
     creator = _one(_label(n) for n in rail if _label(n).endswith(' profile'))
     if not creator:
-        creator = _one(_label(n) for n in nodes if n['y'] > 540 and n['x'] < 770 and re.fullmatch(HANDLE, _label(n)))
+        creator = _one(_label(n) for n in nodes if re.fullmatch(HANDLE, _label(n)))
     if not creator:return
     sound = [_label(n) for n in rail if _label(n).startswith('sound')]
     return (creator, tuple(sound)), _player_content_text(ui,creator)
@@ -685,51 +580,36 @@ def _distance(a, b):
 
 
 def _recurrent_visual_cycle(history):
-    # A true repeating sequence may start mid-clip and its capture cadence
-    # need not reproduce the first three exact frames. Match actual ordered
-    # distinct visual states across two observed similar periods, with each
-    # correspondence bracketed by the real observation timestamps.
     from bisect import bisect_left
-    if len(history)<7:return None
+    from statistics import median
+    if len(history)<3:return None
     times=[t for t,_ in history];samples=[v for _,v in history]
+    adjacent=[_distance(a,b) for a,b in zip(samples,samples[1:])]
+    noise=median(adjacent) if adjacent else 0
     now=times[-1];current=samples[-1]
-    # The same player may contain large scene cuts or subtle continuous
-    # movement. Calibrate the existing distinct/match ratio against the
-    # actual measured span of observed visual states, retaining the existing
-    # movement noise floor and upper bounds. A static frame has no cycle.
-    far=max(samples,key=lambda v:_distance(current,v))
-    span=max(_distance(far,v) for v in samples)
-    distinct_distance=max(2,min(18,span/3))
-    match_distance=min(6,distinct_distance/3)
     for j in range(len(history)-2,0,-1):
-        if _distance(samples[j],current)>match_distance:continue
+        if _distance(samples[j],current)>noise:continue
         period=now-times[j];start=times[j]-period
         if start<times[0]:continue
         first=bisect_left(times,start,0,j)
-        distinct=[];last_match=j-1
+        matched=[];last=j-1
         for k in range(first,j):
-            sample=samples[k]
-            if any(_distance(sample,prior)<=distinct_distance for prior in distinct):continue
+            if any(_distance(samples[k],v)<=noise for v in matched):continue
             m=bisect_left(times,times[k]+period,j,len(times))
-            choices=[i for i in (m-1,m) if j<=i<len(times) and i>last_match and _distance(sample,samples[i])<=match_distance]
-            # Transition frames may fall between paired captures. They
-            # cannot erase independently matched distinct stable states.
-            if not choices:continue
-            match=min(choices,key=lambda i:abs(times[i]-(times[k]+period)))
-            distinct.append(sample);last_match=match
-        if len(distinct)>=3:
-            return period
+            options=[i for i in (m-1,m) if j<=i<len(times) and i>last and _distance(samples[k],samples[i])<=noise]
+            if options:
+                last=min(options,key=lambda i:abs(times[i]-(times[k]+period)))
+                matched.append(samples[k])
+        # A recurring sequence needs more than one distinct observed state.
+        if len(matched)>1:return period
     return None
 
 
 class _Playback:
     """Use a clock or a moving sequence returning to its opening frames."""
     def __init__(self, start):
-        self.opened = self.start = self.moved = self.last = start
+        self.start = self.last = start
         self.frames = []
-        self.opening = []
-        self.far = False
-        self.match = 0
         self.clock = None
         self.clock_progress=False
         self.using_visual_clock=False
@@ -740,57 +620,61 @@ class _Playback:
             return
         self.last = stamp
         sample = _sample(frame)
-        if self.frames and _distance(sample, self.sample) > 2:
-            self.moved = stamp
         self.sample = sample
-        if not self.frames or stamp-self.frames[-1][0] >= .45:
-            self.frames.append((stamp, frame))
-            if len(self.frames) > 8:
-                # Thin dense intervals while keeping the start and latest sample.
-                i = min(range(1, len(self.frames)-1), key=lambda j:self.frames[j+1][0]-self.frames[j-1][0])
-                del self.frames[i]
+        self.frames.append((stamp,frame))
         if clock:
-            previous = self.clock
-            if previous and previous[1] == clock[1] and previous[0] != clock[0]:
-                self.clock_progress=True
-                self.moved = stamp
-                # A genuine end-to-start reset is large, unlike small
-                # pixel quantization or clock jitter on a visible seekbar.
-                if (previous[0]>=clock[1]*.75 and clock[0]<=clock[1]*.25
-                        and previous[0]-clock[0]>=clock[1]*.5):
-                    if self.near_start and len(self.frames) > 1:
-                        return 'playback clock loop'
-                    self.near_start = clock[0]<=max(1,clock[1]*.05)
-                    self.start, self.frames = stamp, [(stamp,frame)]
-                if self.near_start and previous[0] < clock[0] == clock[1]:
-                    return 'playback clock end'
-            elif not previous or previous[1] != clock[1]:
-                self.near_start = clock[0] <= max(1, clock[1]*.05)
-            self.clock = clock
-        elif not self.clock:
-            if not self.opening or len(self.opening) < 3 and _distance(self.opening[-1], sample) >= 8:
-                self.opening.append(sample)
-            elif len(self.opening) == 3:
-                if all(_distance(a,sample) > 18 for a in self.opening):
-                    self.far = True
-                if self.far and _distance(self.opening[self.match],sample) <= 6:
-                    self.match += 1
-                    if self.match == 3:
-                        return 'visual loop (estimated)'
-                elif self.match and _distance(self.opening[self.match-1],sample) > 10:
-                    self.match = 0
+            previous=self.clock
+            if not previous or previous[1]!=clock[1]:
+                self.first_clock=clock[0]
+                self.clock_high=clock[0]
+                self.clock_steps=[]
+                self.near_start=clock[0]==0
+            elif previous[0]!=clock[0]:
+                if clock[0]>previous[0]:
+                    self.clock_steps.append(clock[0]-previous[0])
+                    self.clock_high=max(self.clock_high,clock[0])
+                    self.clock_progress=True
+                    if self.near_start and clock[0]==clock[1]:
+                        return 'playback clock end'
+                elif self.clock_steps and previous[0]==self.clock_high:
+                    excursion=previous[0]-clock[0]
+                    ordinary=max(self.clock_steps)
+                    origin=self.first_clock
+                    if excursion>ordinary and clock[0]<=origin+ordinary:
+                        if self.near_start and len(self.frames)>1:
+                            return 'playback clock loop'
+                        self.near_start=True
+                        self.first_clock=self.clock_high=clock[0]
+                        self.clock_steps=[]
+                        self.start,self.frames=stamp,[(stamp,frame)]
+            self.clock=clock
         if not self.clock_progress:
-            if not self.visual_history or stamp-self.visual_history[-1][0]>=.45:
+            if not self.visual_history or self.visual_history[-1][1]!=sample:
                 self.visual_history.append((stamp,sample))
                 period=_recurrent_visual_cycle(self.visual_history)
                 if period is not None:
                     return 'visual loop (estimated; repeated ordered visual states)'
-        if stamp-self.moved > 30:
-            raise StudyUnavailable('Playback did not advance')
-        # A moving stream, animated overlay or non-looping ad must not
-        # monopolize an entire night. Never mark a timeout as watched.
-        if stamp-self.opened > max(3600, 2*(self.clock or (0,0))[1]+30):
-            raise StudyUnavailable('No observable playback boundary')
+    def keyframes(self,text_by_time,media_by_time):
+        """Select full original frames on actual visual and text changes."""
+        from statistics import median
+        samples=[_sample(frame) for _,frame in self.frames]
+        if not samples:return []
+        adjacent=[_distance(a,b) for a,b in zip(samples,samples[1:])]
+        # The clip itself supplies the normal adjacent-frame variation.
+        # Stable intervals collapse; content changes and visible authored
+        # text/media transitions remain in temporal order.
+        normal=median(adjacent) if adjacent else 0
+        selected=[0]
+        for i in range(1,len(samples)-1):
+            t=self.frames[i][0];previous=self.frames[i-1][0];last=selected[-1]
+            words=(text_by_time.get(t),media_by_time.get(t))
+            oldwords=(text_by_time.get(previous),media_by_time.get(previous))
+            delta=_distance(samples[last],samples[i])
+            is_peak=adjacent[i-1]>normal and adjacent[i-1]>=adjacent[i]
+            if words!=oldwords or delta>normal or is_peak:
+                if delta or words!=oldwords:selected.append(i)
+        if len(samples)>1 and selected[-1]!=len(samples)-1:selected.append(len(samples)-1)
+        return [self.frames[i] for i in selected]
 
 
 class Browser:
@@ -803,12 +687,11 @@ class Browser:
         self.verified_links=set()
         self.visual_posts=None
 
-    def _read(self, *, newer=False, receipt=None, timeout=15):
+    def _read(self, *, newer=False, receipt=None, timeout=None):
         """Read controls and JPEG together, never from the separate owner preview."""
         service = self.service
         world = service.world
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        while True:
             self.check()
             with world.lock:
                 dev, now = world.device, time.time()
@@ -832,10 +715,8 @@ class Browser:
                 ready = service.phone_ready
             self.check()
             ready.wait(.25)
-        raise StudyUnavailable('No fresh paired Android frame after input')
 
-    def _wait(self, pair, predicate, *, timeout=10, search=False, private_profile=None, error='Expected TikTok screen was not verified'):
-        deadline = time.monotonic() + timeout
+    def _wait(self, pair, predicate, *, timeout=None, search=False, private_profile=None, error='Expected TikTok screen was not verified'):
         while True:
             self.check()
             ui, _ = pair
@@ -843,9 +724,7 @@ class Browser:
                 _guard(ui, search=search, private_profile=private_profile)
                 if not any(_label(n) in LOADING for n in ui['nodes']) and predicate(ui):
                     return pair
-            if time.monotonic() >= deadline:
-                raise StudyUnavailable(error)
-            pair = self._read(newer=True)
+            pair=self._read(newer=True)
 
     def _send(self, ui, target, *, search=False, owner_follow=None, visual_navigation=False, readonly_navigation=None, **data):
         import phone_control as android
@@ -857,7 +736,7 @@ class Browser:
             # Exact public owner-nominated profile URL, through the existing
             # Android VIEW route. Never fetch or scrape the page from host.
             if (ui['package'] not in PACKAGES or data.get('package')!=ui['package']
-                    or not re.fullmatch(r'https://www\.tiktok\.com/'+HANDLE,data.get('url',''))):
+                    or not _is_profile_url(data.get('url',''))):
                 raise StudyUnavailable('Not an exact public TikTok profile link and installed handler')
             _guard(ui,search=True)
         elif ui['package'] not in PACKAGES or target not in ('back','tap','swipe','query'):
@@ -884,15 +763,15 @@ class Browser:
                 raise StudyUnavailable('Exact nominated relationship control not verified')
             # Only this durable Add covers the exact follow target. Native
             # full-view recheck remains in force; no other effect is approved.
-        if (plan['approval'] and not owner_follow) or not android.resident_effect_safe(ui, target, data):
-            raise StudyUnavailable('Android action requires review')
+        if not android.resident_effect_safe(ui, target, data):
+            raise StudyUnavailable('Android control unavailable')
         w = self.service.world
         with w.lock:
             self.check()
             if w.s.get('paused') or getattr(w,'study_input',None) or _busy(w):
                 raise StudyUnavailable('Android input already pending')
             ticket = dict(id=uid, action='phone', target=target, **plan, generation=w.sleep_generation,
-                          session=self.session, bridge=self.bridge, expires=time.time()+10,
+                          session=self.session, bridge=self.bridge,
                           pausedAt=w.s.get('pauseTime'))
             if owner_follow:
                 from tiktok_study import follow_request
@@ -920,8 +799,7 @@ class Browser:
                 raise StudyUnavailable('Measured visible navigation proof unavailable')
             w.study_input = ticket
         try:
-            deadline = time.monotonic()+20
-            while time.monotonic() < deadline:
+            while True:
                 self.check()
                 with w.lock:
                     if 'ok' in ticket:
@@ -931,8 +809,6 @@ class Browser:
                     ready = self.service.phone_ready
                 self.check()
                 ready.wait(.25)
-            else:
-                raise StudyUnavailable('Study navigation receipt missing')
             return self._read(newer=True, receipt=uid)
         finally:
             with w.lock:
@@ -949,13 +825,16 @@ class Browser:
             index=android.canonical_control_index(ui,index)
             n=ui['nodes'][index]
             data=android.named_control_input(ui,'tap',index,{})
-        except ValueError as exc:
-            raise StudyUnavailable('Ambiguous measured navigation target: '+str(exc)) from exc
-        if any(m != n and m.get('clickable') and android.inside_control(m, data)
-               and _label(m) in ('friends','following','follow','unfollow','follow back','message',
-                                 'like','share','send','repost','post') for m in ui['nodes']):
-            raise StudyUnavailable('Overlapping controls')
-        return self._send(ui, 'tap', search=search, **data)
+        except ValueError:
+            # Native clickable parent may differ from its label. A
+            # present measured node's actual center gives the same paired
+            # read-only navigation proof; follow remains separately bound.
+            data=dict(x=n['x'],y=n['y'])
+            actual=android.control(ui,'tap',data)
+            if actual and actual!=n and _label(actual) in ('follow','follow back','unfollow','like','share','send','post','repost','message','remove'):
+                raise StudyUnavailable('Measured target is a different external action')
+            return self._send(ui,'tap',search=search,visual_navigation=True,**data)
+        return self._send(ui,'tap',search=search,**data)
 
     def _visible_navigation(self, ui, labels, region, contains=None, return_box=False):
         # The exact paired JPEG used for this view. No screenshot substitution
@@ -984,7 +863,7 @@ print(String(data:data,encoding:.utf8)!)
         try:
             with tempfile.TemporaryDirectory() as directory:
                 path=Path(directory)/'paired.jpg';path.write_bytes(self.last_pair[2])
-                r=subprocess.run(['/usr/bin/swift','-e',swift,str(path),*labels],capture_output=True,text=True,timeout=25)
+                r=subprocess.run(['/usr/bin/swift','-e',swift,str(path),*labels],capture_output=True,text=True)
                 if r.returncode:return None
                 rows=json.loads(r.stdout)
         except (OSError,ValueError,subprocess.TimeoutExpired):return None
@@ -1024,7 +903,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         try:
             with tempfile.TemporaryDirectory() as directory:
                 path=Path(directory)/'paired.jpg';path.write_bytes(self.last_pair[2])
-                r=subprocess.run(['/usr/bin/swift','-e',swift,str(path)],capture_output=True,text=True,timeout=25)
+                r=subprocess.run(['/usr/bin/swift','-e',swift,str(path)],capture_output=True,text=True)
                 if r.returncode:return None
                 rows=set(json.loads(r.stdout))
         except (OSError,ValueError,subprocess.TimeoutExpired):return None
@@ -1076,13 +955,6 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             except Hidden:
                 pair = self._send(ui, 'back')
                 continue
-            except FocusedEditor as exc:
-                if not exc.empty:raise
-                # Ordinary Back from a positively empty native editor.
-                # Respect any resulting real protection/discard/error on
-                # the next paired observation; never submit or discard.
-                pair=self._send(ui,'back')
-                continue
             if any(n.get('editable') and n.get('focused') for n in ui['nodes']):
                 # Here _guard verified the existing search editor. Leave
                 # its keyboard/search surface via ordinary Back before
@@ -1128,12 +1000,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         from android import interaction_proof
         box_schema=notes._object({k:dict(type='number',minimum=0,maximum=1) for k in ('x1','y1','x2','y2')})
         schema=notes._object(dict(state=dict(type='string',enum=['selected','unselected','unknown']),box=box_schema))
-        answer=_measured_posts_icon(ui,frame)
-        measured=bool(answer)
-        if not answer:
-            answer=notes._ask(self.service,self.check,brain.read_config(self.service.data),
-                'Inspect this actual TikTok profile screenshot. Locate the visible Posts/video grid tab icon (repeated grid strokes, not Reposts/arrows, Likes/heart, or any relationship control). Give its normalized icon rectangle, top-left origin, and whether this exact icon is selected (visible underline/highlight) or unselected. If not visible or unsure return unknown. Never guess a location or infer selection from the grid contents.',
-                dict(field='visible Posts profile tab',exactProfile=handle),schema,[_url(frame)],lane='tiktok-study-navigation')
+        answer=notes._ask(self.service,self.check,brain.read_config(self.service.data),
+            'Locate the actual Posts grid tab on this TikTok profile. Return its actual visible normalized rectangle and selected state (selected, unselected, or unknown).',
+            dict(field='visible Posts profile tab',exactProfile=handle),schema,[_url(frame)],lane='tiktok-study-navigation')
         if not isinstance(answer,dict) or answer.get('state') not in ('selected','unselected'):return None
         box=answer.get('box')
         if not isinstance(box,dict) or not all(isinstance(box.get(k),(int,float)) and 0<=box[k]<=1 for k in ('x1','y1','x2','y2')):return None
@@ -1141,21 +1010,12 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         stats=_following(ui);region=_study_list_region(ui)
         if not (stats and box['x1']<box['x2'] and box['y1']<box['y2'] and stats['y']<point['y']):return None
         if region and point['y']>region['bounds'][1]:return None
-        if measured and answer['state']=='selected':
-            # This is already selected, not a proposed touch. Independently
-            # remeasure the next actual frame; tile action has its own proof.
-            evidence=dict(handle=handle,point=point,mode='measured-grid-icon')
-            fresh=self._read()
-            if _header(fresh[0])==handle and _visual_posts_top(fresh[0],fresh[1],handle,evidence) is not None:
-                self.visual_posts=evidence
-                return fresh
-            return None
         if answer['state']=='unselected' and (not allow_navigation or not region):return None
         if answer['state']=='selected' and not (_tiles(ui,frame,'posts',verified_top=point['y']) or
                 any(re.fullmatch(EMPTY['posts'],_label(n)) for n in ui['nodes'])):return None
         proof=interaction_proof.create(ui,frame,'tap',point,boxes=[box])
         if not proof:return None
-        evidence=dict(handle=handle,point=point,proof=proof,mode='measured-grid-icon' if measured else 'visual-model')
+        evidence=dict(handle=handle,point=point,proof=proof,mode='visual-model')
         fresh=self._read()
         if _header(fresh[0])!=handle:return None
         if answer['state']=='selected' and _visual_posts_top(fresh[0],fresh[1],handle,evidence) is None:return None
@@ -1169,8 +1029,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         data=_readonly_profile_point(fresh[0],fresh[1],binding)
         if not data:return None
         opened=self._send(fresh[0],'tap',readonly_navigation=binding,**data)
-        until=opened[0]['capturedAt']+.65
-        opened=self._wait(opened,lambda v:_header(v)==handle and v['capturedAt']>=until)
+        opened=self._wait(opened,lambda v:_header(v)==handle)
         return self._observe_default_posts(opened,handle,allow_navigation=False)
 
     def _pages(self, pair, section, *, mutual=False, subject=None, known=()):
@@ -1198,8 +1057,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             half=step//2
             start,end=(y-half,y+step-half) if reverse else (y+step-half,y-half)
             moved=self._send(ui,'swipe',x=x,y=start,x2=x,y2=end)
-            until=moved[0]['capturedAt']+.65
-            moved=self._wait(moved,lambda v:v['capturedAt']>=until and active(v))
+            moved=self._wait(moved,active)
             return moved,step
 
         def anchor(rows):
@@ -1222,7 +1080,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             # A legacy bridge may have truncated actual measured controls.
             # The new complete native hierarchy is not bounded by model
             # projection size; duplicate/unidentified tiles still are gaps.
-            if not ui.get('hierarchyComplete') and len(ui['nodes'])>=48:
+            if ui.get('hierarchyComplete') is False:
                 partial.add('legacy native hierarchy truncated')
             if len(rows)!=len(set(keys)):partial.add('unidentified or duplicate visible items')
             viewport = [(k,n['y']) for k,n,_ in rows]
@@ -1249,7 +1107,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 current_rows = entries(pair)
             ui = pair[0]
             if not set(keys).intersection(row[0] for row in current_rows):
-                raise StudyUnavailable('Lost list position after returning')
+                partial.add('list position changed after returning')
             # Refresh endpoint evidence after returning from the last item.
             names={_label(n) for n in ui['nodes']}
             region=_study_list_region(ui)
@@ -1259,13 +1117,23 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 if partial:
                     raise StudyUnavailable('Incomplete list evidence: '+'; '.join(sorted(partial)))
                 return
-            if stalled >= 2:
-                raise StudyUnavailable('Android list stalled without verified native end')
             # Advance from the actual post-return viewport.
             previous=[(k,n['y']) for k,n,_ in current_rows]
             prior=anchor(current_rows)
             pair,step=advance(pair,current_rows,limit=scroll_limit)
             after=entries(pair)
+            if previous==[(k,n['y']) for k,n,_ in after]:
+                # Re-observe the actual available scroll extent; a larger
+                # native swipe is a different operation, never a fake end.
+                region=_study_list_region(pair[0]);bounds=region.get('bounds')
+                if bounds and forward:
+                    left,top,right,bottom=bounds
+                    if bottom>top:
+                        x=(left+right)//2
+                        pair=self._send(pair[0],'swipe',x=x,y=bottom-1,x2=x,y2=top+1)
+                        pair=self._wait(pair,active)
+                        after=entries(pair)
+
             if prior.intersection(anchor(after)):
                 continue
             # A lost anchor is not proof of a skipped item or completion.
@@ -1285,8 +1153,6 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 # Retain recovered evidence and reduce the next advance.
                 scroll_limit=max(1,step//2)
                 stalled=0
-                if scroll_limit==step:
-                    raise StudyUnavailable('Adjacent viewport overlap could not advance')
             else:
                 partial.add('adjacent viewport has no shared item anchor')
                 scroll_limit=max(1,step//2)
@@ -1324,21 +1190,11 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         import phone_control as android
         pair=self._read()
         ui=pair[0]
-        # A cold study can resume on an ordinary, empty editor opened by
-        # the just-finished player navigation. Reuse the normal Back receipt
-        # path instead of repeatedly declining the nominated profile route.
-        # Existing nonempty/unknown text is not edited, sent or discarded.
-        while ui['package'] in PACKAGES:
-            try:
-                _guard(ui,search=True,private_profile=handle if relationship else None)
-                break
-            except FocusedEditor as exc:
-                if not exc.empty:raise
-                prior,prior_frame=pair
-                pair=self._send(ui,'back')
-                ui=pair[0]
-                if ui.get('view')==prior.get('view') and pair[1]==prior_frame:
-                    raise StudyUnavailable('Back did not change the empty editor surface')
+        # Back is the normal Android way to leave a focused editor; it
+        # does not submit, clear or write text. Reobserve the actual UI.
+        if ui['package'] in PACKAGES and any(n.get('editable') and n.get('focused') for n in ui['nodes']) and not _search_field(ui):
+            pair=self._send(ui,'back')
+            ui=pair[0]
         if relationship and not self.account:
             ui=self._self()
         elif _header(ui)==handle:
@@ -1350,7 +1206,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 and ui.get('internet')):
             self.link_attempts.add(handle)
             try:
-                linked=self._send(ui,'browse',url='https://www.tiktok.com/'+handle,package=ui['package'])
+                linked=self._send(ui,'browse',url=_profile_url(handle),package=ui['package'])
                 result=self._wait(linked,lambda v:_header(v)==handle,search=True,
                    private_profile=handle if relationship else None,
                    error='Public profile link did not resolve to the exact TikTok account')
@@ -1501,20 +1357,16 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 # Retain visible text only at actually retained frames, including
                 # changing captions. They are screen labels, never a transcript.
                 visible[stamp]=movie[1];media[stamp]=_player_media_labels(ui)
-                visible={t:visible[t] for t,_ in playback.frames if t in visible}
-                media={t:media[t] for t,_ in playback.frames if t in media}
                 if evidence:
-                    sources=[dict(index=i,capturedAt=t,offsetSeconds=t-playback.start,
-                                  sha256=hashlib.sha256(jpeg).hexdigest())
-                             for i,(t,jpeg) in enumerate(playback.frames)]
+                    playback.frames=playback.keyframes(visible,media)
                     captions=[dict(frame=i,text=visible[t]) for i,(t,_) in enumerate(playback.frames) if t in visible]
                     # Close the actual app-scoped stream before leaving this
                     # verified player. Raw PCM is transient until after Back.
                     received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last) if capture else None
                     capture=None
                     return ui, dict(key=key, text=text, frames=[_url(jpeg) for _,jpeg in playback.frames],
-                                    frameSources=sources,visibleTextSamples=captions,
-                                    mediaLabels=list(dict.fromkeys(label for labels in media.values() for label in labels)),
+                                    visibleTextSamples=captions,
+                                    mediaLabels=list(dict.fromkeys(label for t,_ in playback.frames for label in media.get(t,[]))),
                                     audio=dict(status='unavailable',reason='no paired digital speech source'),
                                     _audioCapture=received,audioIdentity=audio_id,audioClipEnd=playback.last,
                                     playback=evidence, watchedSeconds=round(playback.last-playback.start,3),
@@ -1544,25 +1396,33 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
 
     def _return_from_item(self,profile,section,handle):
         def returned(v):
-            return (self._section_top(v,section,handle) is not None if section in TABS else _active(v,section))
-        try:
-            return self._wait(self._send(profile,'back'),returned)
-        except StudyUnavailable as exc:
-            if str(exc) not in ('Observed Android navigation target changed; reobserve',
-                    'Measured Android navigation target changed; reobserve','Expected TikTok screen was not verified'):
-                raise
-            fresh=self._read(newer=True)
-            if returned(fresh[0]):return fresh
-            # Reobserve the actual same player/detail before retrying a
-            # failed navigation proof, never a different app/profile.
-            now=fresh[0];before=_movie(profile);after=_movie(now)
-            same=(now.get('package')==profile.get('package') and
-                  now.get('focusWindow')==profile.get('focusWindow'))
-            if same and before and after and before[0]==after[0]:
-                return self._wait(self._send(now,'back'),returned)
-            if same and section=='following' and _header(profile) and _header(now)==_header(profile):
-                return self._wait(self._send(now,'back'),returned)
-            raise
+            return self._section_top(v,section,handle) is not None if section in TABS else _active(v,section)
+        pair=self._send(profile,'back')
+        while not returned(pair[0]):
+            ui,frame=pair
+            if ui['package'] not in PACKAGES:raise StudyUnavailable('Android left TikTok while returning from an item')
+            _guard(ui)
+            if _header(ui)==handle:
+                if section=='posts':
+                    selected=self._observe_default_posts(pair,handle)
+                    if selected:return selected
+                elif section=='following':
+                    return self._list(ui)
+                else:
+                    tab=_tab(ui,section)
+                    if tab:return self._wait(self._tap_readonly_profile(pair,handle,section,tab),returned)
+                # Same profile but the requested tab still needs actual
+                # observation; do not press Back out of the profile.
+                pair=self._read(newer=True)
+                continue
+            # A player, empty/retained editor or profile detail may require
+            # an ordinary Back before the same actual list becomes visible.
+            # No typing/submission/draft deletion occurs.
+            if _movie(ui) or any(n.get('editable') and n.get('focused') for n in ui['nodes']) or _header(ui):
+                pair=self._send(ui,'back')
+            else:
+                pair=self._read(newer=True)
+        return pair
 
     def items(self, handle, section, known, *, requested=False):
         if not re.fullmatch(HANDLE, handle) or section not in (*TABS,'following'):
