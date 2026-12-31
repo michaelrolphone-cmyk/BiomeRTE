@@ -35,6 +35,11 @@ def _accounts(service, subject=None):
     where, params = (" WHERE handle=?", (subject,)) if subject else ("", ())
     for (name,) in db.execute("SELECT handle FROM tiktok_study_requests" + where, params):
         account(name)["requested"] = True
+    # Relationship receipt is separate from indexed observations.
+    for name,status,observed in db.execute("""SELECT f.handle,f.status,f.observed
+             FROM tiktok_study_follow_requests f JOIN tiktok_study_requests r
+             ON r.handle=f.handle AND r.added=f.added""" + (" WHERE f.handle=?" if subject else ""), params):
+        account(name)["relationship"]=dict(status=status,observedAt=observed)
     scans = db.execute("SELECT handle,section,status FROM tiktok_study_scans" + where, params)
     for name, section, status in scans:
         account(name)["sections"][section]["status"] = status
@@ -96,8 +101,12 @@ def _change(service, name, add):
     w = service.world
     with w.db:
         if add:
+            added=time.time()
             changed = w.db.execute("INSERT OR IGNORE INTO tiktok_study_requests VALUES(?,?)",
-                                   (name, time.time())).rowcount
+                                   (name, added)).rowcount
+            if changed:
+                w.db.execute("INSERT INTO tiktok_study_follow_requests(handle,added,status) VALUES(?,?,'queued')",
+                             (name,added))
         else:
             changed = w.db.execute("DELETE FROM tiktok_study_requests WHERE handle=?", (name,)).rowcount
     if changed:

@@ -16,7 +16,7 @@ import tiktok_study_notes as notes
 
 SECTIONS = ("posts", "likes", "reposts", "following")
 HANDLE = re.compile(r"@[a-z0-9_](?:[a-z0-9_.]{0,22}[a-z0-9_])?")
-TABLES = ("tiktok_study_requests", "tiktok_study_items", "tiktok_study_scans", "tiktok_study_profiles", "tiktok_study_cache")
+TABLES = ("tiktok_study_follow_requests", "tiktok_study_requests", "tiktok_study_items", "tiktok_study_scans", "tiktok_study_profiles", "tiktok_study_cache")
 
 
 class Interrupted(Exception):
@@ -27,6 +27,11 @@ def initialize(db):
     for sql in (
         """CREATE TABLE IF NOT EXISTS tiktok_study_requests(
             handle TEXT PRIMARY KEY, added REAL NOT NULL)""",
+        """CREATE TABLE IF NOT EXISTS tiktok_study_follow_requests(
+            handle TEXT, added REAL, operation TEXT UNIQUE, status TEXT NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0,
+            account TEXT, observed REAL, frame INTEGER, bridge TEXT,
+            PRIMARY KEY(handle,added))""",
         """CREATE TABLE IF NOT EXISTS tiktok_study_items(
             handle TEXT, section TEXT, item TEXT, note INTEGER UNIQUE, analysis TEXT,
             PRIMARY KEY(handle,section,item))""",
@@ -39,6 +44,13 @@ def initialize(db):
             digest TEXT PRIMARY KEY, result TEXT)""",
     ):
         db.execute(sql)
+
+
+def follow_request(db, handle, added):
+    """A newly accepted owner Add, not a discovered profile or scan flag."""
+    return db.execute("""SELECT f.operation,f.status,f.used FROM tiktok_study_follow_requests f
+                         JOIN tiktok_study_requests r ON r.handle=f.handle AND r.added=f.added
+                         WHERE f.handle=? AND f.added=?""",(handle,added)).fetchone()
 
 
 def profile_revision(coverage, note_ids):
@@ -228,6 +240,32 @@ class Study:
                 "SELECT handle FROM tiktok_study_requests ORDER BY added,handle")]
         for handle in requested:
             handles.setdefault(handle, len(handles) + 1)
+        # Exact owner Add rows only; a scan's non-mutual 'manual' flag
+        # never authorizes a relationship-changing operation.
+        with self.transaction() as db:
+            follow_rows=db.execute("""SELECT f.handle,f.added FROM tiktok_study_follow_requests f
+                                      JOIN tiktok_study_requests r ON r.handle=f.handle AND r.added=f.added
+                                      WHERE f.status NOT IN ('following','mutual') ORDER BY f.added,f.handle""").fetchall()
+        for handle, added in follow_rows:
+            self.replan_if_changed()
+            with self.world.lock:
+                self.manual=handle
+                self.service.tiktok_active_subject=(handle,"relationship",True)
+            try:
+                self.status("checking nominated relationship")
+                browser.ensure_follow(handle, added)
+            except Interrupted:
+                raise
+            except Exception as exc:
+                self.failed(exc)
+                with self.transaction() as db:
+                    db.execute("""UPDATE tiktok_study_follow_requests
+                                  SET status=CASE WHEN operation IS NULL THEN 'unavailable' ELSE 'uncertain' END
+                                  WHERE handle=? AND added=?""",(handle,added))
+            finally:
+                with self.world.lock:
+                    self.manual=None
+                    self.service.tiktok_active_subject=None
         explicit = set(requested)
         queue = []
         for handle, position in handles.items():
@@ -280,7 +318,7 @@ def admit(service, night, now, busy):
     if worker and worker.is_alive():
         return True
     if (busy or now < night["start"] or now >= night["end"] or w.s["paused"] or not w.device.live_observation() or w.device.manual or
-            (w.device.ui or {}).get("device") != "play" or (w.device.ui or {}).get("physical") is not False):
+            ((w.device.ui or {}).get("device"),(w.device.ui or {}).get("physical")) not in (("play",False),("physical",True))):
         return False
     next_run = getattr(service, "tiktok_study_next", None)
     if next_run and next_run[0] == night["start"] and now < next_run[1]:

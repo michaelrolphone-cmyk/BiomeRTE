@@ -1,7 +1,8 @@
-"""Read-only TikTok study via Room's paired Android Play display and command channel.
+"""TikTok study via Room's paired Android display and command channel.
 
 No owner input queue, deep links, HTTP requests or model-selected gestures.
 The only text input is an owner-selected handle in a verified search field.
+Only a newly accepted explicit owner nomination may issue a one-shot follow.
 Every input is one-shot.  The next observation must postdate its native receipt.
 Missing evidence interrupts a scan instead of silently advancing its checkpoint.
 """
@@ -45,7 +46,7 @@ class Hidden(StudyUnavailable):
 
 
 def _eligible(ui):
-    return (ui and ui.get('device') == 'play' and ui.get('physical') is False
+    return (ui and (ui.get('device'),ui.get('physical')) in (('play',False),('physical',True))
             and ui.get('captureState') == 'current' and not ui.get('stale')
             and not ui.get('blocked') and not ui.get('sensitive') and ui.get('package')
             and ui.get('package') == (ui.get('focusWindow') or {}).get('package')
@@ -82,6 +83,29 @@ def dispatch(world, now, frame):
                 or not android.rebind(ticket, ui)):
             ticket['ok'] = False
             return
+    nomination=ticket.get('ownerFollow')
+    if nomination:
+        from tiktok_study import follow_request
+        import phone_control as android
+        handle,added,account=nomination['handle'],nomination['added'],nomination['account']
+        relation,node=_relationship(ui,handle)
+        auth=follow_request(world.db,handle,added)
+        if (ticket['target']!='tap' or not auth or auth[0] is not None or auth[2]
+                or not re.fullmatch(HANDLE,account) or account==handle
+                or relation!='not-following' or not node or not node.get('clickable')
+                or ticket['input']!=dict(x=node['x'],y=node['y'])
+                or android.control(ui,'tap',ticket['input'])!=node
+                or not android.resident_effect_safe(ui,'tap',ticket['input'])):
+            ticket['ok']=False
+            return
+        # World.handset owns this DB transaction; custody precedes actual
+        # command handoff. Lost acknowledgement cannot replay the attempt.
+        changed=world.db.execute("""UPDATE tiktok_study_follow_requests SET operation=?,status='issued',account=?,used=1
+                                     WHERE handle=? AND added=? AND operation IS NULL AND used=0""",
+                                 (ticket['id'],account,handle,added)).rowcount
+        if changed!=1:
+            ticket['ok']=False
+            return
     ticket['issued'] = True
     return dev.dispatch(ticket)
 
@@ -92,7 +116,12 @@ def acknowledge(world, uid, ok):
         return False
     ticket = getattr(world, 'study_input', None)
     if ticket and ticket['id'] == uid and ticket.get('issued'):
+        first='ok' not in ticket
         ticket.setdefault('ok', ok)
+        if first and ticket.get('ownerFollow'):
+            world.db.execute("""UPDATE tiktok_study_follow_requests SET status=?
+                                WHERE operation=? AND status='issued'""",
+                             ('awaiting-readback' if ok else 'uncertain',uid))
     return True
 
 
@@ -137,6 +166,26 @@ def _following(ui):
                               and abs(n['y'] - followers['y']) < 36 and n['x'] < followers['x'])
 
 
+def _relationship(ui, handle):
+    """One measured relationship on the exact opened profile, never a list badge."""
+    if not _eligible(ui) or ui['package'] not in PACKAGES or _header(ui)!=handle:
+        return None,None
+    stats=_following(ui)
+    if not stats:
+        return None,None
+    candidates=[n for n in ui['nodes'] if n is not stats and not n.get('editable')
+                and stats['y']+36 < n['y'] < 550
+                and _label(n) in ('follow','follow back','following','friends','requested')]
+    node=_one(candidates)
+    if not node:return None,None
+    label=_label(node)
+    if label in ('follow','follow back'):return 'not-following',node
+    if label=='requested':return 'requested',node
+    if label=='friends' or any(_label(n)=='follows you' and n['y']<550 for n in ui['nodes']):
+        return 'mutual',node
+    return 'following',node
+
+
 def _tab(ui, section):
     if section in ROWS:
         return _one(n for n in ui['nodes'] if n['y'] < 235 and _stat(n) == section
@@ -176,9 +225,9 @@ def _search_field(ui, *, writing=False):
         return field
 
 
-def _guard(ui, *, search=False):
+def _guard(ui, *, search=False, private_profile=None):
     names = {_label(n) for n in ui['nodes']}
-    if any(HIDDEN.fullmatch(v) for v in names):
+    if any(HIDDEN.fullmatch(v) for v in names) and not (private_profile and _header(ui)==private_profile):
         raise Hidden('TikTok reports a private profile or list')
     focused = any(n.get('editable') and n.get('focused') for n in ui['nodes'])
     if any(BLOCKED.fullmatch(v) for v in names) or (focused and not (search and _search_field(ui))):
@@ -377,8 +426,8 @@ class Browser:
                 if self.bridge and (self.session != dev.session or
                                     ui and self.bridge != ui.get('bridgeInstance')):
                     raise StudyUnavailable('Android session changed')
-                if ui and (ui.get('physical') or ui.get('blocked') in ('private','authentication')):
-                    raise StudyUnavailable('Android display protected or outside Play')
+                if ui and (ui.get('blocked') in ('private','authentication') or (ui.get('device'),ui.get('physical')) not in (('play',False),('physical',True))):
+                    raise StudyUnavailable('Android display protected or outside the paired device')
                 if (_eligible(ui) and (not newer or ui['frameSequence'] > self.sequence)
                         and (not receipt or dev.lineage.get('afterReceipt') == receipt)
                         and service.screen_view == ui['view'] and service.screen_at == ui.get('capturedAt')):
@@ -392,20 +441,20 @@ class Browser:
             ready.wait(.25)
         raise StudyUnavailable('No fresh paired Android frame after input')
 
-    def _wait(self, pair, predicate, *, timeout=10, search=False, error='Expected TikTok screen was not verified'):
+    def _wait(self, pair, predicate, *, timeout=10, search=False, private_profile=None, error='Expected TikTok screen was not verified'):
         deadline = time.monotonic() + timeout
         while True:
             self.check()
             ui, _ = pair
             if ui['package'] in PACKAGES:
-                _guard(ui, search=search)
+                _guard(ui, search=search, private_profile=private_profile)
                 if not any(_label(n) in LOADING for n in ui['nodes']) and predicate(ui):
                     return pair
             if time.monotonic() >= deadline:
                 raise StudyUnavailable(error)
             pair = self._read(newer=True)
 
-    def _send(self, ui, target, *, search=False, **data):
+    def _send(self, ui, target, *, search=False, owner_follow=None, **data):
         import phone_control as android
         self.check()
         if target == 'open':
@@ -414,7 +463,7 @@ class Browser:
         elif ui['package'] not in PACKAGES or target not in ('back','tap','swipe','query'):
             raise StudyUnavailable('Outside TikTok navigation')
         elif target != 'back':
-            _guard(ui, search=search)
+            _guard(ui, search=search, private_profile=owner_follow['handle'] if owner_follow else None)
         uid = 'study-' + uuid.uuid4().hex
         try:
             if target == 'query':
@@ -427,7 +476,15 @@ class Browser:
             plan = android.plan(ui, dict(view=ui['view'], target=target, input=data))
         except ValueError as exc:
             raise StudyUnavailable('Android control unavailable') from exc
-        if plan['approval'] or not android.resident_effect_safe(ui, target, data):
+        if owner_follow:
+            relation,node=_relationship(ui,owner_follow['handle'])
+            if (target!='tap' or self.account!=owner_follow['account'] or self.account==owner_follow['handle']
+                    or relation!='not-following' or not node or not node.get('clickable')
+                    or data!=dict(x=node['x'],y=node['y']) or android.control(ui,'tap',data)!=node):
+                raise StudyUnavailable('Exact nominated relationship control not verified')
+            # Only this durable Add covers the exact follow target. Native
+            # full-view recheck remains in force; no other effect is approved.
+        if (plan['approval'] and not owner_follow) or not android.resident_effect_safe(ui, target, data):
             raise StudyUnavailable('Android action requires review')
         w = self.service.world
         with w.lock:
@@ -437,6 +494,12 @@ class Browser:
             ticket = dict(id=uid, action='phone', target=target, **plan, generation=w.sleep_generation,
                           session=self.session, bridge=self.bridge, expires=time.time()+10,
                           pausedAt=w.s.get('pauseTime'))
+            if owner_follow:
+                from tiktok_study import follow_request
+                auth=follow_request(w.db,owner_follow['handle'],owner_follow['added'])
+                if not auth or auth[0] is not None or auth[2]:
+                    raise StudyUnavailable('Explicit nomination no longer authorizes a new follow')
+                ticket['ownerFollow']=dict(owner_follow)
             w.study_input = ticket
         try:
             deadline = time.monotonic()+20
@@ -615,7 +678,7 @@ class Browser:
                 return self._wait(self._tap(ui,node), lambda v:_header(v) == handle)
         raise StudyUnavailable('Mutual follow no longer verified')
 
-    def _requested_profile(self, handle):
+    def _requested_profile(self, handle, *, relationship=False):
         """Use the native Users tab. Neither a query nor a result card proves identity."""
         import phone_control as android
         ui = self._self()
@@ -665,10 +728,46 @@ class Browser:
         if not _selected(tab):
             pair = self._tap(pair[0], tab, search=True)
         ui, _ = self._wait(pair, matching, search=True, error='No unique exact TikTok username in Users results')
-        pair = self._wait(self._tap(ui, matching(ui), search=True), _header, search=True)
+        pair = self._wait(self._tap(ui, matching(ui), search=True), _header, search=True,
+                          private_profile=handle if relationship else None)
         if _header(pair[0]) != handle:
             raise StudyUnavailable('Opened TikTok account does not match the requested username')
         return pair
+
+    def ensure_follow(self, handle, added):
+        """Only owner-created nominations reach this path; observe before acting."""
+        from tiktok_study import follow_request
+        w=self.service.world
+        with w.lock:
+            self.check()
+            auth=follow_request(w.db,handle,added)
+            if not auth:raise StudyUnavailable('Explicit nomination unavailable')
+        pair=self._requested_profile(handle,relationship=True)
+        relation,node=_relationship(pair[0],handle)
+        if not relation:raise StudyUnavailable('Profile relationship unavailable')
+        def observed(ui,status):
+            with w.lock,w.db:
+                self.check()
+                if not follow_request(w.db,handle,added):
+                    raise StudyUnavailable('Explicit nomination removed')
+                w.db.execute("""UPDATE tiktok_study_follow_requests SET status=?,account=?,observed=?,frame=?,bridge=?,
+                                used=CASE WHEN ? IN ('following','requested','mutual') THEN 1 ELSE used END
+                                WHERE handle=? AND added=?""",
+                             (status,self.account,ui['capturedAt'],ui['frameSequence'],ui['bridgeInstance'],status,handle,added))
+            return status
+        # A verified existing Following, Friends or Requested never issues
+        # input. After an uncertain issue, re-observe only; no automatic retry.
+        if relation!='not-following' or auth[0] is not None or auth[2]:
+            return observed(pair[0],relation)
+        if not node.get('clickable'):
+            raise StudyUnavailable('Profile follow control not actionable')
+        observed(pair[0],relation)
+        nomination=dict(handle=handle,added=added,account=self.account)
+        data=dict(x=node['x'],y=node['y'])
+        pair=self._send(pair[0],'tap',owner_follow=nomination,**data)
+        pair=self._wait(pair,lambda v:_relationship(v,handle)[0] in ('following','requested','mutual'),
+                        private_profile=handle,error='Follow input outcome not verified')
+        return observed(pair[0],_relationship(pair[0],handle)[0])
 
     def _watch(self, pair, key):
         ui, frame = self._wait(pair, _movie)

@@ -1,5 +1,7 @@
 """Offline replay against the real Room validator and paired study command path."""
 import io
+import sqlite3
+from contextlib import nullcontext
 import threading
 import time
 import unittest
@@ -9,6 +11,8 @@ from unittest.mock import Mock, patch
 from PIL import Image
 import phone_control as android
 import tiktok_study_android as study
+import tiktok_study as ledger
+import tiktok_study_owner as owner
 
 
 def jpeg(shade):
@@ -33,6 +37,7 @@ class Bridge:
         self.query, self.hint, self.editor = '', 'Search TikTok', 'b'*32
         self.result, self.opened, self.private = '@solo', '@solo', False
         self.wait_results = 0
+        self.device_mode='play';self.relationship='Follow';self.follow_effect='Following';self.follow_ack=True
         self.after = None
         self.world = SimpleNamespace(s={'paused':False},lock=threading.RLock(),sleep_generation=7)
         self.world.device = SimpleNamespace(current=lambda now:self.ui, dispatch=android.Handset.dispatch.__get__(self),
@@ -64,7 +69,7 @@ class Bridge:
                 nodes += [n(self.result,314,382),n('Follow',834,380)]
         elif page == 'requested':
             nodes = profile(self.opened)
-            nodes[-1]['label'] = 'Follow'
+            nodes[-1]['label'] = self.relationship
             nodes += [n('Posts, tab',150,450,selected=True),n('No posts yet',440,601)]
             if self.private:
                 nodes.append(n('This account is private',480,510))
@@ -103,7 +108,7 @@ class Bridge:
         package = 'com.android.launcher3' if page == 'launcher' else study.PACKAGES[0]
         self.screen_at = 1000 + self.seq
         self.screen_view = study._hash(page, str(nodes))
-        self.ui = android.observation(dict(package=package,device='play',physical=False,
+        self.ui = android.observation(dict(package=package,device=self.device_mode,physical=self.device_mode=='physical',
             focusWindow=dict(kind='resumed-activity',package=package,resumedPackage=package,windowId=1),
             nodes=nodes,view=self.screen_view,surface='a'*64,canReplace=True,
             capturedAt=self.screen_at,apps=[study.PACKAGES[0]],
@@ -116,7 +121,8 @@ class Bridge:
     def wait(self, seconds):
         command = None
         if getattr(self.world,'study_input',None):
-            command = study.dispatch(self.world,time.time(),self.display(0))
+            with getattr(self.world,'db',nullcontext()):
+                command = study.dispatch(self.world,time.time(),self.display(0))
         if command:
             target, uid, data = command['target'],command['id'],command['input']
             self.trace.append((self.page,target,data))
@@ -130,6 +136,8 @@ class Bridge:
             elif target == 'swipe':
                 assert self.page == 'list1' and data['y'] > data['y2']
                 self.page = 'list2'
+            elif target=='tap' and self.page=='requested' and data['x']==500:
+                self.relationship=self.follow_effect
             elif target == 'tap':
                 self.page = {('feed',903):'mine',('mine',245):'list1',('list1',261):'posts',
                              ('mine',90):'feed',('feed',924):'entry',('entry',412):'search',
@@ -145,7 +153,8 @@ class Bridge:
                 self.query = data['text']
             else:
                 raise AssertionError(target)
-            assert study.acknowledge(self.world,uid,True)
+            with getattr(self.world,'db',nullcontext()):
+                assert study.acknowledge(self.world,uid,self.follow_ack if self.page=='requested' and target=='tap' and data.get('x')==500 else True)
             self.after = uid
         elif self.page == 'movie':
             self.position += 1
@@ -200,6 +209,64 @@ class StudyAndroid(unittest.TestCase):
             self.assertEqual(self.bridge.page,'requested')
         # Normal discovery still starts at the own profile and excludes @solo.
         self.assertEqual(list(self.browser.friends()),['@ari','@bea'])
+
+    def nomination(self, bridge, handle="@solo"):
+        db=bridge.world.db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        with db:ledger.initialize(db)
+        owner._change(bridge,handle,True)
+        added=db.execute("SELECT added FROM tiktok_study_requests WHERE handle=?",(handle,)).fetchone()[0]
+        return added
+
+    def test_explicit_new_owner_follow_once_on_physical_and_readback(self):
+        bridge=self.bridge;bridge.device_mode='physical';bridge.paint()
+        added=self.nomination(bridge)
+        self.assertEqual(self.browser.ensure_follow('@solo',added),'following')
+        row=bridge.world.db.execute("SELECT operation,status,used,frame FROM tiktok_study_follow_requests").fetchone()
+        self.assertTrue(row[0].startswith('study-'))
+        self.assertEqual(row[1:3],('following',1))
+        self.assertGreater(row[3],0)
+        self.assertEqual(sum(page=='requested' and a=='tap' and d['x']==500 for page,a,d in bridge.trace),1)
+        # Reopening shows a verified following relationship; no second tap.
+        self.assertEqual(self.browser.ensure_follow('@solo',added),'following')
+        self.assertEqual(sum(page=='requested' and a=='tap' and d['x']==500 for page,a,d in bridge.trace),1)
+
+    def test_existing_relationship_or_private_request_is_not_a_mutual_claim(self):
+        for label,expected in (('Following','following'),('Requested','requested'),('Friends','mutual')):
+            bridge=Bridge();bridge.relationship=label
+            added=self.nomination(bridge);browser=study.Browser(bridge,Mock())
+            self.assertEqual(browser.ensure_follow('@solo',added),expected)
+            self.assertEqual(bridge.world.db.execute("SELECT operation,status,used FROM tiktok_study_follow_requests").fetchone(),(None,expected,1))
+            # A later apparent Follow is not a renewed owner authorization.
+            bridge.relationship='Follow'
+            self.assertEqual(browser.ensure_follow('@solo',added),'not-following')
+            self.assertFalse(any(p=='requested' and a=='tap' and d['x']==500 for p,a,d in bridge.trace))
+        bridge=Bridge();bridge.private=True;bridge.follow_effect='Requested'
+        added=self.nomination(bridge)
+        self.assertEqual(study.Browser(bridge,Mock()).ensure_follow('@solo',added),'requested')
+
+    def test_uncertain_follow_is_reobserved_without_repeating(self):
+        bridge=self.bridge;bridge.follow_ack=False;bridge.follow_effect='Follow'
+        added=self.nomination(bridge)
+        with self.assertRaisesRegex(study.StudyUnavailable,'declined'):
+            self.browser.ensure_follow('@solo',added)
+        op,status,used=bridge.world.db.execute("SELECT operation,status,used FROM tiktok_study_follow_requests").fetchone()
+        self.assertTrue(op);self.assertEqual((status,used),('uncertain',1))
+        self.assertEqual(self.browser.ensure_follow('@solo',added),'not-following')
+        self.assertEqual(sum(p=='requested' and a=='tap' and d['x']==500 for p,a,d in bridge.trace),1)
+        bridge.relationship='Following'
+        self.assertEqual(self.browser.ensure_follow('@solo',added),'following')
+        self.assertEqual(bridge.world.db.execute("SELECT operation FROM tiktok_study_follow_requests").fetchone()[0],op)
+
+    def test_no_exact_nomination_or_profile_no_follow(self):
+        bridge=self.bridge;added=self.nomination(bridge)
+        with self.assertRaisesRegex(study.StudyUnavailable,'nomination'):
+            self.browser.ensure_follow('@other',added)
+        bridge.opened='@solos'
+        with self.assertRaisesRegex(study.StudyUnavailable,'does not match'):
+            self.browser.ensure_follow('@solo',added)
+        self.assertFalse(any(p=='requested' and a=='tap' and d['x']==500 for p,a,d in bridge.trace))
+        self.assertIsNone(bridge.world.db.execute("SELECT operation FROM tiktok_study_follow_requests").fetchone()[0])
 
     def test_nearby_search_result_and_wrong_profile_never_count(self):
         self.bridge.result = '@other'

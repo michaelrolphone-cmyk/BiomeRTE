@@ -21,12 +21,16 @@ class Android:
     def __init__(self, roster=()):
         self.roster = roster
         self.calls = []
+        self.follow_checks=[]
         self.key = 'one'
 
     def friends(self):
         if self.roster is None:
             raise android.StudyUnavailable("No roster")
         yield from self.roster
+
+    def ensure_follow(self,handle,added):
+        self.follow_checks.append((handle,added))
 
     def items(self, handle, section, known, *, requested=False):
         self.calls.append((handle, section, requested))
@@ -89,6 +93,7 @@ class OwnerProfiles(unittest.TestCase):
         self.assertEqual("@example.1", row["handle"])
         self.assertTrue(row["requested"])
         self.assertEqual("Queued for sleep", row["phase"])
+        self.assertEqual(row["relationship"],dict(status="queued",observedAt=None))
         self.assertEqual(before, self.s.epoch)
         self.assertIn("error", self.request("ask", "example.1", question="What did they post?"))
         self.assertFalse(getattr(self.s, "tiktok_study_worker", None))
@@ -104,20 +109,54 @@ class OwnerProfiles(unittest.TestCase):
         self.request("add", "chosen")
         self.request("add", "mutual")
         self.assertEqual(3, self.night().sweep(phone))
+        self.assertEqual({name for name,_ in phone.follow_checks},{"@chosen","@mutual"})
         self.assertEqual(12, len(set(phone.calls)))
         self.assertEqual(12, len(phone.calls))
         self.assertEqual(4, sum(manual for _, _, manual in phone.calls))
         self.assertTrue(all(name != "@other" for name, _, _ in phone.calls[:8]))
         self.request("remove", "chosen")
         self.request("remove", "mutual")
-        phone.calls.clear()
+        phone.calls.clear();phone.follow_checks.clear()
         self.night().sweep(phone)
+        self.assertEqual(phone.follow_checks,[])
         self.assertEqual({"@other", "@mutual"}, {c[0] for c in phone.calls})
         row = self.request("detail", "chosen")
         self.assertFalse(row["requested"])
         self.assertEqual(3, row["retained"])
         self.assertEqual("private", row["sections"]["likes"]["status"])
         self.assertIn("@chosen", row["overview"])
+
+    def test_authenticated_owner_add_queues_only_new_explicit_follow(self):
+        self.request("list")
+        with self.w.lock,self.w.db:
+            # Existing nomination from the old read-only profiler has no
+            # follow authority. Discovered accounts have none either.
+            self.w.db.execute("INSERT INTO tiktok_study_requests VALUES(?,?)",("@old",1.))
+        self.request("add","@Chosen")
+        self.request("add","chosen")
+        phone=Android(["@discovered"])
+        self.night().sweep(phone)
+        self.assertEqual([name for name,_ in phone.follow_checks],["@chosen"])
+        self.assertEqual([tuple(row) for row in self.w.db.execute("SELECT handle,operation,status FROM tiktok_study_follow_requests")],
+                         [("@chosen",None,"queued")])
+        self.assertNotIn("relationship",self.request("detail","old"))
+        self.assertNotIn("relationship",self.request("detail","discovered"))
+
+    def test_owner_add_through_real_adapter_one_shot_receipt(self):
+        from test_tiktok_study_android import Bridge
+        self.request("add","Chosen")
+        bridge=Bridge();bridge.device_mode="physical";bridge.result=bridge.opened="@chosen";bridge.paint()
+        bridge.world.db=self.w.db
+        added=self.w.db.execute("SELECT added FROM tiktok_study_requests WHERE handle=?",("@chosen",)).fetchone()[0]
+        with patch("resident_sleep.asleep",return_value=True):
+            browser=android.Browser(bridge,lambda:None)
+            self.assertEqual(browser.ensure_follow("@chosen",added),"following")
+            self.assertEqual(browser.ensure_follow("@chosen",added),"following")
+        row=self.request("detail","chosen")
+        self.assertEqual(row["relationship"]["status"],"following")
+        self.assertIsNotNone(row["relationship"]["observedAt"])
+        self.assertEqual(row["phase"],"Queued for sleep") # no profile facts claimed
+        self.assertEqual(sum(p=="requested" and verb=="tap" and data["x"]==500 for p,verb,data in bridge.trace),1)
 
     def test_manual_route_without_roster_and_archive_of_newer_overview_source(self):
         self.request("add", "chosen")
