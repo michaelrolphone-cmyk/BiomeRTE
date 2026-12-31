@@ -1406,9 +1406,63 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         private_profile=handle,error='Follow input outcome not verified')
         return observed(pair[0],_relationship(pair[0],handle)[0])
 
+    @staticmethod
+    def _photo_page(ui):
+        for node in ui['nodes']:
+            label=_label(node)
+            m=re.fullmatch(r'(?:photo|image|slide)\s+(\d+)\s*(?:of|/)\s*(\d+)',label)
+            if m:return int(m[1]),int(m[2])
+        return None
+
+    def _photo_post(self,pair,key):
+        """Positive actual photo-format label, never infer a video ended
+        from a stationary frame. Preserve the visible image(s) as content."""
+        ui,frame=pair
+        explicit=any(re.fullmatch(r'photo(?: mode| post)?',_label(n)) for n in ui['nodes'])
+        page=self._photo_page(ui)
+        horizontal=[r for r in ui.get('scrollRegions',[]) if set(r.get('nativeActions',()))&{'left','right'}]
+        if not explicit and not page:
+            # Actual TikTok exposes a visible Photo format badge but may
+            # omit it from accessibility. Local OCR reads that exact label
+            # from the paired image; no saved screen coordinate.
+            explicit=bool(self._visible_navigation(ui,('photo','photo mode','photo post'),(0,0,1000,1000),return_box=True))
+        if not explicit and not page:return None
+        # When actual native photo pager is present, traverse its observed
+        # pages. Do not swipe a vertical player/feed for an imagined slide.
+        frames=[];texts=[];seen=set();current=pair
+        while True:
+            ui,frame=current
+            ident=_movie(ui)
+            if not ident:raise StudyUnavailable('Photo post identity changed')
+            page=self._photo_page(ui)
+            signature=(page,hashlib.sha256(frame).digest())
+            if signature not in seen:
+                seen.add(signature);frames.append(_url(frame));texts.append(dict(frame=len(frames)-1,text=ident[1]))
+            regions=[r for r in ui.get('scrollRegions',[]) if set(r.get('nativeActions',()))&{'left','right'}]
+            # The actual horizontal pager or visible page index owns slide
+            # continuation; no estimated video time or synthetic frame.
+            if page and page[0]>=page[1]:break
+            if not regions:break
+            region=regions[0];actions=set(region.get('nativeActions',()))
+            if 'right' not in actions and 'left' not in actions:break
+            left,top,right,bottom=region['bounds'];y=(top+bottom)//2
+            if right<=left:break
+            # Android next photo is the actual leftward drag over the
+            # measured horizontal media pager.
+            later=self._send(ui,'swipe',x=right-1,y=y,x2=left+1,y2=y)
+            if self._photo_page(later[0])==page and later[1]==frame:break
+            current=later
+        return current[0],dict(key=key,text=texts[0]['text'],frames=frames,visibleTextSamples=texts,
+           mediaLabels=_player_media_labels(current[0]),playback='authored photo post',audio=dict(status='not-applicable'))
+
     def _watch(self, pair, key):
         import tiktok_study_audio as audio
         ui, frame = self._wait(pair, _movie)
+        # A photo is explicitly a different real post format, not a
+        # stalled/shortened video. No arbitrary playback deadline.
+        if _clock(ui) is None and _visual_seek_clock(ui,frame) is None:
+            photo=self._photo_post((ui,frame),key)
+            if photo:return photo
         identity, text = _movie(ui)
         playback = _Playback(ui['capturedAt']); visible={};media={}
         audio_id=hashlib.sha256(repr((key,identity,self.bridge,self.session)).encode()).hexdigest()
