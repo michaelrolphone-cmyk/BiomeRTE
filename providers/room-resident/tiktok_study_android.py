@@ -478,17 +478,25 @@ def _recurrent_visual_cycle(history):
     if len(history)<7:return None
     times=[t for t,_ in history];samples=[v for _,v in history]
     now=times[-1];current=samples[-1]
+    # The same player may contain large scene cuts or subtle continuous
+    # movement. Calibrate the existing distinct/match ratio against the
+    # actual measured span of observed visual states, retaining the existing
+    # movement noise floor and upper bounds. A static frame has no cycle.
+    far=max(samples,key=lambda v:_distance(current,v))
+    span=max(_distance(far,v) for v in samples)
+    distinct_distance=max(2,min(18,span/3))
+    match_distance=min(6,distinct_distance/3)
     for j in range(len(history)-2,0,-1):
-        if _distance(samples[j],current)>6:continue
+        if _distance(samples[j],current)>match_distance:continue
         period=now-times[j];start=times[j]-period
         if start<times[0]:continue
         first=bisect_left(times,start,0,j)
         distinct=[];last_match=j-1
         for k in range(first,j):
             sample=samples[k]
-            if any(_distance(sample,prior)<=18 for prior in distinct):continue
+            if any(_distance(sample,prior)<=distinct_distance for prior in distinct):continue
             m=bisect_left(times,times[k]+period,j,len(times))
-            choices=[i for i in (m-1,m) if j<=i<len(times) and i>last_match and _distance(sample,samples[i])<=6]
+            choices=[i for i in (m-1,m) if j<=i<len(times) and i>last_match and _distance(sample,samples[i])<=match_distance]
             # Transition frames may fall between paired captures. They
             # cannot erase independently matched distinct stable states.
             if not choices:continue
