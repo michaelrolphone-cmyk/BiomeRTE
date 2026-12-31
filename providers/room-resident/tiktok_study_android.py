@@ -1458,6 +1458,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
     def _watch(self, pair, key):
         import tiktok_study_audio as audio
         ui, frame = self._wait(pair, _movie)
+        self._study_operation('observing authored post')
         # A photo is explicitly a different real post format, not a
         # stalled/shortened video. No arbitrary playback deadline.
         if _clock(ui) is None and _visual_seek_clock(ui,frame) is None:
@@ -1519,23 +1520,67 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         return (not node.get('editable') and re.fullmatch(
             r'(?:view|show|see|load)(?:\s+\d+)?(?:\s+more)?\s+repl(?:y|ies)(?:\s*\([\d,.]+\))?',_label(node)))
 
+    def _study_operation(self,operation):
+        with self.service.world.lock:
+            status=getattr(self.service,'tiktok_study_status',None)
+            if isinstance(status,dict):status["operation"]=operation
+
+    @staticmethod
+    def _comment_button_label(node):
+        return not node.get('editable') and re.fullmatch(
+            r'(?:read or add )?comments?(?:[., ]+[\d,.]+[km]?(?: comments?)?)?',_label(node))
+
+    def _tap_public_readonly(self,ui,node,predicate):
+        """Use the measured target itself, not a different enclosing action."""
+        import phone_control as android
+        point=dict(x=node['x'],y=node['y'])
+        hit=android.control(ui,'tap',point)
+        if hit is not None and not predicate(hit):
+            # Actual native hit is a different action; use a measured
+            # canonical parent only if it really names the requested effect.
+            canonical=ui['nodes'][android.canonical_control_index(ui,ui['nodes'].index(node))]
+            if not predicate(canonical):raise StudyUnavailable('Observed native hit is not the requested public comments control')
+            point=dict(x=canonical['x'],y=canonical['y'])
+            hit=android.control(ui,'tap',point)
+            if hit is not None and not predicate(hit):raise StudyUnavailable('Observed native hit is a different control')
+        return self._send(ui,'tap',visual_navigation=True,**point)
+
     def _public_creator_comments(self,ui,handle):
         """Read the existing authored video's public drawer; never compose/send."""
-        import phone_control as android
+        self._study_operation('opening public comments')
         movie=_movie(ui)
         if not movie:raise StudyUnavailable('The authored video is not currently observed')
         if self._comments_unavailable(ui):return ui,[]
-        candidates=[n for n in ui['nodes'] if not n.get('editable') and re.fullmatch(
-            r'(?:read or add )?comments?(?:[., ]+[\d,.]+[km]?(?: comments?)?)?',_label(n))]
-        # Native actionable-parent resolution, not a saved corner or fixed size.
-        controls=[]
-        for n in candidates:
-            c=ui['nodes'][android.canonical_control_index(ui,ui['nodes'].index(n))]
-            if c not in controls:controls.append(c)
-        button=_one(n for n in controls if n.get('clickable')) or _one(controls)
-        if not button:raise StudyUnavailable('The actual video has no observed public comments control')
-        pair=self._wait(self._tap(ui,button),lambda x:self._comments_panel(x) or self._comments_unavailable(x))
-        if self._comments_unavailable(pair[0]):return pair[0],[]
+        tried=set()
+        pair=self._read()
+        while True:
+            v,frame=pair
+            actual=_movie(v)
+            if not actual or actual[0]!=movie[0]:
+                raise StudyUnavailable('Original authored player is not observed')
+            if self._comments_unavailable(v):return v,[]
+            candidates=[n for n in v['nodes'] if self._comment_button_label(n)]
+            # Actual accessible read-or-add semantics are more specific
+            # than a bare count/title but no fixed screen coordinate.
+            candidates.sort(key=lambda n:(_label(n).startswith('read or add'),bool(n.get('clickable'))),reverse=True)
+            pending=[n for n in candidates if (_label(n),n['x'],n['y']) not in tried]
+            if not pending:raise StudyUnavailable('No remaining observed public comments navigation control')
+            node=pending[0];tried.add((_label(node),node['x'],node['y']))
+            pair=self._tap_public_readonly(v,node,self._comment_button_label)
+            # A real drawer can load across observations. Return through
+            # the actual OS if a different screen opened, rather than
+            # waiting forever for an unrelated Search result.
+            while not self._comments_panel(pair[0]) and not self._comments_unavailable(pair[0]):
+                current=pair[0]
+                if current['package'] not in PACKAGES:raise StudyUnavailable('Android left TikTok while opening public comments')
+                if any(_label(n) in LOADING for n in current['nodes']):
+                    pair=self._read(newer=True);continue
+                visible=_movie(current)
+                if visible and visible[0]==movie[0]:break
+                pair=self._send(current,'back')
+            if self._comments_unavailable(pair[0]):return pair[0],[]
+            if self._comments_panel(pair[0]):break
+        self._study_operation('reading public comment threads')
         frames=[];seen_views=set();expanded=set()
         def collect(pair):
             v,frame=pair
@@ -1566,7 +1611,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             pending=[n for n in choices if (v['view'],n['label'],n['x'],n['y']) not in expanded]
             if pending:
                 node=pending[0];expanded.add((v['view'],node['label'],node['x'],node['y']))
-                pair=self._wait(self._tap(v,node),lambda x:self._comments_panel(x) or self._comments_unavailable(x))
+                pair=self._wait(self._tap_public_readonly(v,node,self._reply_expander),lambda x:self._comments_panel(x) or self._comments_unavailable(x))
                 continue
             sr=region(v);bounds=sr.get('bounds') if sr else None
             actions=set(sr.get('nativeActions',())) if sr else set()
@@ -1608,6 +1653,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         while self._comments_panel(pair[0]):
             pair=self._send(pair[0],'back')
         pair=self._wait(pair,lambda x:_movie(x) and _movie(x)[0]==movie[0])
+        self._study_operation('returning from public comments')
         return pair[0],frames
 
     def _tap_readonly_profile(self,pair,handle,section,node,*,key=None):
