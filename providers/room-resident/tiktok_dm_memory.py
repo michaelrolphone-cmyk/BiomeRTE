@@ -59,9 +59,13 @@ def _rows(db, where="", params=()):
 
 
 def conversations(db, account=None):
+    # Retain selections and saved threads when a later scan no longer
+    # shows them. Unselected previews belong to the current inbox only.
+    where = """WHERE (position IS NOT NULL OR enabled=1 OR initialized=1 OR note IS NOT NULL
+               OR EXISTS (SELECT 1 FROM tiktok_dm_messages WHERE thread=tiktok_dm_threads.id))"""
     if account is None:
-        return list(_rows(db))
-    return list(_rows(db, "WHERE account=?", (_handle(account),)))
+        return list(_rows(db, where))
+    return list(_rows(db, where+" AND account=?", (_handle(account),)))
 
 
 def get(db, ident):

@@ -19,7 +19,8 @@ _TITLE = {"inbox", "direct messages", "messages"}
 _OTHER = {"activities", "activity", "new followers", "system notifications",
           "message requests", "new activity", "friend suggestions", "suggested accounts",
           "friends", "following", "follow back", "follow", "search", "requests",
-          "new messages", "new message", "create group chat", "suggested friends"}
+          "new messages", "new message", "create group chat", "suggested friends",
+          "activity & new followers"}
 _SUGGESTIONS = {"suggested accounts", "suggested friends", "people you may know"}
 _BADGE = re.compile(r"\b(?:unread|new messages?|\d+\+? (?:new|unread) messages?)\b", re.I)
 _SEND = {"send", "send message"}
@@ -148,6 +149,10 @@ def _inbox_rows(ui):
         if tagged:
             name = tagged[1]
         if name.casefold() in _TITLE | _OTHER | _SUGGESTIONS | {"button"} or _META.fullmatch(name):
+            continue
+        # The USB accessibility row announces "New followers" followed
+        # by a status sentence in the same label, above the preview.
+        if not handle and name.casefold().startswith("new followers ") and name.endswith("."):
             continue
         # Require evidence this is a conversation, not a screen toolbar or
         # recommended account. A handle in a *preview* never identifies a peer.

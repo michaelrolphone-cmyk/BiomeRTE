@@ -188,6 +188,16 @@ class ConversationTests(unittest.TestCase):
         self.read(incoming("next"), incoming("wait"))
         self.assertFalse(dm.reserve(self.db, self.ident, next_ctx["version"], "stale", "answer"))
 
+    def test_refresh_hides_obsolete_previews_but_keeps_saved_threads(self):
+        self.begin([incoming("older chat")])
+        dm.set_enabled(self.db, self.ident, False)
+        dm.discover(self.db, "@sophia", [dict(name="Former preview")])
+        dm.discover(self.db, "@sophia", [dict(name="New row")])
+        rows = dm.conversations(self.db)
+        self.assertEqual([r["name"] for r in rows], ["New row", "Sam"])
+        self.assertFalse(rows[1]["visible"])
+        self.assertEqual(dm.history(self.db, self.ident), [incoming("older chat")])
+
     def test_unverified_routes_and_account_isolation(self):
         name = dict(name="Same name")
         peer = dm.discover(self.db, "@sophia", [name])[0]
