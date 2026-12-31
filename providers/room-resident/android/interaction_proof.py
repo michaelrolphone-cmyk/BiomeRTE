@@ -200,6 +200,14 @@ def verify(proof,ui,frame,target,data):
         if current_bound!=bound:
             return dict(result,reason='Android measured gesture target changed')
         return dict(result,status='verified',reason='Same focused surface and measured actionable target')
+    # A bound native scroll region, direction and geometry were resolved
+    # again above, and the focused mapping and overlapping local controls
+    # still match. Animation within that region is not a changed gesture
+    # target. Keep the pixel digests as observation evidence, and retain
+    # exact pixel proof for all unbound coordinates/gestures.
+    if scroll is not None and proof.get('version')==2:
+        result['scrollRegion']=dict(scroll)
+        return dict(result,status='verified',reason='Same focused surface and measured scroll region')
     if current['localPixels']!=proof.get('localPixels'):
         return dict(result,reason='Android gesture target pixels changed; reobserve')
     return dict(result,status='verified',reason='Same focused surface and local gesture evidence')

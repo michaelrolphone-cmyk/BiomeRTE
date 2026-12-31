@@ -115,10 +115,30 @@ public class ScrollFixture {
         changed=copy.deepcopy(current);changed["scrollRegions"][0]["bounds"][3]-=50
         for target in (ui(actions="up"),changed,dict(current,scrollRegions=[]),dict(current,surface="f"*64)):
             self.assertEqual(interaction_proof.verify(proof,target,frame,"swipe",data)["status"],"rejected")
-        # Existing local corridor proof still applies; this does not bypass
-        # a visually changed path, protected surface or ordinary raw gestures.
-        self.assertEqual(interaction_proof.verify(proof,current,jpeg("red"),"swipe",data)["status"],"rejected")
-        self.assertEqual(interaction_proof.verify(proof,dict(current,sensitive=True),frame,"swipe",data)["status"],"rejected")
+        # Exact native region identity is authoritative for this bound
+        # directional swipe, as for a measured actionable tap. Animation
+        # in the corridor alone is not a different target.
+        animated=jpeg("red")
+        check=interaction_proof.verify(proof,current,animated,"swipe",data)
+        self.assertEqual(check["status"],"verified",check)
+        self.assertEqual(check["scrollRegion"],binding)
+        self.assertNotEqual(check["selectedTargetSHA256"],check["currentTargetSHA256"])
+        self.assertEqual(check["selectedControlsSHA256"],check["currentControlsSHA256"])
+        # Unbound gestures cannot borrow the measured region's authority.
+        raw=interaction_proof.create(current,frame,"swipe",data)
+        self.assertEqual(interaction_proof.verify(raw,current,animated,"swipe",data)["status"],"rejected")
+        # Newly competing actionable controls in the actual corridor,
+        # changed direction, protected/focused surfaces and missing images
+        # continue to reject, independently of animated pixels.
+        overlay=dict(label="Covering action",x=500,y=500,bounds=[400,350,600,650],clickable=True)
+        for target in (dict(current,nodes=current["nodes"]+[overlay]),
+                       dict(current,sensitive=True),
+                       dict(current,focusWindow=dict(current["focusWindow"],protection="credential-field")),
+                       dict(current,focusWindow=dict(current["focusWindow"],windowId=16))):
+            self.assertEqual(interaction_proof.verify(proof,target,animated,"swipe",data)["status"],"rejected")
+        changed_binding=dict(proof,scrollRegion=dict(binding,fingerDirection="down"))
+        self.assertEqual(interaction_proof.verify(changed_binding,current,animated,"swipe",data)["status"],"rejected")
+        self.assertEqual(interaction_proof.verify(proof,current,None,"swipe",data)["status"],"rejected")
 
     def test_actual_native_window_recheck_of_bound_scroll(self):
         current=ui();binding=scroll_regions.options(current)[0][0]
@@ -131,10 +151,11 @@ public class ScrollFixture {
             def __init__(self):self.capture_stream=Mock()
             def adb(self,*args,**kw):raise AssertionError("No native input requested")
         phone=Native()
-        phone.capture_stream.verify_frame.return_value=(COMPONENT,720,1280,xml(),frame)
+        phone.capture_stream.verify_frame.return_value=(COMPONENT,720,1280,xml(),jpeg("red"))
         evidence={}
         self.assertEqual(handset.verify_window(phone.adb,current,COMPONENT,command=command,evidence=evidence),COMPONENT)
         self.assertEqual(evidence["status"],"verified")
+        self.assertNotEqual(evidence["selectedTargetSHA256"],evidence["currentTargetSHA256"])
         phone.capture_stream.verify_frame.return_value=(COMPONENT,720,1280,xml(actions="up"),frame)
         with self.assertRaisesRegex(handset.Declined,"scroll region or direction changed"):
             handset.verify_window(phone.adb,current,COMPONENT,command=command,evidence=evidence)
