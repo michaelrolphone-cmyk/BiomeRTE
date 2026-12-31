@@ -1,6 +1,6 @@
 """TikTok study via Room's paired Android display and command channel.
 
-No owner input queue, deep links, HTTP requests or model-selected gestures.
+No owner input queue, HTTP requests or model-selected gestures. Public profile links use Android's ordinary VIEW intent.
 The only text input is an owner-selected handle in a verified search field.
 Only a newly accepted explicit owner nomination may issue a one-shot follow.
 Every input is one-shot.  The next observation must postdate its native receipt.
@@ -183,9 +183,19 @@ def _url(frame):
 def _header(ui, own=False):
     nodes = [n for n in ui['nodes'] if n['y'] < 550]
     names = {_stat(n) for n in nodes}
-    if not {'followers', 'following', 'likes'} <= names or ('edit profile' in names) != own:
+    # Current profile variants expose an edit icon and explicit personal
+    # profile-management controls instead of the old "Edit profile" button.
+    own_controls={name.lstrip('+ ').strip() for name in names}
+    personal=bool(own_controls & {'edit profile','edit bio','add bio','add college','edit college'})
+    if not {'followers', 'following', 'likes'} <= names or personal != own:
         return None
-    return _one(_label(n) for n in nodes if n['y'] < 360 and re.fullmatch(HANDLE, _label(n)))
+    identities=set()
+    for n in nodes:
+        if n['y']>=360:continue
+        label=_label(n)
+        match=re.fullmatch('('+HANDLE+r')(?:[, ]+\d+)?',label)
+        if match:identities.add(match[1])
+    return _one(identities)
 
 
 def _following(ui):
@@ -462,6 +472,7 @@ class Browser:
         self.bridge = self.session = self.account = None
         self.sequence = 0
         self.last_pair = None
+        self.link_attempts=set()
 
     def _read(self, *, newer=False, receipt=None, timeout=15):
         """Read controls and JPEG together, never from the separate owner preview."""
@@ -513,6 +524,12 @@ class Browser:
         if target == 'open':
             if data.get('package') not in PACKAGES:
                 raise StudyUnavailable('Not TikTok')
+        elif target=='browse':
+            # Exact public owner-nominated profile URL, through the existing
+            # Android VIEW route. Never fetch or scrape the page from host.
+            if ui['package'] not in PACKAGES or not re.fullmatch(r'https://www\.tiktok\.com/'+HANDLE,data.get('url','')):
+                raise StudyUnavailable('Not an exact public TikTok profile link')
+            _guard(ui,search=True)
         elif ui['package'] not in PACKAGES or target not in ('back','tap','swipe','query'):
             raise StudyUnavailable('Outside TikTok navigation')
         elif target != 'back':
@@ -635,6 +652,41 @@ print(String(data:data,encoding:.utf8)!)
         points={(round(x),round(y)) for x,y in rows if x0<=x<=x1 and y0<=y<=y1}
         return next(iter(points)) if len(points)==1 else None
 
+    def _own_profile_identity(self,ui):
+        native=_header(ui,True)
+        if native:return native
+        if not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):return None
+        # Only try the measured self-edit controls, not arbitrary profile
+        # metadata or another person's biography or content.
+        import tempfile,subprocess,json
+        from pathlib import Path
+        swift=r'''
+import Foundation
+import Vision
+let req=VNRecognizeTextRequest()
+try VNImageRequestHandler(url:URL(fileURLWithPath:CommandLine.arguments[1])).perform([req])
+var labels:[String]=[]
+for row in req.results ?? [] where row.boundingBox.midY>0.64 {
+ guard let v=row.topCandidates(1).first?.string.trimmingCharacters(in:.whitespacesAndNewlines).lowercased() else {continue}
+ let t=v.trimmingCharacters(in:CharacterSet(charactersIn:"+ "))
+ if t.hasPrefix("@") || ["following","followers","likes","edit profile","add bio","add college","edit bio","edit college"].contains(t) {labels.append(t)}
+}
+print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.utf8)!)
+'''
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                path=Path(directory)/'paired.jpg';path.write_bytes(self.last_pair[2])
+                r=subprocess.run(['/usr/bin/swift','-e',swift,str(path)],capture_output=True,text=True,timeout=25)
+                if r.returncode:return None
+                rows=set(json.loads(r.stdout))
+        except (OSError,ValueError,subprocess.TimeoutExpired):return None
+        if not {'followers','following','likes'}<=rows or not rows&{'edit profile','add bio','add college','edit bio','edit college'}:return None
+        ids=set()
+        for row in rows:
+            match=re.fullmatch('('+HANDLE+r')(?:[, ]+\d+)?',row)
+            if match:ids.add(match[1])
+        return _one(ids)
+
     def _navigation_tab(self,ui,labels,region):
         import phone_control as android
         x0,y0,x1,y1=region
@@ -689,7 +741,7 @@ print(String(data:data,encoding:.utf8)!)
                 # touching own-profile navigation. Do not write into it.
                 pair=self._send(ui,'back')
                 continue
-            own = _header(ui, True)
+            own = self._own_profile_identity(ui)
             if own:
                 if self.account and self.account != own:
                     raise StudyUnavailable('TikTok account changed')
@@ -697,7 +749,7 @@ print(String(data:data,encoding:.utf8)!)
                 return ui
             profile = self._navigation_tab(ui,('profile','me'),(680,845,1000,1000))
             if profile:
-                pair = self._wait(profile, lambda v:_header(v, True))
+                pair = self._wait(profile, self._own_profile_identity)
             else:
                 # The native receipt already returns a newer paired frame.
                 # Reinspect it in this loop rather than rejecting a normal
@@ -833,14 +885,33 @@ print(String(data:data,encoding:.utf8)!)
             ui=self._self()
         elif _header(ui)==handle:
             return pair
+        # The normal Android public App Link/VIEW intent avoids a layout-
+        # specific search path. It cannot authorize a relationship: only a
+        # newly observed exact TikTok profile and native control can do that.
+        if (ui['package'] in PACKAGES and handle not in self.link_attempts
+                and ui.get('internet')):
+            self.link_attempts.add(handle)
+            try:
+                linked=self._send(ui,'browse',url='https://www.tiktok.com/'+handle)
+                return self._wait(linked,lambda v:_header(v)==handle,search=True,
+                   private_profile=handle if relationship else None,
+                   error='Public profile link did not resolve to the exact TikTok account')
+            except StudyUnavailable as exc:
+                # Only a normal unavailable app-link route returns to search.
+                # Never swallow actual protected/login/content errors.
+                if str(exc) not in ('Public profile link did not resolve to the exact TikTok account','Android control unavailable'):raise
+                ui=self._read()[0]
         # Reuse the actual current search surface instead of walking Back
         # through the user's prior search or re-opening our own profile.
         if not _search_field(ui):
             if ui['package'] not in PACKAGES:
                 ui=self._self()
-            if _header(ui,True) and not _search_button(ui):
+            if not _search_button(ui):
+                # A profile screen may have only an edit icon. The observed
+                # global Home tab is a legitimate route to Search regardless
+                # of whether a variant labels every profile header element.
                 home=self._navigation_tab(ui,('home',),(0,820,320,1000))
-                if home:ui,_=self._wait(home,lambda v:_search_button(v) or _search_field(v))
+                if home:ui,_=home
             if not _search_field(ui):
                 button=_search_button(ui)
                 search_pair=self._tap(ui,button) if button else self._navigation_tab(ui,('search','search tiktok'),(0,0,1000,230))
