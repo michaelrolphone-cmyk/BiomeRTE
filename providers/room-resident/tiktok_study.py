@@ -87,6 +87,7 @@ class Study:
         self.service, self.world, self.night, self.clock = service, service.world, night, clock
         self.pause_time = self.world.s.get("pauseTime")
         self.generation = self.world.sleep_generation
+        self.phone_revision = getattr(self.world, "dm_navigation", 0)
         self.session = self.world.device.session
         self.manual = None
         self.queue_revision = getattr(service, "tiktok_queue_revision", 0)
@@ -96,6 +97,15 @@ class Study:
         self.last_error = None
         self.relationship_error = None
         self.section_errors={}
+
+    def check_phone(self):
+        # An owner inbox check changes the visible TikTok page. Reopen from
+        # committed study progress on the next navigation. Ongoing inference
+        # over captured material and its checkpoint can finish independently.
+        with self.world.lock:
+            self.check()
+            if self.phone_revision != getattr(self.world, "dm_navigation", 0):
+                raise Interrupted()
 
     def check(self):
         # Also called from the inference cancellation monitor.
@@ -360,7 +370,7 @@ def admit(service, night, now, busy):
     worker = getattr(service, "tiktok_study_worker", None)
     if worker and worker.is_alive():
         return True
-    if (busy or now < night["start"] or now >= night["end"] or w.s["paused"] or not w.device.live_observation() or w.device.manual or
+    if (busy or getattr(w, "dm_active", False) or now < night["start"] or now >= night["end"] or w.s["paused"] or not w.device.live_observation() or w.device.manual or
             ((w.device.ui or {}).get("device"),(w.device.ui or {}).get("physical")) not in (("play",False),("physical",True))):
         return False
     next_run = getattr(service, "tiktok_study_next", None)
@@ -373,7 +383,7 @@ def admit(service, night, now, busy):
         delay = 0
         try:
             from tiktok_study_android import Browser
-            count = study.sweep(Browser(service, study.check))
+            count = study.sweep(Browser(service, study.check_phone))
             # Work continuously while finding new material. On small or empty
             # rosters leave an interval for regular sleep review between polls.
             delay = 0

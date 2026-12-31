@@ -2234,14 +2234,15 @@ class World:
             manual_nova=bool((self.s.get('residentPendingAndroid') or {}).get('manualAndroidCommand') or (manual_record and manual_record.get('status') in ('pending-input','recovery-pending','awaiting-observation','dispatching')))
             event=dev.update(data,now,frame)
             sleeping=resident_sleep.asleep(self,now)
+            if (getattr(self, 'dm_active', False) and (not sleeping or getattr(self, 'dm_owner_read', False))
+                    and not (manual_nova or dev.manual or self.s['paused'])):
+                from tiktok_dm_android import dispatch
+                return dict(command=dispatch(self, now, frame))
             if sleeping and not (self.s['paused'] and dev.manual):
                 if getattr(self,'study_input',None):
                     from tiktok_study_android import dispatch
                     return dict(command=dispatch(self,now,frame))
                 return dict(command=None)
-            if getattr(self, 'dm_active', False) and not (manual_nova or dev.manual or self.s['paused']):
-                from tiktok_dm_android import dispatch
-                return dict(command=dispatch(self, now, frame))
             if getattr(self,'autonomous_resident',False) and not manual_nova:
                 import resident_experience
                 change=resident_experience.foreground_transition(previous_ui,dev.ui,self.s.get('activity'),now)

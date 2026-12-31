@@ -1,12 +1,12 @@
 # TikTok direct messages
 
-In the Room owner view, open **TikTok DMs** and choose **Check inbox**. The paired Android phone opens TikTok and pages through the inbox. Select the conversations Sophia can answer. No conversations start enabled. Checking the inbox reads row previews without opening unselected threads.
+In the Room owner view, open **TikTok DMs** and choose **Check inbox**. The paired Android phone opens TikTok and pages through the inbox. Select the conversations Sophia can answer. No conversations start enabled. You can refresh the inbox, see previews, expand **Saved messages** and change selections while Sophia sleeps. Checking the inbox alone does not open individual threads.
 
-The first read after enabling a conversation saves the history exposed by TikTok. Messages already present on that read are context. Later incoming messages trigger replies. Turning off a conversation stops new work and keeps the existing memory. Enabling it again reads a fresh baseline. The owner can open **Conversation memory** and, when available, **Profile** from the list.
+Enabling a conversation requests a first read even during sleep. Opening that thread can mark messages as read in TikTok. The first read saves the history exposed by TikTok. Messages already present on that read are context. Later incoming messages wait for Sophia to be awake before Qwen can reply. Turning off a conversation stops new work and keeps the existing memory. Enabling it again reads a fresh baseline. The owner can open **Conversation memory** and, when available, **Profile** from the list.
 
 ## What the resident does
 
-- While awake, the resident checks for changes to visible badges and incoming bubbles in the last observed chat. The fallback check runs 60 seconds after a check finishes when conversations are enabled. The resident checks again on waking. Sleep, owner control and an unavailable handset defer work.
+- While awake, the resident checks for changes to visible badges and incoming bubbles in the last observed chat. The fallback check runs 60 seconds after a check finishes when conversations are enabled. The resident checks again on waking. The sleep schedule applies to automatic monitoring and engagement. Owner reads use the same paired phone, wait for any active gesture to finish and leave ongoing profiler inference and committed work intact.
 - The conversation worker takes the phone after in-flight input settles. It handles changed, pending or unread threads first. A verified new turn interrupts ordinary resident reasoning and takes priority over other autonomous phone interactions. The existing resident goal remains in place.
 - The worker confirms the signed-in account and the other person's handle through the Android UI. Repeated display names without a distinct identity are shown as ambiguous. A hidden or incomplete thread stays unresolved until TikTok exposes enough information.
 - Qwen receives the new messages as the final user turns in order. Earlier messages, the conversation note and any linked profiler overview supply background. If needed, older context shrinks to fit the model window. The stored thread stays intact.

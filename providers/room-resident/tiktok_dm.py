@@ -1,4 +1,4 @@
-"""Owner-selected, awake-only TikTok conversations, driven by the paired handset.
+"""Owner inbox access at any time, with awake-only resident conversation replies.
 
 The regular shortcuts thread watches the current UI even when Quinn has only one
 inference slot. Android and inference waits never hold the world lock. The
@@ -26,6 +26,7 @@ def _initialize(service):
         memory.initialize(db)
         service.dm_enabled = any(row["enabled"] for row in memory.conversations(db))
         service.dm_requested = False
+        service.dm_baselines = set()
         service.dm_revision = 0
         service.dm_due = 0
         service.dm_status = {"phase": "Ready"}
@@ -48,9 +49,15 @@ def handle(service, data):
             return dict(conversation=row, messages=memory.history(w.db, ident))
         if action == "set":
             try:
-                memory.set_enabled(w.db, ident, data.get("enabled"))
+                row = memory.set_enabled(w.db, ident, data.get("enabled"))
             except ValueError as exc:
                 return {"error": str(exc)}
+            if not row["enabled"]:
+                service.dm_baselines.discard(ident)
+            elif not row["initialized"] and resident_sleep.asleep(w):
+                # Establish the selected thread now, so later arrivals during
+                # sleep are still new when resident engagement resumes.
+                service.dm_baselines.add(ident)
             service.dm_revision += 1
             service.dm_watched = None
             service.dm_enabled = any(r["enabled"] for r in memory.conversations(w.db))
@@ -59,33 +66,37 @@ def handle(service, data):
             service.dm_requested = True
         elif action != "list":
             return {"error": "Unknown conversation action."}
-        status = dict(service.dm_status)
-        if resident_sleep.asleep(w):
-            status["phase"] = "Asleep · checks resume on waking"
-        elif w.s.get("paused") or w.device.manual:
-            status["phase"] = "Paused · waiting for the resident to regain control"
+        status = dict(service.dm_status, asleep=resident_sleep.asleep(w))
+        queued = bool(service.dm_requested or service.dm_baselines)
+        if w.s.get("paused") or w.device.manual:
+            status["phase"] = "Waiting for control of the paired phone"
         elif not w.device.live_observation():
             status["phase"] = "Waiting for the paired Android phone"
-        elif service.dm_requested:
-            status["phase"] = "Inbox check queued"
+        elif queued:
+            status["phase"] = "Inbox check queued" if service.dm_requested else "Reading selected history"
+        elif status["asleep"] and status["phase"] == "Monitoring":
+            status["phase"] = "Inbox checked"
         elif (not service.dm_enabled and not getattr(w, "dm_active", False)
-              and status["phase"] in ("Ready", "Monitoring", "Inbox checked", "Interrupted")):
+              and status["phase"] in ("Ready", "Monitoring", "Interrupted")):
             status["phase"] = "Automatic replies off"
         return dict(status=status, conversations=memory.conversations(w.db),
                     checkedAt=getattr(service, "dm_checked", None),
-                    active=bool(getattr(w, "dm_active", False) or service.dm_requested))
+                    active=bool(getattr(w, "dm_active", False) or queued))
 
 
-def _available(service):
+def _available(service, owner_read=False):
     w = service.world
-    return not (service.stop.is_set() or w.s.get("paused") or w.device.manual
-                or service.model_priority.active or service.brain.get("imagePriority")
-                or service.brain.get("captionPriority") or resident_sleep.asleep(w))
+    if service.stop.is_set() or w.s.get("paused") or w.device.manual:
+        return False
+    return owner_read or not (resident_sleep.asleep(w) or service.model_priority.active
+                              or service.brain.get("imagePriority") or service.brain.get("captionPriority"))
 
 
 class Sweep:
-    def __init__(self, service):
+    def __init__(self, service, *, owner_read=False, baselines=()):
         self.service = service
+        self.owner_read = owner_read
+        self.baselines = frozenset(baselines)
         self.world = w = service.world
         self.session = w.device.session
         self.sleep = w.sleep_generation
@@ -95,9 +106,11 @@ class Sweep:
     def check(self):
         w = self.world
         with w.lock:
-            if (not w.dm_active or self.revision != self.service.dm_revision
-                    or self.sleep != w.sleep_generation or self.paused != w.s.get("pauseTime")
-                    or self.session != w.device.session or not _available(self.service)):
+            if (not w.dm_active or self.paused != w.s.get("pauseTime")
+                    or self.session != w.device.session or not _available(self.service, self.owner_read)):
+                raise Interrupted()
+            if not self.owner_read and (self.revision != self.service.dm_revision
+                                        or self.sleep != w.sleep_generation):
                 raise Interrupted()
 
     def status(self, phase, **more):
@@ -117,7 +130,6 @@ class Sweep:
 
     def converse(self, browser, row):
         """Read a verified thread, then respond only to its unanswered latest turn."""
-        import tiktok_dm_qwen
         w, service = self.world, self.service
         self.check()
         self.status("Reading conversation", id=row["id"])
@@ -129,6 +141,9 @@ class Sweep:
             previous = memory.history(w.db, ident)
         messages = browser.messages(previous=previous)
         row, expected = self._observe(ident, messages)
+        if self.owner_read:
+            return
+        import tiktok_dm_qwen
         with w.lock:
             self.check()
             context = memory.context(w.db, ident)
@@ -177,6 +192,9 @@ class Sweep:
             self.service.dm_checked = time.time()
             self.service.dm_status = dict(phase="Inbox checked")
         selected = [r for r in visible if r["enabled"] and not r["ambiguous"]]
+        if self.owner_read:
+            # Checking the inbox alone never opens a thread or marks it read.
+            selected = [r for r in selected if r["id"] in self.baselines and not r["initialized"]]
         def urgent(r):
             old = previous.get(r["id"], {})
             return r["pending"] or r["unread"] or r["preview"] != old.get("preview")
@@ -191,7 +209,8 @@ class Sweep:
                 # A failure in one thread must not starve the others. Do not
                 # put private message text or provider errors into public logs.
                 errors[row["id"]] = str(exc) if isinstance(exc, (StudyUnavailable, memory.Gap)) else type(exc).__name__
-        self.status("Monitoring" if not errors else "Some conversations need another check", errors=errors)
+        phase = "Inbox checked" if self.owner_read else "Monitoring"
+        self.status("Some conversations need another check" if errors else phase, errors=errors)
 
 
 def _worker(job):
@@ -205,28 +224,30 @@ def _worker(job):
     finally:
         with job.world.lock:
             job.world.dm_active = False
-            if job.service.dm_due:
+            job.world.dm_owner_read = False
+            if not job.owner_read and job.service.dm_due:
                 job.service.dm_due = time.monotonic() + INBOX_INTERVAL
 
 
 def admit(service):
-    """Called by the independent daytime shortcuts loop under world.lock."""
+    """Called by the independent shortcuts loop under world.lock, day and night."""
     w = service.world
     if getattr(w, "dm_active", False):
         return True
-    if not hasattr(service, "thought_budget"):
+    owner_read = bool(getattr(service, "dm_requested", False) or getattr(service, "dm_baselines", None))
+    if not owner_read and (resident_sleep.asleep(w) or not hasattr(service, "thought_budget")):
         return False
     _initialize(service)
-    if not service.dm_enabled and not service.dm_requested:
+    if not owner_read and not service.dm_enabled:
         return False
-    if not _available(service) or not w.device.live_observation():
+    if not _available(service, owner_read) or not w.device.live_observation():
         return False
     from tiktok_dm_android import alert_identity, thread_changed
     from tiktok_study_android import _busy
     alert = alert_identity(w.device.ui)
     if not alert:
         service.dm_alert = False
-    if (not service.dm_requested and time.monotonic() < service.dm_due
+    if (not owner_read and time.monotonic() < service.dm_due
             and getattr(service, "dm_generation", w.sleep_generation) == w.sleep_generation
             and not (alert and alert != service.dm_alert)
             and not thread_changed(w.device, getattr(service, "dm_watched", None))):
@@ -236,16 +257,25 @@ def admit(service):
     if (_busy(w) or (w.s.get("activity") or {}).get("action") == "phone"
             or getattr(w, "study_input", None) or w.device.await_next):
         return False
-    service.dm_requested = False
-    service.dm_alert = alert
-    service.dm_generation = w.sleep_generation
-    service.dm_due = time.monotonic() + INBOX_INTERVAL
+    job = Sweep(service, owner_read=owner_read, baselines=service.dm_baselines)
+    if owner_read:
+        w.dm_navigation = getattr(w, "dm_navigation", 0) + 1
+        service.dm_requested = False
+        service.dm_baselines.clear()
+    else:
+        service.dm_alert = alert
+        service.dm_generation = w.sleep_generation
+        service.dm_due = time.monotonic() + INBOX_INTERVAL
     w.dm_active = True
-    job = Sweep(service)
+    w.dm_owner_read = owner_read
     try:
         service.dm_worker = threading.Thread(target=_worker, args=(job,), name="TikTok conversations", daemon=True)
         service.dm_worker.start()
     except Exception:
         w.dm_active = False
+        w.dm_owner_read = False
+        if owner_read:
+            service.dm_requested = True
+            service.dm_baselines.update(job.baselines)
         raise
     return True

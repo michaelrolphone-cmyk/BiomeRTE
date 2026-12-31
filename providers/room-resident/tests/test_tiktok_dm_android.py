@@ -336,5 +336,19 @@ class Messages(unittest.TestCase):
         self.assertIsNone(dm._send_button(dict(page, nodes=page["nodes"] + modes)))
 
 
+    def test_owner_read_cannot_edit_or_reserve_even_on_waking(self):
+        w = self.bridge.world
+        w.dm_owner_read = True
+        b = dm.Browser(self.bridge, lambda: None)
+        ui, _ = b._read()
+        with self.assertRaises(dm.Unavailable):
+            b._send(ui, "edit", edit="never")
+        for name, reserve in (("replace", None), ("type", None), ("tap", lambda *_: self.fail("reserved"))):
+            w.dm_input = dict(session=w.device.session, target=name, reserve=reserve, ownerRead=True)
+            self.assertIsNone(dm.dispatch(w, time.time(), self.bridge.jpeg))
+            self.assertFalse(w.dm_input["ok"])
+        self.assertFalse(self.bridge.trace)
+
+
 if __name__ == "__main__":
     unittest.main()

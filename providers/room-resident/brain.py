@@ -2930,9 +2930,9 @@ def shortcuts(service):
         # A solver or cycle error here must never block an Android routine.
         try:
             with service.world.lock:
-                if resident_sleep.asleep(service.world):continue
                 import tiktok_dm
                 if tiktok_dm.admit(service):continue
+                if resident_sleep.asleep(service.world):continue
                 comfort_turn(service,time.time())
         except Exception as exc:
             print('Clothing adjustment deferred',type(exc).__name__,flush=True)
@@ -3127,7 +3127,7 @@ def loop(service):
             return resident_sleep.window(world,now)
     def interrupted(epoch,night,now):
         return (service.stop.is_set() or epoch!=service.epoch or world.s['paused'] or
-                getattr(world,'dm_active',False) or night!=night_at(now))
+                (not night and getattr(world,'dm_active',False)) or night!=night_at(now))
     def start_day():
         # Defer even the legacy intake/migration when restarted during sleep.
         purpose.resident_feedback(world.s,retire_unresolved=True)

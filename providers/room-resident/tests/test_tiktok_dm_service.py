@@ -136,3 +136,97 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(self.request("history",id=ident)["messages"],receipt["messages"])
             self.assertFalse(self.w.db.in_transaction)
             self.assertTrue(self.w.db.execute("SELECT observed FROM tiktok_dm_sends").fetchone()[0])
+
+    def test_asleep_owner_inbox_and_selection_then_first_awake_reply(self):
+        """HTTP owner actions through real shortcuts, dispatcher, ACK and readback."""
+        import brain
+        b = Bridge()
+        self.w.s["paused"] = False
+        self.w.device = b.world.device
+        b.world = self.w
+        self.w.device.live_observation = lambda: True
+        self.w.device.update = lambda data, now, frame: None
+        self.app.phone_ready = b
+        original = b.paint
+        def paint():
+            original()
+            self.app.screen_view, self.app.screen_at = b.screen_view, b.screen_at
+            self.w.device.ui = b.ui
+        b.paint = paint
+        b.paint()
+        def sweep():
+            # One iteration of the genuine shortcut scheduler, including its
+            # sleep check. A queued owner read must start without Qwen.
+            old = getattr(self.app, 'dm_worker', None)
+            with patch.object(self.app.stop, "wait", side_effect=[False, True]):
+                brain.shortcuts(self.app)
+            current = self.app.dm_worker
+            self.assertIsNot(old, current)
+            current.join(5)
+            self.assertFalse(current.is_alive())
+            result = self.request("list")
+            self.assertFalse(result["active"], result["status"])
+            self.assertFalse(result["status"].get("errors"), result["status"])
+            return result
+
+        with patch("resident_sleep.asleep", return_value=True) as sleep, \
+             patch.object(self.w, "tick"), patch.object(self.app, "display", b.display), \
+             patch("tiktok_dm_qwen.replies", return_value=["Good morning"]) as qwen:
+            self.assertTrue(self.request("scan")["active"])
+            rows = sweep()
+            self.assertEqual(len(rows["conversations"]), 3)
+            self.assertTrue(rows["status"]["asleep"])
+            self.assertTrue(rows["checkedAt"])
+            self.assertEqual(rows["status"]["phase"], "Inbox checked")
+            self.assertFalse(any(page == 'thread' for page, *_ in b.trace))
+            ident = rows["conversations"][1]["id"]
+            self.assertTrue(self.request("set", id=ident, enabled=True)["active"])
+            current = sweep()
+            self.assertTrue(current["conversations"][1]["initialized"])
+            self.assertEqual(self.request("history", id=ident)["messages"], b.messages)
+            b.messages.append(incoming("How are you?"))
+            b.paint()
+            # Refresh is read-only even when a thread has a new inbound.
+            self.request("scan")
+            sweep()
+            self.assertFalse(tiktok_dm.admit(self.app))
+            qwen.assert_not_called()
+            self.assertFalse(any(v[1] in ('type', 'replace') for v in b.trace))
+            self.assertEqual(self.w.db.execute('SELECT COUNT(*) FROM tiktok_dm_sends').fetchone()[0], 0)
+            sleep.return_value = False
+            self.w.sleep_generation += 1
+            self.app.thought_budget = object()
+            sweep()
+            self.assertEqual(qwen.call_args.args[1]["new"], [incoming("How are you?")])
+            self.assertEqual(b.messages[-1], outgoing("Good morning"))
+            sleep.return_value = True
+            disabled = self.request("set", id=ident, enabled=False)
+            self.assertFalse(disabled["conversations"][1]["enabled"])
+            self.assertFalse(disabled["active"])
+            self.assertEqual(self.request("history", id=ident)["messages"], b.messages)
+
+    def test_sleeping_inbox_accepts_paired_usb_and_play_frames(self):
+        b = Bridge()
+        def publish(device, physical):
+            state = dict(device=device, physical=physical, capturedAt=time.time(),
+                         sensitive=False, view=b.screen_view, bridgeInstance=device, frameSequence=1)
+            meta = json.dumps(state).encode()
+            packet = len(meta).to_bytes(4, "big") + meta + b.jpeg
+            with closing(http.client.HTTPConnection(*self.http.server_address, timeout=5)) as conn:
+                conn.request("POST", "/api/handset", packet,
+                             {"Authorization": "Bearer "+self.app.keys["phone"],
+                              "Content-Type":"application/x-room-android"})
+                reply = conn.getresponse()
+                reply.read()
+                return reply.status
+        with patch("resident_sleep.asleep",return_value=True), \
+             patch.object(self.w, "handset", return_value=dict(command=None)) as handset, \
+             patch.object(self.app.owner_touch, "poll"),patch("sensenova_android.observe"):
+            self.w.device.session_managed = False
+            for dev, physical in (("physical", True), ("play", False)):
+                self.assertEqual(publish(dev, physical), 200)
+                self.assertEqual(handset.call_args.args[2], b.jpeg)
+                self.assertEqual(self.app.screen_view, b.screen_view)
+            self.assertEqual(publish("play", True), 409)
+            self.assertEqual(publish("physical", False), 409)
+            self.assertEqual(handset.call_count, 2)

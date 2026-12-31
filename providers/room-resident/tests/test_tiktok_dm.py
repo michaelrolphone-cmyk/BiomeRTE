@@ -190,3 +190,57 @@ class Flow(unittest.TestCase):
             self.qwen.side_effect = None
             dm._worker(dm.Sweep(self.s))
             self.assertEqual(self.phone.sent, [("@first", "yes")])
+
+    def test_sleeping_owner_can_scan_without_a_model_or_cancelling_study_analysis(self):
+        import tiktok_study as study
+        self.w.dm_active = False
+        del self.s.thought_budget
+        night = {"id":"sleep", "start":10, "end":100}
+        with patch("resident_sleep.asleep", return_value=True), \
+             patch("resident_sleep.window", return_value=night), \
+             patch("tiktok_dm_android.Browser", return_value=self.phone):
+            profiler = study.Study(self.s, night, clock=lambda: 40)
+            profiler.check_phone()
+            self.w.study_input = {"issued":True}
+            self.call("scan")
+            self.assertFalse(dm.admit(self.s))
+            profiler.check_phone()
+            del self.w.study_input
+            self.s.model_priority.active = True
+            self.assertTrue(dm.admit(self.s))
+            self.s.dm_worker.join(3)
+            self.assertEqual(self.call("list")["status"]["phase"], "Inbox checked")
+            self.s.model_priority.active = False
+            profiler.check()
+            with self.assertRaises(study.Interrupted):
+                profiler.check_phone()
+            study.Study(self.s, night, clock=lambda: 40).check_phone()
+            self.assertFalse(self.w.dm_active)
+            self.assertFalse(self.w.dm_owner_read)
+            self.assertEqual(self.phone.opened, ["@first"])
+            self.qwen.assert_not_called()
+
+    def test_wake_does_not_upgrade_owner_scan_or_lose_concurrent_selection(self):
+        self.w.dm_active = False
+        with patch("resident_sleep.asleep", return_value=True) as sleep, \
+             patch("tiktok_dm_android.Browser", return_value=self.phone):
+            self.call("scan")
+            self.phone.history["@first"].append(incoming("new"))
+            old_inbox = self.phone.inbox
+            def switch():
+                self.call("set",id=self.second,enabled=True)
+                self.w.sleep_generation += 1
+                sleep.return_value = False
+                return old_inbox()
+            self.phone.inbox = switch
+            self.assertTrue(dm.admit(self.s))
+            self.s.dm_worker.join(3)
+            self.assertTrue(self.call("list")["active"])
+            self.phone.inbox = old_inbox
+            self.assertTrue(dm.admit(self.s))
+            self.s.dm_worker.join(3)
+            self.qwen.assert_not_called()
+            self.assertTrue(self.call("history", id=self.second)["conversation"]["initialized"])
+            self.assertTrue(dm.admit(self.s))
+            self.s.dm_worker.join(3)
+            self.assertEqual(self.phone.sent, [("@first", "yes")])

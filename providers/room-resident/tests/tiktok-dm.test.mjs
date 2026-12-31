@@ -37,7 +37,8 @@ function setup(){
     state.delay=null;
     return {async json(){
       if(delay)await delay;
-      return {conversations:copy,active:req.action==='scan',status:{phase:'Ready'}};
+      if(req.action==='history')return {conversation:copy.find(row=>row.id===req.id),messages:state.messages};
+      return {conversations:copy,active:state.scanning||req.action==='scan',status:{phase:'Ready',asleep:state.asleep}};
     }};
   }
   const panel=create($,{createElement:node},search,f=>{timers.add(f);return f},t=>timers.delete(t))(api);
@@ -99,4 +100,61 @@ test('one checkbox per route, corrected ambiguous routes remain switchable off',
   h.input(1).checked=false;
   await h.input(1).onchange();
   assert.equal(h.input(1).checked,false);
+});
+
+test('the owner can check and select during sleep, including while the phone refreshes',async()=>{
+  const h=setup();
+  h.state.asleep=true;
+  h.state.rows[1].initialized=true;
+  h.state.rows[1].pending=2;
+  await h.panel.setActive(true);
+  assert.match(html,/select conversations even while Sophia sleeps/);
+  const detail=()=>h.rows()[1].children[1].textContent;
+  assert.match(detail(),/2 new .*Sophia wakes/);
+  assert.equal(h.$('#dm-scan').disabled,false);
+  h.state.scanning=true;
+  await h.$('#dm-scan').onclick();
+  assert.equal(h.requests.filter(x=>x.action==='scan').length,1);
+  assert.equal(h.$('#dm-scan').disabled,true);
+  assert.equal(h.input(0).disabled,false);
+  h.input(0).checked=true;
+  await h.input(0).onchange();
+  assert.equal(h.state.rows[0].enabled,true);
+  assert.match(h.rows()[0].children[2].textContent,/Waiting for first read/);
+  h.state.scanning=false;
+  h.state.asleep=false;
+  await [...h.timers][0]();
+  assert.match(detail(),/waiting for Qwen/);
+  assert.equal(h.$('#dm-scan').disabled,false);
+  h.state.asleep=true;
+  h.input(1).checked=false;
+  await h.input(1).onchange();
+  assert.equal(h.state.rows[1].enabled,false);
+  assert.equal(detail(),'Replies off');
+});
+
+test('reading saved messages while asleep leaves replies off and uses only the owner history route',async()=>{
+  const h=setup();
+  h.state.asleep=true;
+  h.state.rows[1].enabled=false;
+  h.state.messages=[{direction:'in',text:'<img onerror=alert(1)>'},{direction:'out',text:'Hi!'}];
+  await h.panel.setActive(true);
+  const saved=()=>h.rows()[1].children.find(n=>n.tag==='details');
+  const panel=saved(),messages=panel.children[1];
+  panel.open=true;
+  await panel.ontoggle();
+  assert.deepEqual(h.requests,[{operation:'tiktok-dm',action:'list'},{operation:'tiktok-dm',action:'history',id:6}]);
+  assert.deepEqual(messages.children.map(m=>m.children.map(c=>c.textContent)),[['@sky','<img onerror=alert(1)>'],['@home','Hi!']]);
+  assert.equal(h.input(1).checked,false);
+  h.state.rows[0].preview='unrelated update';
+  await [...h.timers][0]();
+  assert.equal(saved(),panel);
+  let release;
+  h.state.delay=new Promise(r=>release=r);
+  const late=panel.ontoggle();
+  h.panel.setActive(false);
+  release();
+  await late;
+  assert.equal(messages.children.length,0);
+  assert.equal(h.rows().length,0);
 });

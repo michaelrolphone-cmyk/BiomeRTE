@@ -1264,6 +1264,7 @@ function portraitControls(){
 // Owner tools only. Never put the question in Sophia's conversation or goal queue.
 function mountTikTokDM(api){
   const list=$('#dm-list'),scan=$('#dm-scan'),status=$('#dm-state'),error=$('#dm-error');
+  const histories=new Map();
   let active=false,timer,serial=0,edits=0,queue=Promise.resolve(),snapshot='';
   function noteLink(id,text){
     const button=document.createElement('button');
@@ -1274,12 +1275,52 @@ function mountTikTokDM(api){
     };
     return button;
   }
-  function item(row,problem){
+  function savedMessages(row){
+    const prior=histories.get(row.id);
+    const same=prior&&prior.account===row.account&&prior.handle===row.handle;
+    if(same&&prior.version===row.version)return prior.details;
+    const details=document.createElement('details'),summary=document.createElement('summary');
+    const messages=document.createElement('div');
+    summary.textContent='Saved messages';
+    messages.className='dm-history';
+    details.append(summary,messages);
+    histories.set(row.id,{account:row.account,handle:row.handle,version:row.version,details});
+    let revision=0;
+    details.ontoggle=async()=>{
+      const token=++revision;
+      const current=()=>active&&token===revision&&details.open&&histories.get(row.id)?.details===details;
+      messages.replaceChildren();
+      if(!current())return;
+      messages.textContent='Loading saved messages…';
+      try{
+        const result=await request('history',{id:row.id});
+        if(!current())return;
+        const peer=result.conversation;
+        messages.textContent=result.messages.length?'':'No saved messages yet.';
+        for(const message of result.messages){
+          const bubble=document.createElement('p'),sender=document.createElement('span'),body=document.createElement('span');
+          const outgoing=message.direction==='out';
+          bubble.className=outgoing?'bubble mine':'bubble';
+          sender.className='sender';
+          sender.textContent=outgoing?peer.account:peer.handle||peer.name;
+          body.textContent=message.text;
+          bubble.append(sender,body);
+          messages.append(bubble);
+        }
+        messages.scrollTop=messages.scrollHeight;
+      }catch(e){
+        if(current())messages.textContent='Could not load saved messages. '+e.message;
+      }
+    };
+    if(same&&prior.details.open)details.open=true;
+    return details;
+  }
+  function item(row,problem,asleep){
     const article=document.createElement('article'),label=document.createElement('label');
     const toggle=document.createElement('input'),identity=document.createElement('span');
     toggle.type='checkbox';
     toggle.checked=row.enabled;
-    toggle.disabled=row.ambiguous&&!row.enabled;
+    toggle.disabled=!!row.ambiguous&&!row.enabled;
     toggle.onchange=()=>change('set',{id:row.id,enabled:toggle.checked});
     identity.textContent=row.name||row.handle;
     const account=document.createElement('small');
@@ -1298,10 +1339,12 @@ function mountTikTokDM(api){
       !row.visible?'Outside the latest inbox':
       !row.enabled?'Replies off':
       row.uncertain?'Send unconfirmed · checking the thread before replying':
-      !row.initialized?'Reading history':
+      !row.initialized?'Waiting for first read':
+      asleep?(row.pending?row.pending+' new · ':'')+'Replies start when Sophia wakes':
       row.pending?row.pending+' new · waiting for Qwen':'Replies on';
     detail.textContent=[row.unread&&'Unread',state,problem].filter(Boolean).join(' · ');
     article.append(detail);
+    if(row.note||row.initialized)article.append(savedMessages(row));
     if(row.note)article.append(noteLink(row.note,'Conversation memory'));
     if(row.profile)article.append(noteLink(row.profile,'Profile'));
     return article;
@@ -1311,15 +1354,17 @@ function mountTikTokDM(api){
     scan.disabled=result.active;
     status.textContent=result.status.phase+(result.checkedAt?' · Last check '+new Date(result.checkedAt*1000)
       .toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}):'');
-    const key=JSON.stringify([rows,result.status.errors]);
+    const key=JSON.stringify([rows,result.status.errors,result.status.asleep]);
     if(key===snapshot)return;
     snapshot=key;
     $('#dm-count').textContent=rows.length?enabled+' enabled · '+rows.length+' total':'';
     $('#dm-empty').hidden=!!rows.length;
     $('#dm-empty').textContent=result.checkedAt?'No conversations in the last inbox check.':'Check the paired phone for conversations.';
     const focus=[...list.children].find(a=>a.contains(document.activeElement))?.dataset.id;
+    const retained=new Set(rows.filter(row=>row.note||row.initialized).map(row=>row.id));
+    for(const id of histories.keys())if(!retained.has(id))histories.delete(id);
     list.replaceChildren(...rows.map(row=>{
-      const article=item(row,result.status.errors?.[row.id]);
+      const article=item(row,result.status.errors?.[row.id],result.status.asleep);
       article.dataset.id=String(row.id);
       return article;
     }));
@@ -1373,6 +1418,7 @@ function mountTikTokDM(api){
     clearTimeout(timer);
     if(active)return refresh();
     list.replaceChildren();
+    histories.clear();
     snapshot='';
   }};
 }

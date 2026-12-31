@@ -2047,11 +2047,12 @@ class Handler(BaseHTTPRequestHandler):
                     if not 2<=size<=65536:raise ValueError('Invalid Android metadata')
                     state=json.loads(payload[4:4+size])
                     jpeg=payload[4+size:]
-                    if (not isinstance(state,dict) or state.get('device')!='play' or state.get('physical') is not False
+                    if (not isinstance(state,dict) or type(state.get('physical')) is not bool
+                            or (state.get('device'),state.get('physical')) not in (('play',False),('physical',True))
                             or not state.get('view') or len(jpeg)>4500000
                             or (jpeg and (state.get('sensitive') is not False or state.get('blocked')
                                           or not jpeg.startswith(b'\xff\xd8') or not jpeg.endswith(b'\xff\xd9')))):
-                        raise ValueError('Invalid Play capture')
+                        raise ValueError('Invalid paired Android capture')
                 else:
                     state=self.data(65536)
                 with w.lock:

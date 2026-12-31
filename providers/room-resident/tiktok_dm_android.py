@@ -291,9 +291,14 @@ def dispatch(world, now, frame):
         ticket.update(ok=False, error=reason)
 
     dev = world.device
+    owner_read = bool(getattr(world, "dm_owner_read", False))
     if (not getattr(world, "dm_active", False) or world.s.get("paused") or dev.manual
-            or dev.session != ticket["session"] or ticket["generation"] != world.sleep_generation
-            or resident_sleep.asleep(world, now)):
+            or dev.session != ticket["session"] or bool(ticket.get("ownerRead")) != owner_read):
+        return decline("Conversation no longer owns Android")
+    if owner_read:
+        if ticket.get("reserve") or ticket["target"] not in ("open", "tap", "swipe", "back"):
+            return decline("Owner inbox checks only navigate")
+    elif ticket["generation"] != world.sleep_generation or resident_sleep.asleep(world, now):
         return decline("Conversation no longer owns Android")
     if dev.await_next or study._busy(world) or not frame:
         return None
@@ -313,6 +318,8 @@ def dispatch(world, now, frame):
         return decline("Measured Android control changed")
     reserve = ticket.get("reserve")
     hit = android.control(ui, target, data)
+    if owner_read and target == "tap" and hit and hit.get("editable"):
+        return decline("Inbox checks do not edit messages")
     if reserve:
         if (target != "tap" or not ticket.get("verify") or not hit or hit != _send_button(ui)
                 or not reserve(ticket["id"])):
@@ -356,6 +363,7 @@ class Browser(study.Browser):
     """Share the profiler's session-paired reader, account and tab navigation."""
     def __init__(self, service, check):
         self._live = check
+        self.owner_read = bool(getattr(service.world, "dm_owner_read", False))
         self._until = None
         self.name = self.peer = None
         self.must_show_handle = False
@@ -408,6 +416,8 @@ class Browser(study.Browser):
     def _send(self, ui, target, *, search=False, visual_navigation=False, scroll=None,
               verify=None, reserve=None, edit=None, **data):
         self.check()
+        if self.owner_read and (edit is not None or reserve or target == "edit"):
+            raise Unavailable("Owner inbox checks only navigate")
         if target == "open":
             if data.get("package") not in study.PACKAGES:
                 raise Unavailable("Unknown TikTok app")
@@ -441,7 +451,8 @@ class Browser(study.Browser):
                 raise Unavailable("Android is in use")
             ticket = dict(id=uid, action="phone", target=target, **plan, package=ui["package"],
                           session=self.session, bridge=self.bridge, generation=w.sleep_generation,
-                          verify=verify, check=self.check, reserve=reserve, forget_draft=self._forget_draft)
+                          verify=verify, check=self.check, reserve=reserve, ownerRead=self.owner_read,
+                          forget_draft=self._forget_draft)
             if edit is not None:
                 key, value = self._draft_key(), self._draft_digest(edit)
                 ticket["edited"] = lambda: self.service.dm_drafts.__setitem__(key, value)
