@@ -105,7 +105,7 @@ def dispatch(world, now, frame):
                 or not android.rebind(ticket,ui,frame)):
             return decline('Verified TikTok search editor changed')
     elif ticket['view']!=ui['view']:
-        if nomination or not ticket.get('interactionProof') or not android.rebind(ticket,ui,frame):
+        if not ticket.get('interactionProof') or not android.rebind(ticket,ui,frame):
             ticket['waitingReason']='Observed Android navigation target changed; reobserve'
             return
     elif ticket.get('interactionProof') and not android.rebind(ticket,ui,frame):
@@ -121,7 +121,7 @@ def dispatch(world, now, frame):
         if (ticket['target']!='tap' or not auth or auth[0] is not None or auth[2]
                 or not re.fullmatch(HANDLE,account) or account==handle
                 or relation!='not-following' or not node
-                or ticket['input']!=_relationship_point(ui,node,visual=bool(nomination.get('visual') and ticket.get('interactionProof')))
+                or ticket['input']!=_relationship_point(ui,node,visual=nomination.get('visual') if ticket.get('interactionProof') else None)
                 or not android.resident_effect_safe(ui,'tap',ticket['input'])):
             ticket['ok']=False
             return
@@ -254,21 +254,29 @@ def _active(ui, section):
     return bool(_selected(tab))
 
 
-def _relationship_point(ui,node,*,visual=False):
+def _relationship_point(ui,node,*,visual=None):
     import phone_control as android
     if not node or node not in ui['nodes'] or _label(node) not in ('follow','follow back'):return None
+    if visual is not None:
+        # A genuinely unique actual OCR label on the authenticated target
+        # profile. It need not coincide with a non-clickable native child's
+        # center; the exact OCR rectangle and raw local pixel proof own it.
+        box=visual.get('box') if isinstance(visual,dict) else None
+        stats=_following(ui)
+        if not stats or not isinstance(box,dict) or not all(isinstance(box.get(k),(int,float)) and 0<=box[k]<=1 for k in ('x1','y1','x2','y2')):return None
+        data=dict(x=round(500*(box['x1']+box['x2'])),y=round(500*(box['y1']+box['y2'])))
+        if not (box['x1']<box['x2'] and box['y1']<box['y2'] and stats['y']<data['y']<550):return None
+        # Existing native semantic evidence may be incomplete. A proven
+        # conflicting labeled effect, however, is not the visible Follow.
+        hit=android.control(ui,'tap',data)
+        if hit and _label(hit) in ('unfollow','following','friends','requested','message','send','share','like','post','repost','remove'):return None
+        return data if android.resident_effect_safe(ui,'tap',data) else None
     i=ui['nodes'].index(node)
     canonical=android.canonical_control_index(ui,i)
     target=ui['nodes'][canonical]
     if target.get('clickable'):
         try:return android.named_control_input(ui,'tap',canonical,{})
         except ValueError:return None
-    # A custom canvas may expose an actual visible label but no actionable
-    # accessibility node. This requires exact paired OCR and local proof.
-    data=dict(x=node['x'],y=node['y'])
-    if (visual and android.control(ui,'tap',data)==node and
-            not any(n.get('clickable') and android.inside_control(n,data) for n in ui['nodes'])):
-        return data
     return None
 
 
@@ -578,7 +586,7 @@ class Browser:
             relation,node=_relationship(ui,owner_follow['handle'])
             if (target!='tap' or self.account!=owner_follow['account'] or self.account==owner_follow['handle']
                     or relation!='not-following' or not node
-                    or data!=_relationship_point(ui,node,visual=bool(owner_follow.get('visual')))):
+                    or data!=_relationship_point(ui,node,visual=owner_follow.get('visual'))):
                 raise StudyUnavailable('Exact nominated relationship control not verified')
             # Only this durable Add covers the exact follow target. Native
             # full-view recheck remains in force; no other effect is approved.
@@ -605,8 +613,10 @@ class Browser:
                 if self.last_pair and self.last_pair[:2]==(ui.get('view'),ui.get('capturedAt')):
                     from android import interaction_proof
                     frame=self.last_pair[2]
-                    control=android.control(ui,target,data)
-                    proof=interaction_proof.create(ui,frame,target,data,control=control)
+                    visual=owner_follow.get('visual') if owner_follow else None
+                    control=None if visual else android.control(ui,target,data)
+                    proof=interaction_proof.create(ui,frame,target,data,
+                         boxes=[visual['box']] if visual else (),control=control)
                     if proof:ticket['interactionProof']=proof
             if (visual_navigation or owner_follow and owner_follow.get('visual')) and not ticket.get('interactionProof'):
                 raise StudyUnavailable('Measured visible navigation proof unavailable')
@@ -649,7 +659,7 @@ class Browser:
             raise StudyUnavailable('Overlapping controls')
         return self._send(ui, 'tap', search=search, **data)
 
-    def _visible_navigation(self, ui, labels, region, contains=None):
+    def _visible_navigation(self, ui, labels, region, contains=None, return_box=False):
         # The exact paired JPEG used for this view. No screenshot substitution
         # and no coordinates retained from a previous observed application.
         if not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):return None
@@ -685,9 +695,12 @@ print(String(data:data,encoding:.utf8)!)
             x,y=contains
             boxes=[(a,b,c,e) for a,b,c,e in rows if a<=x<=c and b<=y<=e]
             return contains if len(boxes)==1 else None
-        points={(round((a+c)*.5),round((b+e)*.5)) for a,b,c,e in rows
-                if x0<=(a+c)*.5<=x1 and y0<=(b+e)*.5<=y1}
-        return next(iter(points)) if len(points)==1 else None
+        selected=[(a,b,c,e) for a,b,c,e in rows
+                  if x0<=(a+c)*.5<=x1 and y0<=(b+e)*.5<=y1]
+        if len(selected)!=1:return None
+        a,b,c,e=selected[0]
+        if return_box:return dict(box=dict(x1=a/1000,y1=b/1000,x2=c/1000,y2=e/1000))
+        return (round((a+c)*.5),round((b+e)*.5))
 
     def _own_profile_identity(self,ui):
         native=_header(ui,True)
@@ -1030,12 +1043,15 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if relation!='not-following' or auth[0] is not None or auth[2]:
             return observed(pair[0],relation)
         data=_relationship_point(pair[0],node)
-        visual=False
+        visual=None
         if data is None:
-            point=(node['x'],node['y'])
-            if self._visible_navigation(pair[0],(_label(node),),(0,0,1000,1000),contains=point)==point:
-                data=_relationship_point(pair[0],node,visual=True)
-                visual=data is not None
+            stats=_following(pair[0])
+            if stats:
+                # Only the exact verified profile's header relationship area;
+                # list rows elsewhere cannot become this owner-granted Follow.
+                visual=self._visible_navigation(pair[0],(_label(node),),
+                         (0,stats['y'],1000,550),return_box=True)
+                if visual:data=_relationship_point(pair[0],node,visual=visual)
         if data is None:
             raise StudyUnavailable('Exact Follow label has no unique measured native or visible hit')
         observed(pair[0],relation)
