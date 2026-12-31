@@ -71,6 +71,7 @@ class Study:
         self.private = self.failures = 0
         self.last_error = None
         self.relationship_error = None
+        self.section_errors={}
 
     def check(self):
         # Also called from the inference cancellation monitor.
@@ -107,7 +108,7 @@ class Study:
         with self.world.lock:
             self.service.tiktok_study_status = dict(
                 phase=phase, night=self.night["id"], added=self.added, failures=self.failures,
-                friends=self.friends, requested=bool(self.manual), private=self.private, lastError=self.last_error, relationshipError=self.relationship_error, **info)
+                friends=self.friends, requested=bool(self.manual), private=self.private, lastError=self.last_error, relationshipError=self.relationship_error, sectionErrors=dict(self.section_errors), **info)
 
     def failed(self, exc):
         self.check()
@@ -146,6 +147,7 @@ class Study:
                 "SELECT item FROM tiktok_study_items WHERE handle=? AND section=?", (handle, section))}
         before = self.failures
         status = "complete"
+        self.section_errors.setdefault(handle,{}).pop(section,None)
         try:
             self.status("browsing", friend=position, section=section, retained=len(known))
             items = (browser.items(handle, section, known, requested=True) if self.manual else
@@ -165,6 +167,7 @@ class Study:
                 except Exception as exc:
                     # A rejected model response must not hide the next item.
                     self.failed(exc)
+                    self.section_errors.setdefault(handle,{})[section]=self.last_error
                 else:
                     known.add(key)
                 self.replan_if_changed()
@@ -176,6 +179,7 @@ class Study:
             raise
         except Exception as exc:
             self.failed(exc)
+            self.section_errors.setdefault(handle,{})[section]=self.last_error
         if before != self.failures:
             status = "incomplete"
         with self.transaction() as db:
