@@ -58,6 +58,30 @@ def profile_revision(coverage, note_ids):
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def pending_owner_requests(db):
+    """Active owner nominations retain study priority until verified coverage."""
+    outstanding=set()
+    for handle,added in db.execute("SELECT handle,added FROM tiktok_study_requests"):
+        scans={section:(status,finished) for section,status,finished in db.execute(
+            "SELECT section,status,finished FROM tiktok_study_scans WHERE handle=?",(handle,))}
+        if any(scans.get(section,(None,None))[0] not in ("complete","private") or
+               not isinstance(scans.get(section,(None,None))[1],(int,float)) or
+               scans[section][1]<added for section in SECTIONS):
+            outstanding.add(handle)
+            continue
+        # A finished browse with retained facts still needs its matching
+        # durable compact overview. No facts is valid for observed empty/private.
+        ids=[row[0] for row in db.execute("""SELECT i.note FROM tiktok_study_items i
+                 JOIN vault_notes n ON n.id=i.note JOIN vault_provenance p ON p.note_id=i.note
+                 WHERE i.handle=? AND n.archived=0 AND n.kind='fact' AND p.writer=? ORDER BY i.note""",
+                 (handle,notes.WRITER))]
+        if ids:
+            expected=profile_revision({section:scans[section][0] for section in SECTIONS},ids)
+            overview=db.execute("SELECT revision FROM tiktok_study_profiles WHERE handle=?",(handle,)).fetchone()
+            if not overview or overview[0]!=expected:outstanding.add(handle)
+    return outstanding
+
+
 class Study:
     def __init__(self, service, night, clock=time.time):
         self.service, self.world, self.night, self.clock = service, service.world, night, clock
@@ -229,9 +253,9 @@ class Study:
         handles = {}
         # An explicit, owner-selected debugging nomination is serviced
         # before optional roster traversal; ordinary mutual discovery
-        # resumes automatically after the existing review-defer marker clears.
-        from pathlib import Path
-        test_priority=(Path(self.service.data)/'profile-study-review-defer.json').is_file()
+        # resumes automatically after verified nomination coverage and compaction.
+        with self.transaction() as db:
+            test_priority=bool(pending_owner_requests(db))
         if not test_priority:
             try:
                 for handle in browser.friends():
