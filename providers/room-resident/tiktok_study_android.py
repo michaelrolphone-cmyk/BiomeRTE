@@ -70,6 +70,15 @@ def dispatch(world, now, frame):
     dev = world.device
     ui = dev.current(now)
     def decline(reason):
+        evidence=ticket.get('interactionValidation') or {}
+        detail=evidence.get('reason')
+        if detail and 'target changed; reobserve' in reason:
+            proof=ticket.get('interactionProof') or {}
+            diag=(reason,detail,proof.get('version'),bool(proof.get('boundTarget')),bool(proof.get('semanticAnchor')))
+            if getattr(world,'study_last_proof_error',None)!=diag:
+                world.study_last_proof_error=diag
+                print('Room study native target rejection: '+json.dumps(dict(reason=detail,proofVersion=proof.get('version'),boundNativeTarget=bool(proof.get('boundTarget')),semanticAnchor=bool(proof.get('semanticAnchor')))),flush=True)
+            reason+=': '+detail
         ticket.update(ok=False,error=reason)
     if not resident_sleep.asleep(world,now) or world.s.get('paused') or world.sleep_generation!=ticket['generation'] or world.s.get('pauseTime')!=ticket['pausedAt']:
         return decline('Study input no longer owns this sleep session')
@@ -940,7 +949,7 @@ class Browser:
                     return pair
             pair=self._read(newer=True)
 
-    def _send(self, ui, target, *, search=False, owner_follow=None, visual_navigation=False, readonly_navigation=None, **data):
+    def _send(self, ui, target, *, search=False, owner_follow=None, visual_navigation=False, readonly_navigation=None, semantic_navigation=None, **data):
         import phone_control as android
         self.check()
         if target == 'open':
@@ -1007,7 +1016,8 @@ class Browser:
                     visual=owner_follow.get('visual') if owner_follow else None
                     control=None if visual or readonly_navigation else android.control(ui,target,data)
                     proof=interaction_proof.create(ui,frame,target,data,
-                         boxes=[visual['box']] if visual else (),control=control)
+                         boxes=[visual['box']] if visual else (),control=control,
+                         semantic=semantic_navigation if control and control.get('clickable') else None)
                     if proof:ticket['interactionProof']=proof
             if (visual_navigation or readonly_navigation or owner_follow and owner_follow.get('visual')) and not ticket.get('interactionProof'):
                 raise StudyUnavailable('Measured visible navigation proof unavailable')
@@ -1737,23 +1747,23 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             r'(?:read or add )?comments?(?:[., ]+[\d,.]+[km]?(?: comments?)?)?',_label(node))
 
     def _tap_public_readonly(self,ui,node,predicate):
-        """Use the measured target itself, not a different enclosing action."""
+        """Use the actual native target, preserving its measured visible label."""
         import phone_control as android
+        semantic=node
         canonical=ui['nodes'][android.canonical_control_index(ui,ui['nodes'].index(node))]
-        # Prefer the existing positive clickable target over a passive label
-        # with matching text whenever native geometry proves the parent.
-        if canonical.get('clickable') and predicate(canonical):node=canonical
+        # For a passive native label the existing canonical resolver proves
+        # the unique measured clickable parent, including a generic wrapper.
+        # The child's exact semantics are verified again at dispatch.
+        if canonical.get('clickable') and (canonical is not node or predicate(canonical)):
+            point=dict(x=canonical['x'],y=canonical['y'])
+            hit=android.control(ui,'tap',point)
+            if hit==canonical:
+                return self._send(ui,'tap',visual_navigation=True,semantic_navigation=semantic,**point)
         point=dict(x=node['x'],y=node['y'])
         hit=android.control(ui,'tap',point)
         if hit is not None and not predicate(hit):
-            # Actual native hit is a different action; use a measured
-            # canonical parent only if it really names the requested effect.
-            canonical=ui['nodes'][android.canonical_control_index(ui,ui['nodes'].index(node))]
-            if not predicate(canonical):raise StudyUnavailable('Observed native hit is not the requested public comments control')
-            point=dict(x=canonical['x'],y=canonical['y'])
-            hit=android.control(ui,'tap',point)
-            if hit is not None and not predicate(hit):raise StudyUnavailable('Observed native hit is a different control')
-        return self._send(ui,'tap',visual_navigation=True,**point)
+            raise StudyUnavailable('Observed native hit is not the requested public comments control')
+        return self._send(ui,'tap',visual_navigation=True,semantic_navigation=semantic if hit and hit.get('clickable') else None,**point)
 
     def _public_creator_comments(self,ui,handle):
         """Read the existing authored video's public drawer; never compose/send."""

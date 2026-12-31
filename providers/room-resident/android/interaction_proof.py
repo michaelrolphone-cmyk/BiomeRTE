@@ -84,7 +84,7 @@ def _region(target, data, size, boxes=(), control=None):
                 draw.rectangle((a[0]-radius,a[1]-radius,b[0]+radius,b[1]+radius),fill=1)
     return mask
 
-def _local_nodes(ui, mask, *, actionable=False):
+def _local_nodes(ui, mask, *, actionable=False, bound_bounds=None):
     w,h=mask.size;rows=[]
     for n in ui.get('nodes',[]):
         if not isinstance(n,dict) or type(n.get('x')) is not int or type(n.get('y')) is not int:continue
@@ -97,7 +97,17 @@ def _local_nodes(ui, mask, *, actionable=False):
         if hit and (not actionable or n.get('clickable') or n.get('editable')):
             # Hash the local semantic identity, including controls that might
             # newly cover the gesture. A label is never retained in the proof.
-            rows.append({k:n[k] for k in FLAGS if k in n})
+            row={k:n[k] for k in FLAGS if k in n}
+            # A previously observed enclosing layout whose center is
+            # outside the actual native child is not a second hit recipient.
+            # Retain its measured geometry and all flags, not its changing
+            # media label; a new overlapping control still changes the hash.
+            if (bound_bounds and n.get('clickable') and not n.get('editable') and isinstance(b,list) and len(b)==4
+                    and b!=bound_bounds and b[0]<=bound_bounds[0] and b[1]<=bound_bounds[1]
+                    and b[2]>=bound_bounds[2] and b[3]>=bound_bounds[3]
+                    and not (bound_bounds[0]<=n['x']<=bound_bounds[2] and bound_bounds[1]<=n['y']<=bound_bounds[3])):
+                row.pop('label',None)
+            rows.append(row)
     return digest(sorted(digest(n) for n in rows))
 
 def _local_pixels(image,mask):
@@ -108,7 +118,7 @@ def _local_pixels(image,mask):
     bbox=mask.getbbox()
     return hashlib.sha256(selected.crop(bbox).tobytes()).hexdigest()
 
-def _bound_target(ui,target,data,control=None,expected=None):
+def _bound_target(ui,target,data,control=None,expected=None,semantic=False):
     """Exact positive identity at the selected point, not an inferred control.
 
     Older/raw coordinate selections do not have this authority. A measured
@@ -123,7 +133,7 @@ def _bound_target(ui,target,data,control=None,expected=None):
         b=n.get('bounds')
         if not (isinstance(b,list) and len(b)==4 and all(type(v) is int for v in b)
                 and b[0]<=x<=b[2] and b[1]<=y<=b[3]):continue
-        if not (n.get('clickable') or n.get('editable')) or not n.get('label'):continue
+        if not (n.get('clickable') or n.get('editable')) or (not n.get('label') and not semantic):continue
         # All state, including selected/checked/editor state, participates.
         identity=digest({k:n[k] for k in FLAGS if k in n})
         if control is not None:
@@ -133,7 +143,25 @@ def _bound_target(ui,target,data,control=None,expected=None):
         matches.append(identity)
     return matches[0] if len(matches)==1 else None
 
-def _proof(ui,frame,target,data,boxes,control,scroll=None):
+def _semantic_anchor(ui, bound, selected=None, expected=None):
+    if not bound:return None
+    parents=[n for n in ui.get('nodes',[]) if digest({k:n[k] for k in FLAGS if k in n})==bound]
+    if len(parents)!=1:return None
+    parent=parents[0];b=parent.get('bounds')
+    if not b or not parent.get('clickable') or parent.get('editable'):return None
+    found=[]
+    for n in ui.get('nodes',[]):
+        if not n.get('label') or n.get('editable'):continue
+        c=n.get('bounds')
+        if not c or not (b[0]<=c[0]<=c[2]<=b[2] and b[1]<=c[1]<=c[3]<=b[3]):continue
+        value=digest({k:n[k] for k in FLAGS if k in n})
+        if selected is not None and n!=selected:continue
+        if expected is not None and value!=expected:continue
+        found.append(value)
+    return found[0] if len(found)==1 else None
+
+
+def _proof(ui,frame,target,data,boxes,control,scroll=None,semantic=None):
     image=_image(frame)
     if image is None:return None
     mapping=public_mapping(ui,list(image.size))
@@ -149,24 +177,30 @@ def _proof(ui,frame,target,data,boxes,control,scroll=None):
                 boxes=list(boxes),controlBounds=control.get('bounds') if control else None,
                 observedView=ui.get('view'),screenSHA256=hashlib.sha256(frame).hexdigest(),
                 localControls=_local_nodes(ui,mask),localPixels=_local_pixels(image,mask),
-                boundTarget=_bound_target(ui,target,coords,control=control))
+                boundTarget=_bound_target(ui,target,coords,control=control,semantic=semantic is not None))
     if result['boundTarget']:
         result['version']=3
         result['actionableControls']=_local_nodes(ui,mask,actionable=True)
+        if semantic is not None:
+            anchor=_semantic_anchor(ui,result['boundTarget'],selected=semantic)
+            if not anchor:return None
+            result['version']=4
+            result['semanticAnchor']=anchor
+            result['actionableControls']=_local_nodes(ui,mask,actionable=True,bound_bounds=result['controlBounds'])
     if scroll is not None:result['scrollRegion']=dict(scroll)
     return result
 
 
-def create(ui,frame,target,data,boxes=(),control=None,scroll=None):
+def create(ui,frame,target,data,boxes=(),control=None,scroll=None,semantic=None):
     if target not in TOUCH:return None
-    return _proof(ui,frame,target,data,boxes,control,scroll)
+    return _proof(ui,frame,target,data,boxes,control,scroll,semantic)
 
 
 def verify(proof,ui,frame,target,data):
     """Return non-disclosing before/current evidence, never authority to replay."""
     result=dict(status='rejected',selectedView=(proof or {}).get('observedView'),
                 currentView=(ui or {}).get('view'),mapping=(proof or {}).get('mapping'))
-    if not isinstance(proof,dict) or proof.get('version') not in (1,2,3) or target not in TOUCH or proof.get('target')!=target:
+    if not isinstance(proof,dict) or proof.get('version') not in (1,2,3,4) or target not in TOUCH or proof.get('target')!=target:
         return dict(result,reason='No valid local Android interaction proof')
     try:
         if proof.get('coordinates')!=_coords(target,data):
@@ -190,14 +224,14 @@ def verify(proof,ui,frame,target,data):
                   currentControlsSHA256=current['localControls'])
     if current['mapping']!=proof['mapping']:
         return dict(result,reason='Android focused surface or coordinate mapping changed')
-    if proof.get('version')==3 and proof.get('boundTarget'):
+    if proof.get('version') in (3,4) and proof.get('boundTarget'):
         # Moving text and other nonactionable media labels are not competing
         # native gesture recipients. Preserve the exact native target plus
         # all actionable overlaps on the same authenticated surface.
         image=_image(frame)
         mask=_region(target,proof['coordinates'],image.size,proof.get('boxes',()),
                      {'bounds':proof['controlBounds']} if proof.get('controlBounds') else None)
-        if _local_nodes(ui,mask,actionable=True)!=proof.get('actionableControls'):
+        if _local_nodes(ui,mask,actionable=True,bound_bounds=proof.get('controlBounds') if proof.get('version')==4 else None)!=proof.get('actionableControls'):
             return dict(result,reason='Android gesture target or overlapping actionable controls changed')
     elif current['localControls']!=proof.get('localControls'):
         return dict(result,reason='Android gesture target or overlapping controls changed')
@@ -205,12 +239,14 @@ def verify(proof,ui,frame,target,data):
     # Its actual state and overlapping controls must still match; changing
     # video pixels/JPEG ringing inside the bounds is not a different control.
     # No authority is manufactured for an unlabeled/canvas coordinate.
-    bound=proof.get('boundTarget') if proof.get('version') in (2,3) else None
+    bound=proof.get('boundTarget') if proof.get('version') in (2,3,4) else None
     if bound:
-        current_bound=_bound_target(ui,target,proof['coordinates'],expected=bound)
+        current_bound=_bound_target(ui,target,proof['coordinates'],expected=bound,semantic=proof.get('version')==4)
         result.update(selectedBoundTargetSHA256=bound,currentBoundTargetSHA256=current_bound)
         if current_bound!=bound:
             return dict(result,reason='Android measured gesture target changed')
+        if proof.get('version')==4 and (not proof.get('semanticAnchor') or _semantic_anchor(ui,bound,expected=proof['semanticAnchor'])!=proof['semanticAnchor']):
+            return dict(result,reason='Android native target semantic child changed')
         return dict(result,status='verified',reason='Same focused surface and measured actionable target')
     # A bound native scroll region, direction and geometry were resolved
     # again above, and the focused mapping and overlapping local controls
