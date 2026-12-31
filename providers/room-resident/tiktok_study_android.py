@@ -75,10 +75,11 @@ def dispatch(world, now, frame):
         detail=evidence.get('reason')
         if detail and 'target changed; reobserve' in reason:
             proof=ticket.get('interactionProof') or {}
-            diag=(reason,detail,proof.get('version'),bool(proof.get('boundTarget')),bool(proof.get('semanticAnchor')))
+            purpose=ticket.get('studyNavigationPurpose')
+            diag=(reason,detail,proof.get('version'),bool(proof.get('boundTarget')),bool(proof.get('semanticAnchor')),bool(proof.get('semanticTarget')),purpose)
             if getattr(world,'study_last_proof_error',None)!=diag:
                 world.study_last_proof_error=diag
-                print('Room study native target rejection: '+json.dumps(dict(reason=detail,proofVersion=proof.get('version'),boundNativeTarget=bool(proof.get('boundTarget')),semanticAnchor=bool(proof.get('semanticAnchor')))),flush=True)
+                print('Room study native target rejection: '+json.dumps(dict(reason=detail,proofVersion=proof.get('version'),boundNativeTarget=bool(proof.get('boundTarget')),semanticAnchor=bool(proof.get('semanticAnchor')),semanticTarget=bool(proof.get('semanticTarget')),purpose=purpose)),flush=True)
             reason+=': '+detail
         ticket.update(ok=False,error=reason)
     if not resident_sleep.asleep(world,now) or world.s.get('paused') or world.sleep_generation!=ticket['generation'] or world.s.get('pauseTime')!=ticket['pausedAt']:
@@ -1018,8 +1019,10 @@ class Browser:
                     control=None if visual or readonly_navigation else android.control(ui,target,data)
                     proof=interaction_proof.create(ui,frame,target,data,
                          boxes=[visual['box']] if visual else (),control=control,
-                         semantic=semantic_navigation if control and control.get('clickable') else None)
+                         semantic=semantic_navigation)
                     if proof:ticket['interactionProof']=proof
+            if semantic_navigation is not None:ticket['studyNavigationPurpose']='public-comment-control'
+            elif readonly_navigation:ticket['studyNavigationPurpose']='profile-navigation'
             if (visual_navigation or readonly_navigation or owner_follow and owner_follow.get('visual')) and not ticket.get('interactionProof'):
                 raise StudyUnavailable('Measured visible navigation proof unavailable')
             w.study_input = ticket
@@ -1764,7 +1767,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         hit=android.control(ui,'tap',point)
         if hit is not None and not predicate(hit):
             raise StudyUnavailable('Observed native hit is not the requested public comments control')
-        return self._send(ui,'tap',visual_navigation=True,semantic_navigation=semantic if hit and hit.get('clickable') else None,**point)
+        return self._send(ui,'tap',visual_navigation=True,semantic_navigation=semantic,**point)
 
     def _public_creator_comments(self,ui,handle):
         """Read the existing authored video's public drawer; never compose/send."""
