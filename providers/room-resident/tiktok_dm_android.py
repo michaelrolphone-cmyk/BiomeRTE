@@ -255,7 +255,7 @@ def _thread_chrome(nodes, name, left, right):
         # name and relationship text. Never discard the whole list host.
         if (left < a < middle < b < right and abs(a + b - 2*middle) <= 2
                 and any(_inside(action["bounds"], child)
-                        and abs(child["x"] - middle) <= 1
+                        and child["bounds"][0] <= middle <= child["bounds"][2]
                         and study._label(child) == name.strip("\u200e\u200f").casefold()
                         for child in measured if child is not action)):
             ignore.update(id(child) for child in measured if _inside(action["bounds"], child))
@@ -321,7 +321,12 @@ def _turns(ui, name, handle):
         if study._label(n) in {"view profile", "profile picture", "avatar", "sticker suggestions",
                                "more options", "button", "double tap to like"}:
             continue
-        if text.casefold() in {name.casefold(), handle} and n.get("clickable"):
+        # In a short conversation TikTok exposes the avatar's accessible
+        # name separately from the clickable profile, sometimes offset to
+        # the left. The inbox adds a bidi mark absent on these labels.
+        # Only a timeline can establish an isolated peer label as a turn.
+        if (study._label(n) in {name.strip("\u200e\u200f").casefold(), handle}
+                and (not region or n.get("clickable"))):
             continue
         # In this app a single one-to-one bubble is inset from one edge of
         # the chat list. Centered system notices do not carry a sender.

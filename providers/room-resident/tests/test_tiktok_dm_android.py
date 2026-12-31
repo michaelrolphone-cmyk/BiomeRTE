@@ -300,6 +300,16 @@ class Messages(unittest.TestCase):
         nodes.extend([passive("hey", 220, 455), passive("hello", 751, 587)])
         self.assertEqual(dm._turns(ui, "\u200eLee", "@lee"), [incoming("hey"), outgoing("hello")])
 
+    def test_short_thread_detached_avatar_name_is_not_the_first_message(self):
+        self.select()
+        title = node("Lee", 333, 66)
+        avatar = dict(node("Lee", 146, 153), clickable=False)
+        ui = dict(self.bridge.ui, nodes=[title, avatar, node("Message", 355, 915, editable=True)],
+                  scrollRegions=[])
+        self.assertEqual(dm._turns(ui, "\u200eLee", "@lee"), [])
+        ui["nodes"].append(dict(node("Lee sent a message", 260, 366), clickable=False))
+        self.assertEqual(dm._turns(ui, "\u200eLee", "@lee"), [incoming("Lee sent a message")])
+
     def test_wrong_peer_profile(self):
         self.bridge.peer = "@double"
         with self.assertRaises(dm.Unavailable):
