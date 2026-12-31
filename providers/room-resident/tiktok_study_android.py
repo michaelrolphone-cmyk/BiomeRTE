@@ -406,6 +406,44 @@ def _tiles(ui, frame, section, *, verified_top=None):
     return sorted(cells, key=lambda row:(row[1]['y'], row[1]['x']))
 
 
+def _study_list_region(ui):
+    """Use actual vertical content, not an overlapping tab pager."""
+    candidates=[]
+    for region in ui.get('scrollRegions', ()):
+        bounds=region.get('bounds')
+        if not isinstance(bounds,(list,tuple)) or len(bounds)!=4:continue
+        l,t,r,b=bounds
+        if r-l<=550 or b-t<=250:continue
+        actions=set(region.get('nativeActions', ()))
+        if actions.intersection(('left','right')):continue
+        label=str(region.get('label','')).lower().replace(' ','')
+        # GridView and its enclosing ViewPager can have identical bounds.
+        if 'pager' in label:continue
+        is_list=any(k in label for k in ('grid','list','recycler','scroll'))
+        candidates.append((is_list,-(r-l)*(b-t),t,region))
+    return max(candidates,key=lambda x:x[:3],default=(False,0,0,{}))[3]
+
+
+def _study_scroll_step(region,top,rows,limit=None):
+    """Keep measured complete interior items available to overlap."""
+    l,t,r,b=region.get('bounds',(0,top,1000,920))
+    t=max(t,top)
+    span=b-t
+    if span<120:raise StudyUnavailable('Scroll area unavailable')
+    complete=[]
+    for key,node,_ in rows:
+        box=node.get('bounds')
+        if key and box and t<box[1]<box[3]<b:
+            complete.append(box[3]-box[1])
+    step=min(span*35//100,max(1,span-max(complete,default=span*3//4)-1))
+    if limit is not None:step=min(step,limit)
+    # Native drag should remain well above a tap-sized movement. Derive
+    # the lower bound from actual visible item extent, not a page count.
+    minimum=max(1,min(complete,default=span//4)//4)
+    if step<minimum:raise StudyUnavailable('Measured overlap requires movement below a list drag')
+    return (l+r)//2,(t+b)//2,step
+
+
 def _visual_posts_top(ui,frame,handle,evidence):
     if not isinstance(evidence,dict) or evidence.get('handle')!=handle or _header(ui) not in (None,handle):
         return None
@@ -954,7 +992,23 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 return _contacts(ui, False)
             return _tiles(ui,frame,section,verified_top=self._section_top(ui,section,subject))
 
+        def advance(snapshot, rows, *, reverse=False, limit=None):
+            ui=snapshot[0]
+            top=self._section_top(ui,section,subject) if section in TABS else _tab(ui,'friends' if mutual and _active(ui,'friends') else section)['y']
+            if top is None:raise StudyUnavailable('Current selected profile tab evidence unavailable')
+            x,y,step=_study_scroll_step(_study_list_region(ui),top,rows,limit)
+            half=step//2
+            start,end=(y-half,y+step-half) if reverse else (y+step-half,y-half)
+            moved=self._send(ui,'swipe',x=x,y=start,x2=x,y2=end)
+            until=moved[0]['capturedAt']+.65
+            moved=self._wait(moved,lambda v:v['capturedAt']>=until and active(v))
+            return moved,step
+
+        def anchor(rows):
+            return {k for k,_,_ in rows if k}
+
         seen, previous, stalled, partial = set(), None, 0, set()
+        scroll_limit=None
         while True:
             self.check()
             pair = self._wait(pair, active)
@@ -998,10 +1052,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             ui = pair[0]
             if not set(keys).intersection(row[0] for row in current_rows):
                 raise StudyUnavailable('Lost list position after returning')
-            regions = [r for r in ui.get('scrollRegions',()) if r['bounds'][2]-r['bounds'][0] > 550
-                       and r['bounds'][3]-r['bounds'][1] > 250
-                       and not set(r['nativeActions']).intersection(('left','right'))]
-            region = max(regions, key=lambda r:r['bounds'][1], default={})
+            # Refresh endpoint evidence after returning from the last item.
+            names={_label(n) for n in ui['nodes']}
+            region=_study_list_region(ui)
             actions = set(region.get('nativeActions', ()))
             forward = bool(actions.intersection(('forward','down')))
             if any(END.fullmatch(v) for v in names) or not forward and actions.intersection(('up','backward')):
@@ -1010,18 +1063,35 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 return
             if stalled >= 2:
                 raise StudyUnavailable('Android list stalled without verified native end')
-            # Deliberately short, overlapping scrolls. Stop if the app flings
-            # past an entire page without a common anchor.
-            top = self._section_top(ui,section,subject) if section in TABS else _tab(ui,'friends' if mutual and _active(ui,'friends') else section)['y']
-            if top is None:raise StudyUnavailable('Current selected profile tab evidence unavailable')
-            l,t,r,b = region.get('bounds', (0,top,1000,920))
-            t = max(top,t)
-            if b - t < 120:
-                raise StudyUnavailable('Scroll area unavailable')
-            pair = self._send(ui,'swipe',x=(l+r)//2, y=t+(b-t)*3//4,
-                              x2=(l+r)//2, y2=t+(b-t)*2//5)
-            until = pair[0]['capturedAt'] + .65
-            pair = self._wait(pair, lambda v:v['capturedAt'] >= until and active(v))
+            # Advance from the actual post-return viewport.
+            previous=[(k,n['y']) for k,n,_ in current_rows]
+            prior=anchor(current_rows)
+            pair,step=advance(pair,current_rows,limit=scroll_limit)
+            after=entries(pair)
+            if prior.intersection(anchor(after)):
+                continue
+            # A lost anchor is not proof of a skipped item or completion.
+            # Recover on the same measured list before advancing, using
+            # smaller reverse swipes bounded by the failed displacement.
+            remaining=step
+            correction=max(1,step//2)
+            while remaining>0 and not prior.intersection(anchor(after)):
+                reverse_actions=set(_study_list_region(pair[0]).get('nativeActions',()))
+                if not reverse_actions.intersection(('up','backward')):break
+                before_reverse=[(k,n['y']) for k,n,_ in after]
+                pair,actual_step=advance(pair,after,reverse=True,limit=min(remaining,correction))
+                after=entries(pair)
+                remaining-=actual_step
+                if before_reverse==[(k,n['y']) for k,n,_ in after]:break
+            if prior.intersection(anchor(after)):
+                # Retain recovered evidence and reduce the next advance.
+                scroll_limit=max(1,step//2)
+                stalled=0
+                if scroll_limit==step:
+                    raise StudyUnavailable('Adjacent viewport overlap could not advance')
+            else:
+                partial.add('adjacent viewport has no shared item anchor')
+                scroll_limit=max(1,step//2)
 
     def _mutuals(self):
         pair = self._list(self._self(), mutual=True)
@@ -1229,9 +1299,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         ui,frame=pair
         # Prefer the existing named-control route. A proven tab or keyed
         # visible tile may have no unambiguous native clickable center.
-        try:return self._tap(ui,node)
-        except StudyUnavailable as exc:
-            if not str(exc).startswith('Ambiguous measured navigation target'):raise
+        # The visually verified default Posts tab has no native selected-tab
+        # binding. Use the existing raw paired local proof directly, rather
+        # than a named native control that can change when remeasured.
+        if not (section=='posts' and key is not None and self.visual_posts):
+            try:return self._tap(ui,node)
+            except StudyUnavailable as exc:
+                if not str(exc).startswith('Ambiguous measured navigation target'):raise
         binding=dict(kind='tab' if key is None else 'tile',handle=handle,section=section)
         if key is not None:
             binding['key']=key
