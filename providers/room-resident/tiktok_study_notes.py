@@ -40,7 +40,7 @@ A like, follow or repost does not establish endorsement, authorship or intent.
 Describe visible content separately from tentative interpretations. Leave
 unsupported interpretations empty. Return only the requested JSON."""
 STUDY = RULES + """
-You are writing a useful memory of the video itself. What happens, what does it communicate, and how is it presented? Give one or two natural concrete sentences describing the subject, action and setting. Read authored captions, actual hashtags and in-video text for their specific meaning; include the actual meaningful hashtag words and displayed track title, artist or sound choice when legible, and how these choices relate to the content. Music and effects help explain the presentation; do not invent unreadable values. Do not quote song lyrics or invent speech.
+You are writing a useful memory of the video itself. What happens, what does it communicate, and how is it presented? Describe the subject, action and setting naturally. Capture each specific readable statement in authored on-screen lists, captions or other meaningful written content as a separate concise paraphrase in communicatedPoints. For example, if a list has several readable entries, record what each actually says rather than merely reporting the existence of a list or summarizing it as personal traits. Include the observable specifics rather than generic category names. Preserve distinct details; do not invent unreadable entries. communicatedPoints can be empty if there is no meaningful written content. Read authored captions, actual hashtags and in-video text for their specific meaning; include the actual meaningful hashtag words and displayed track title, artist or sound choice when legible, and how these choices relate to the content. Music and effects help explain the presentation; do not invent unreadable values. Do not quote song lyrics or invent speech.
 The depictedPhysicalItems list is an inventory of tangible things someone could handle or use: for example a blue water bottle, knitted sweater, shoes, furniture, or a decoration. Describe people, lighting, digital filters, written messages, captions, hashtags, and music choices in the content description or relevant interpretation instead. An inventory may be empty. Text is meaningful for what it says, not for the fact that text appears. The app interface delivers the video; its generic label for music credits, engagement rail and navigation are not the video subject; the actual track/artist/sound choice is useful content. If the actual subject is a demonstration of a phone or an interface, describe what the demonstration communicates.
 Describe the perceived mood, atmosphere and presentation tone naturally. Give the requested section-specific interpretation as a brief useful phrase. For a followed profile describe its advertised work or themes; for reposts or likes describe the original clip without attributing it to the friend. Leave a genuinely unsupported field empty. No routine commentary about the source or audio availability.
 For each tangible item, provide a short specific item name, plain context, actual supplied frame indices and visibility. If an ownership statement is directly visible, give its exact brief excerpt as ownershipClaim, otherwise leave this empty."""
@@ -64,8 +64,8 @@ def _json(value):
 
 
 def _text(value):
-    if not isinstance(value, str) or len(value) > 800:
-        raise ValueError("Expected a short text field from Qwen")
+    if not isinstance(value, str):
+        raise ValueError("Expected a text field from Qwen")
     return " ".join(value.split())
 
 
@@ -320,7 +320,7 @@ def _speech_source(item,section):
     return metadata,segments
 
 SPEECH = RULES + """
-Summarize the actual spoken meaning naturally and concisely, paraphrasing without quoting original words or identifying speakers. Do not reproduce lyrics, music, contact details or personal identifiers. Ignore singing, garbled speech and unsupported claims. Describe the wording's tone when apparent, not acoustic vocal qualities from text alone. Return useful speech content and requested themes, empty when unsupported. Do not narrate recognition or source disclaimers."""
+Capture the specific spoken meaning and distinct concrete points naturally and concisely, paraphrasing without quoting original words or identifying speakers. Include meaningful particulars rather than generic topic labels. Do not reproduce lyrics, music, contact details or personal identifiers. Ignore singing, garbled speech and unsupported claims. Describe the wording's tone when apparent, not acoustic vocal qualities from text alone. Return useful speech content and requested themes, empty when unsupported. Do not narrate recognition or source disclaimers."""
 
 def _interpret_speech(service,check,config,fields,audio,segments):
     schema=_object({key:dict(type="string") for key in ("speechSummary",*fields)})
@@ -368,14 +368,20 @@ def analyze(service, handle, section, item, check):
     field_meanings = {"description": "Concrete subject, actions, setting and specific communicated meaning of the video; not descriptions of player chrome or generic screen text.",
                       "mood": "Presentation mood conveyed by the content.", "atmosphere": "Atmosphere of the depicted scene.",
                       "tone": "Presentation tone of the video.", **FIELDS}
-    description_schema = _object({key: dict(type="string",description=field_meanings[key]) for key in content_fields})
+    description_properties={key: dict(type="string",description=field_meanings[key]) for key in content_fields}
+    description_properties["communicatedPoints"]=dict(type="array",description="Every distinct readable meaningful authored statement, list entry, caption claim, hashtag meaning or legible track/sound choice; concise specific paraphrases, not generic text labels. Empty when none.",items=dict(type="string"))
+    description_schema = _object(description_properties)
     context = dict(source=label, interpret={k: FIELDS[k] for k in fields})
 
     def descriptions(answer):
         if not isinstance(answer,dict) or answer.keys()!=description_schema["properties"].keys():
             raise ValueError("Unexpected study response fields")
-        row={k:_content_text(v) for k,v in answer.items()}
-        if not row["description"]:raise _ContentMissing("Qwen did not describe the actual clip content")
+        row={k:_content_text(v) for k,v in answer.items() if k!="communicatedPoints"}
+        points=answer["communicatedPoints"]
+        if not isinstance(points,list) or any(not isinstance(x,str) for x in points):
+            raise ValueError("Unexpected communicated points")
+        row["communicatedPoints"]=list(dict.fromkeys(x for p in points if (x:=_content_text(p))))
+        if not row["description"] and not row["communicatedPoints"]:raise _ContentMissing("Qwen did not describe the actual clip content")
         return row
 
     def study(indices):
@@ -411,7 +417,9 @@ def analyze(service, handle, section, item, check):
             segments=[x[0] for x in parts]
             answer=_ask(service,check,config,STUDY+"\nCombine consecutive descriptions of one item; objects are retained separately.",
                         dict(context,segments=segments),description_schema)
-            return descriptions(answer),[obj for _,objects in parts for obj in objects]
+            merged=descriptions(answer)
+            merged["communicatedPoints"]=list(dict.fromkeys(p for segment in segments for p in segment["communicatedPoints"]))
+            return merged,[obj for _,objects in parts for obj in objects]
         if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
             raise ValueError("Unexpected study response fields")
         objects=_object_rows(answer["depictedPhysicalItems"],set(indices),visible)
@@ -424,6 +432,12 @@ def analyze(service, handle, section, item, check):
         return row,objects
 
     row,objects=study(list(range(len(frames))))
+    # Keep the specific communicated details in the natural semantic description,
+    # with no new durable fields or model-supplied transport labels.
+    points=row.pop("communicatedPoints")
+    if points:
+        detail="; ".join(p.rstrip(".; ") for p in points)
+        if detail:row["description"]=" ".join(x for x in (row["description"],detail+".") if x)
     # Exact frame provenance survives measured context splitting. Deduplicate
     # only identical observation records, not different appearances.
     unique={_json(obj):obj for obj in objects}
