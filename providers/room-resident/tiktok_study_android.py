@@ -389,6 +389,7 @@ class _CoverIdentities:
         self.records={key:bytes(cover) for key,cover,variation in records if cover}
         self.variation=max((float(v) for _,cover,v in records if cover),default=0.)
         self.last=None
+        self.reported=False
     def resolve(self,ui,rows,covers):
         observed=[(i,k,covers[id(n)]) for i,(k,n,_) in enumerate(rows) if k and id(n) in covers]
         shape=(ui.get('view'),tuple((n.get('bounds'),n.get('label')) for _,n,_ in rows))
@@ -414,6 +415,10 @@ class _CoverIdentities:
             # authored covers happen to be nearly identical.
             if any(j!=i and _cover_distance(other,previous[key])<=d for j,_,other in observed):continue
             mapped[i]=key
+        if previous and not self.reported and observed:
+            # One operational geometry diagnostic, no pixels or text.
+            self.reported=True
+            print('Room study cover geometry: '+json.dumps(dict(variation=self.variation,rows=[dict(bounds=rows[i][1].get('bounds'),known=legacy in previous or i in mapped,nearest=min((_cover_distance(value,a) for a in previous.values()),default=None)) for i,legacy,value in observed])),flush=True)
         for i,legacy,value in observed:
             key=mapped.get(i,legacy)
             if key not in self.records:self.records[key]=value
@@ -461,9 +466,27 @@ def _tiles(ui, frame, section, *, verified_top=None, covers=None):
                                 r'\bpinned\b', '', label).strip(' ,.')
                 cover = bytes(v//24 for v in patch.tobytes())
                 key = _hash('cover', stable, cover.hex())
-                if covers is not None:covers[id(n)]=_cover_descriptor(image,box)
+            if covers is not None:covers[id(n)]=_cover_descriptor(image,box)
             cells.append((key, n, None))
     return sorted(cells, key=lambda row:(row[1]['y'], row[1]['x']))
+
+
+def _clipped_tiles(rows,region):
+    bounds=region.get('bounds') if region else None
+    if not bounds:return {}
+    visible=[]
+    for _,n,_ in rows:
+        box=n.get('bounds')
+        if not box:continue
+        top=max(bounds[1],box[1]);bottom=min(bounds[3],box[3])
+        if bottom>top:visible.append((n,top,bottom))
+    full=max((b-t for _,t,b in visible),default=0)
+    clipped={}
+    for n,t,b in visible:
+        if b-t>=full:continue
+        if t==bounds[1]:clipped[id(n)]='top'
+        elif b==bounds[3]:clipped[id(n)]='bottom'
+    return clipped
 
 
 def _study_list_region(ui):
@@ -1377,6 +1400,11 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 return _contacts(ui, False)
             covers={}
             rows=_tiles(ui,frame,section,verified_top=self._section_top(ui,section,subject),covers=covers)
+            region=_study_list_region(ui);actions=set(region.get('nativeActions',())) if region else set()
+            clipped=_clipped_tiles(rows,region)
+            for ident,edge in clipped.items():
+                if edge=='top' and actions.intersection(('up','backward')) or edge=='bottom' and actions.intersection(('forward','down')):
+                    covers.pop(ident,None)
             resolver=getattr(self,'cover_identities',None)
             return resolver.resolve(ui,rows,covers) if resolver else rows
 
@@ -1404,13 +1432,14 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             self.check()
             ui=pair[0]
             region=_study_list_region(ui)
-            if not set(region.get('nativeActions',())).intersection(('up','backward')):
-                break
+            backward=bool(set(region.get('nativeActions',())).intersection(('up','backward')))
             rows=entries(pair)
+            first_visible=(section not in TABS or _header(ui)==subject and not any(edge=='top' for edge in _clipped_tiles(rows,region).values()))
+            if not backward and first_visible:break
             before=[(k,n.get('bounds')) for k,n,_ in rows]
             pair,_=advance(pair,rows,reverse=True)
             after=[(k,n.get('bounds')) for k,n,_ in entries(pair)]
-            if before==after and set(_study_list_region(pair[0]).get('nativeActions',())).intersection(('up','backward')):
+            if before==after and (set(_study_list_region(pair[0]).get('nativeActions',())).intersection(('up','backward')) or section in TABS and (_header(pair[0])!=subject or any(edge=='top' for edge in _clipped_tiles(entries(pair),_study_list_region(pair[0])).values()))):
                 # Use the actual full measured reverse extent when the
                 # smaller overlapping gesture did not move the viewport.
                 region=_study_list_region(pair[0])
@@ -1418,8 +1447,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 point=dict(x=(left+right)//2,y=top+1,x2=(left+right)//2,y2=bottom-1)
                 pair=self._wait(self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point),active)
                 after=[(k,n.get('bounds')) for k,n,_ in entries(pair)]
-                if before==after and set(_study_list_region(pair[0]).get('nativeActions',())).intersection(('up','backward')):
-                    raise StudyUnavailable('Native list still offers backward scrolling without moving; beginning not reached')
+                if before==after and (set(_study_list_region(pair[0]).get('nativeActions',())).intersection(('up','backward')) or section in TABS and (_header(pair[0])!=subject or any(edge=='top' for edge in _clipped_tiles(entries(pair),_study_list_region(pair[0])).values()))):
+                    raise StudyUnavailable('Native reverse movement did not expose the actual profile beginning')
         # Observe the actual same measured grid twice before assigning
         # navigation aliases; this measures local JPEG/cover variation, not
         # a fixed image similarity threshold or guessed item rank.
@@ -1455,18 +1484,14 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             current_rows = rows
             while True:
                 viewport_region=_study_list_region(pair[0])
-                region_bounds=viewport_region.get('bounds')
                 actions=set(viewport_region.get('nativeActions',()))
-                heights=[n['bounds'][3]-n['bounds'][1] for _,n,_ in current_rows if n.get('bounds')]
-                full_height=max(heights,default=0)
+                clipped=_clipped_tiles(current_rows,viewport_region)
                 def complete_tile(node):
-                    # A clipped visible cell has a different cover crop.
-                    # When actual forward scrolling remains possible, read
-                    # the complete measured tile on its next viewport.
-                    # At a genuine endpoint use what the platform displays.
-                    if section not in TABS or not region_bounds or not actions.intersection(('forward','down')):return True
-                    box=node.get('bounds')
-                    return not (box and box[3]-box[1]<full_height and box[3]==region_bounds[3])
+                    # Actual clipped top/bottom cells have different cover
+                    # coordinates. Reconcile only a complete measured cell
+                    # when the native list can expose it, not its crop.
+                    edge=clipped.get(id(node)) if section in TABS else None
+                    return not (edge=='top' and actions.intersection(('backward','up')) or edge=='bottom' and actions.intersection(('forward','down')))
                 candidates=[k for k,n,_ in current_rows if k and k not in seen and k not in known and complete_tile(n)]
                 if not candidates:break
                 key=candidates[0]
