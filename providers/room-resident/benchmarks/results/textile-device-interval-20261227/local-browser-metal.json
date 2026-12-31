@@ -1,0 +1,73 @@
+{
+  "result": {
+    "accepted": 1,
+    "rejected": 1,
+    "callbacks": 2,
+    "geometryError": 0,
+    "force": 0.0008319315460203695,
+    "events": [
+      {
+        "mode": "local-device",
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "metal",
+          "protocol": "variational-v2",
+          "attempts": 4,
+          "metalFullIntervals": 1,
+          "deviceIntervals": 0,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 1,
+          "nativeOuterSweeps": 24
+        },
+        "seq": 1
+      }
+    ]
+  },
+  "service": [
+    {
+      "kind": "local-physical-propose",
+      "mode": "local-physical-candidate",
+      "accepted": null,
+      "reason": null,
+      "bytes": 10014
+    },
+    {
+      "kind": "local-physical-finish",
+      "mode": "local-physical-finished",
+      "accepted": false,
+      "reason": null,
+      "bytes": 367
+    },
+    {
+      "kind": "local-physical-close",
+      "mode": "closed",
+      "accepted": null,
+      "reason": null,
+      "bytes": 80
+    },
+    {
+      "kind": "local-physical-propose",
+      "mode": "local-physical-candidate",
+      "accepted": null,
+      "reason": null,
+      "bytes": 10014
+    },
+    {
+      "kind": "local-physical-finish",
+      "mode": "local-physical-finished",
+      "accepted": true,
+      "reason": null,
+      "bytes": 366
+    },
+    {
+      "kind": "local-physical-close",
+      "mode": "closed",
+      "accepted": null,
+      "reason": null,
+      "bytes": 80
+    }
+  ],
+  "helpersRetired": true
+}

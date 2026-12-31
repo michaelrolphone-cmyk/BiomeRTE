@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.biomerte.room.studyaudio">
+<uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+<uses-permission android:name="android.permission.RECORD_AUDIO"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+<queries><package android:name="com.zhiliaoapp.musically"/><package android:name="com.ss.android.ugc.trill"/></queries>
+<application android:label="Room Study Audio" android:allowBackup="false" android:usesCleartextTraffic="false">
+<activity android:name=".ConsentActivity" android:exported="true"/>
+<service android:name=".PlaybackService" android:exported="false" android:foregroundServiceType="mediaProjection"/>
+</application></manifest>

@@ -1,0 +1,218 @@
+"""Real SQLite/Vault restart tests. Android and model boundaries are replayed."""
+from datetime import datetime
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import resident_priority
+import resident_sleep
+import tiktok_study as study
+import tiktok_study_android as android
+import tiktok_study_notes as notes
+import vault
+
+
+class Replay:
+    def __init__(self):
+        self.roster = ["@Alex", "@alex"]
+        self.content = {s: ["same"] for s in study.SECTIONS}
+        self.opened = []
+        self.sections = []
+
+    def friends(self):
+        yield from self.roster
+
+    def items(self, handle, section, known):
+        self.sections.append((handle, section))
+        for key in self.content[section]:
+            if isinstance(key, Exception):
+                raise key
+            if key in known:
+                continue
+            self.opened.append((handle, section, key))
+            yield dict(key=key, followed="@someone", text="RAW SCREEN", frames=["RAW PHOTO"],
+                       playback="clock", watchedSeconds=4)
+
+
+class StudyTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)/"room.sqlite"
+        self.now = datetime(2026, 12, 10, 1, tzinfo=resident_sleep.ZONE).timestamp()
+        dev = SimpleNamespace(session="phone", manual=None, live_observation=lambda: True,
+                              ui=dict(device="play", physical=False))
+        self.w = SimpleNamespace(sleep_start="00:00", sleep_generation=1, device=dev,
+                                 s=dict(paused=False), lock=threading.RLock())
+        self.s = SimpleNamespace(world=self.w, epoch=4, stop=threading.Event(), brain={},
+                                 model_priority=resident_priority.Priority())
+        self.open()
+        self.device = Replay()
+        a = patch.object(notes, "analyze", side_effect=self.analysis)
+        self.analyze = a.start()
+        self.addCleanup(a.stop)
+        b = patch.object(notes, "summarize", side_effect=self.summary)
+        self.summarize = b.start()
+        self.addCleanup(b.stop)
+
+    def open(self):
+        self.db = self.w.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.addCleanup(self.db.close)
+        with self.db:
+            self.w.vault = vault.Vault(self.db, self.path)
+        self.night = resident_sleep.window(self.w, self.now)
+        self.job = study.Study(self.s, self.night, clock=lambda: self.now)
+
+    def next_night(self):
+        self.db.close()
+        self.now = self.night["nextStart"] + 10
+        self.w.sleep_generation += 2
+        self.s.epoch += 2
+        self.open()
+
+    def analysis(self, service, handle, section, item, check):
+        check()
+        self.assertFalse(self.db.in_transaction)
+        return dict(description="Plays the violin", model="Qwen", uncertainty="context limited",
+                    **{field:"music" for field in notes.SECTIONS[section][1]})
+
+    def summary(self, service, handle, facts, coverage, check, cache):
+        check()
+        self.assertFalse(self.db.in_transaction)
+        return {"posts": {"topics": dict(text="music", sources=[facts[0]["id"]])}}
+
+    def count(self, table="tiktok_study_items"):
+        return self.db.execute("SELECT count(*) FROM " + table).fetchone()[0]
+
+    def test_identity_is_per_friend_and_section_and_refresh_inserts_only_new(self):
+        self.device.roster.append("@b")
+        self.job.sweep(self.device)
+        self.assertEqual((8,2), (self.count(), self.count("tiktok_study_profiles")))
+        self.assertEqual(self.job.failures, 0)
+        self.assertEqual(self.count("vault_links"), 8)
+        self.next_night()
+        self.device.roster = ["@alex"]  # No longer mutual with b.
+        self.device.content["likes"].insert(0, "new-at-top")
+        self.device.opened.clear()
+        self.job.sweep(self.device)
+        self.assertEqual([("@alex","likes","new-at-top")], self.device.opened)
+        self.job.sweep(self.device)
+        self.assertEqual((9,3,11), (self.analyze.call_count, self.summarize.call_count,
+                                   self.count("vault_notes")))
+        with self.w.lock:
+            self.w.vault.export()
+        md = "\n".join(p.read_text() for p in (self.path.parent/"Memory").glob("*.md"))
+        self.assertIn("[[Note-", md)
+        self.assertIn("profile overview", md)
+        self.assertNotIn("RAW", md)
+
+    def test_wake_after_model_and_reorder(self):
+        self.device.content["posts"] = ["a","b","c"]
+        def wake(*args):
+            result = self.analysis(*args)
+            if args[3]["key"] == "b":
+                self.now = self.night["end"]
+            return result
+        self.analyze.side_effect = wake
+        with self.assertRaises(study.Interrupted):
+            self.job.sweep(self.device)
+        self.assertEqual((1,1), (self.count(), self.count("vault_notes")))
+        self.next_night()
+        self.analyze.side_effect = self.analysis
+        self.device.opened.clear()
+        self.device.content["posts"] = ["new","b","a","c"]
+        self.job.sweep(self.device)
+        self.assertEqual(["new","b","c"], [k for _,s,k in self.device.opened if s == "posts"])
+        self.assertEqual((7,1), (self.count(), self.count("tiktok_study_profiles")))
+
+    def test_rollback_after_note_before_progress(self):
+        original = notes.write_fact
+        def fail(*args):
+            original(*args)
+            raise sqlite3.OperationalError("interrupted insert")
+        with patch.object(notes,"write_fact",side_effect=fail):
+            self.job.sweep(self.device)
+        self.assertEqual((0,0), (self.count(), self.count("vault_notes")))
+        self.next_night()
+        self.job.sweep(self.device)
+        self.assertEqual(4, self.count())
+
+    def test_private_and_stalled_are_distinct_and_are_rechecked(self):
+        self.device.content["likes"] = [android.Hidden()]
+        self.device.content["reposts"] = ["a",android.StudyUnavailable()]
+        self.job.sweep(self.device)
+        statuses = dict(self.db.execute("SELECT section,status FROM tiktok_study_scans"))
+        self.assertEqual(dict(posts="complete", likes="private", reposts="incomplete",
+                              following="complete"), statuses)
+        self.assertEqual(3, self.count())
+        self.next_night()
+        self.device.content.update(likes=["x"], reposts=["a","b"])
+        self.device.sections.clear()
+        self.job.sweep(self.device)
+        self.assertEqual("reposts", self.device.sections[0][1])
+        self.assertEqual(5, self.count())
+        self.assertEqual(1, self.count("tiktok_study_profiles"))
+
+    def test_cache_survives_interrupted_compaction(self):
+        def interrupt(*args, cache):
+            cache["page"] = {"validated": True}
+            self.s.stop.set()
+            args[-1]()
+        self.summarize.side_effect = interrupt
+        with self.assertRaises(study.Interrupted):
+            self.job.sweep(self.device)
+        self.assertEqual((4,0), (self.count(), self.count("tiktok_study_profiles")))
+        self.s.stop.clear()
+        self.next_night()
+        self.assertEqual({"validated":True}, self.job.get("page"))
+        self.summarize.side_effect = self.summary
+        self.job.sweep(self.device)
+        self.assertEqual((4,1), (self.analyze.call_count, self.count("tiktok_study_profiles")))
+
+    def test_owner_change_while_compacting_invalidates_snapshot(self):
+        def archive(*args, **kw):
+            result = self.summary(*args, **kw)
+            with self.db:
+                self.db.execute("UPDATE vault_notes SET archived=1 WHERE id=1")
+            return result
+        self.summarize.side_effect = archive
+        self.job.sweep(self.device)
+        self.assertEqual(0, self.count("tiktok_study_profiles"))
+
+    def test_interrupts_on_owner_model_priority_session_schedule_and_daylight(self):
+        for obj, key, value in [(self.w.s, "paused", True), (self.s.brain,"imagePriority",True),
+                                (vars(self.s.model_priority),"active",True), (self.w.s,"pauseTime",6),
+                                (vars(self.w.device),"manual",{"id":1}), (vars(self.w.device),"session","new"),
+                                (vars(self.w),"sleep_generation",99)]:
+            with patch.dict(obj, {key:value}), self.assertRaises(study.Interrupted):
+                self.job.check()
+        self.now = self.night["end"]
+        with self.assertRaises(study.Interrupted):
+            self.job.sweep(self.device)
+        self.assertEqual([], self.device.opened)
+
+    def test_new_goal_does_not_cancel_or_enter_the_study(self):
+        self.w.s["phoneTask"] = {"goal":"daytime goal"}
+        self.s.epoch += 1
+        self.job.sweep(self.device)
+        self.assertEqual(4, self.count())
+        self.assertEqual({"goal":"daytime goal"}, self.w.s["phoneTask"])
+
+    def test_single_worker_and_sleep_review_gap(self):
+        with patch.object(study.time, "time", return_value=self.now), \
+                patch.object(android,"Browser",return_value=self.device), \
+                patch.object(study.Study,"sweep",return_value=0) as sweep:
+            with self.w.lock:
+                self.assertFalse(study.admit(self.s,self.night,self.now,True))
+                self.w.device.ui["physical"] = True
+                self.assertFalse(study.admit(self.s,self.night,self.now,False))
+                self.w.device.ui["physical"] = False
+                self.assertTrue(study.admit(self.s,self.night,self.now,False))
+                self.assertTrue(study.admit(self.s,self.night,self.now,False))
+            self.s.tiktok_study_worker.join(2)
+            self.assertEqual(sweep.call_count, 1)
+            self.assertFalse(study.admit(self.s,self.night,self.now+1,False))

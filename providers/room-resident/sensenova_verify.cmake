@@ -1,0 +1,15 @@
+# Loaded into the unmodified upstream configure. The archive's transitive
+# dependencies (e.g. GNU OpenMP on Linux) belong to the upstream CMake target.
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  include_guard(GLOBAL)
+  function(biome_register_native_gguf_verifier)
+    if(NOT TARGET ggml-base OR NOT EXISTS "${BIOME_GGUF_VERIFY_SOURCE}")
+      message(FATAL_ERROR "Missing upstream ggml-base target or owned verifier source")
+    endif()
+    add_executable(biome-verify-gguf "${BIOME_GGUF_VERIFY_SOURCE}")
+    target_compile_features(biome-verify-gguf PRIVATE cxx_std_17)
+    target_link_libraries(biome-verify-gguf PRIVATE ggml-base)
+    set_target_properties(biome-verify-gguf PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  endfunction()
+  cmake_language(DEFER CALL biome_register_native_gguf_verifier)
+endif()

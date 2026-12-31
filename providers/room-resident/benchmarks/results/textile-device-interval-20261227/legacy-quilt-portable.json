@@ -1,0 +1,164 @@
+{
+  "scope": "Actual authored nonflat quilt reference, original XPBD shell and native room supports",
+  "shapes": 129,
+  "device": {
+    "protocol": "variational-v2",
+    "device": "portable",
+    "precision": "binary64",
+    "uploads": 2,
+    "attempts": 158,
+    "deviceIntervals": 0,
+    "portableIntervals": 2,
+    "rollbacks": 156,
+    "fallbacks": 0,
+    "faults": 0,
+    "checkpointRebases": 0,
+    "provisionalSubsteps": 0,
+    "linkCount": 0,
+    "callBytes": 897576,
+    "replyBytes": 8685320,
+    "peakBufferBytes": 2752844,
+    "kernelMs": 1613.9411709999988,
+    "boundaryMs": 1771.8787890000003,
+    "setupMs": 21.39787400000006,
+    "contextSwitches": 1,
+    "deviceOuterSaves": 10,
+    "residentContexts": 1,
+    "deviceOuterRestores": 1
+  },
+  "results": [
+    {
+      "free": true,
+      "errors": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0,
+        "unresolvedJ": 0,
+        "workBoundJ": 0,
+        "capsuleWorkJ": 0,
+        "substeps": 0,
+        "force": 0
+      },
+      "control": [
+        {
+          "report": {
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -0.0017807469986479418,
+            "workToleranceJ": 9.518320594676678e-07
+          },
+          "energy": {
+            "membraneJ": 4.609673757996832e-27,
+            "bendingJ": 1.7454698854611588e-30,
+            "kineticJ": 0.0017807469986537406,
+            "gravityJ": 31.935512994329834,
+            "totalJ": 31.93729374132849
+          },
+          "force": 0,
+          "touches": {}
+        },
+        {
+          "report": {
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -0.0017982523717030574,
+            "workToleranceJ": 9.517787282211375e-07
+          },
+          "energy": {
+            "membraneJ": 8.832364487122766e-27,
+            "bendingJ": 1.701807154742281e-30,
+            "kineticJ": 0.007087934014739782,
+            "gravityJ": 31.928407554942048,
+            "totalJ": 31.93549548895679
+          },
+          "force": 0,
+          "touches": {}
+        }
+      ],
+      "dispatch": [
+        {
+          "attempts": 1,
+          "faults": 0,
+          "fallbacks": 0
+        },
+        {
+          "attempts": 1,
+          "faults": 0,
+          "fallbacks": 0
+        }
+      ]
+    },
+    {
+      "free": false,
+      "errors": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0
+      },
+      "control": [
+        {
+          "error": "Unresolved cloth energy",
+          "energy": {
+            "membraneJ": 0.008567721481344444,
+            "bendingJ": 0.00012993339291320077,
+            "kineticJ": 0,
+            "gravityJ": 11.048196076781823,
+            "totalJ": 11.05689373165608
+          },
+          "touches": {
+            "mattress": 46
+          }
+        },
+        {
+          "error": "Unresolved cloth energy",
+          "energy": {
+            "membraneJ": 0.008567721481344444,
+            "bendingJ": 0.00012993339291320077,
+            "kineticJ": 0,
+            "gravityJ": 11.048196076781823,
+            "totalJ": 11.05689373165608
+          },
+          "touches": {
+            "mattress": 46
+          }
+        }
+      ],
+      "dispatch": [
+        {
+          "attempts": 78,
+          "faults": 0,
+          "fallbacks": 0
+        },
+        {
+          "attempts": 78,
+          "faults": 0,
+          "fallbacks": 0
+        }
+      ]
+    }
+  ]
+}

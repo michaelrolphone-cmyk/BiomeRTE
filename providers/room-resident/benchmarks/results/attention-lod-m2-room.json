@@ -1,0 +1,1807 @@
+{
+  "source": "c451c3b509f50632da1d504e0a93acbfaccc7eb3",
+  "runs": [
+    {
+      "platform": "darwin",
+      "cpu": "Apple M2",
+      "engine": "portable",
+      "count": 3,
+      "interval": 0.022222222222222223,
+      "subdivision": 1,
+      "supports": "authored rigid Room + saved arms",
+      "source": "persisted Float64 quilt",
+      "seq": 177323,
+      "quiltHash": "9d08760b525576077fd9c61b8dcee621cd2b5ada6809d03f168e92d823e3f106",
+      "cutHash": "b72f729e831c7f63a4b98861db19434e0f329e9f621710418448de1590946c5f",
+      "scope": "Wall measured per physical interval including failed attempts, topology, attention and numerical adoption. Independent audits, initial setup and rendering excluded. Mechanical grip fixture is a prescribed load.",
+      "results": [
+        {
+          "kind": "passive",
+          "policy": {
+            "mode": "full"
+          },
+          "accepted": 3,
+          "warmAccepted": 2,
+          "acceptedSeconds": 0.06666666666666667,
+          "warmAcceptedPerS": 0.05510352419105249,
+          "warmMedianMs": 17913.887375,
+          "matched": 3,
+          "warmMs": 36295.319208,
+          "peakPositionErrorM": 0,
+          "peakSolidDeficitM": 5.173021559723434e-11,
+          "peakGripErrorM": 0,
+          "peakStrain": 0.1273232812698495,
+          "peakMassErrorKg": 0,
+          "peakTransferErrorNs": 0,
+          "properCrossings": 0,
+          "coplanarOverlaps": 0,
+          "netWorkResidualJ": -0.0032912982145414382,
+          "warmStages": {
+            "prepareMs": 0,
+            "validationMs": 0,
+            "discardedMs": 0
+          },
+          "warmProfile": {
+            "membraneMs": 0,
+            "bendingMs": 0,
+            "contactMs": 0,
+            "gripSeamMs": 0,
+            "orderedPairs": 0,
+            "candidatePairs": 0,
+            "capsuleMs": 0,
+            "rigidMs": 0,
+            "selfMs": 0,
+            "refitMs": 0,
+            "energyMs": 2.122125000005326,
+            "trials": 5705,
+            "sweeps": 50286,
+            "rewinds": 0,
+            "assemblyMs": 0,
+            "predictorMs": 0,
+            "faceGradientMs": 0,
+            "hingeGradientMs": 0,
+            "directionMs": 0,
+            "lineSearchMs": 0,
+            "lineAccepted": 0,
+            "lineEvaluations": 0,
+            "historyMs": 0,
+            "endpointMs": 0.0026659999930416234,
+            "deviceTrialMs": 36240.240625000006
+          },
+          "nativeIncludingCold": {
+            "uploads": 1,
+            "attempts": 8666,
+            "deviceIntervals": 0,
+            "portableIntervals": 3,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 0,
+            "linkCount": 0,
+            "callBytes": 2642828,
+            "replyBytes": 5989544,
+            "peakBufferBytes": 3510456,
+            "kernelMs": 51696.47544699994,
+            "boundaryMs": 52806.71012499999,
+            "setupMs": 10.147084000000063,
+            "writeMs": 7.844002000012551,
+            "readMs": 52403.62074599983,
+            "readBuffers": 4163,
+            "contextSwitches": 1,
+            "nativeContactOrderInitializations": 1,
+            "nativeObservationCompactions": 2541,
+            "nativeOuterAttempts": 6,
+            "nativeOuterSweeps": 77688,
+            "nativeOuterRejected": 3,
+            "nativeOuterProposals": 3,
+            "residentContexts": 1,
+            "startupExclusiveMs": -0.0135,
+            "orchestrationExclusiveMs": 629.8582400034143,
+            "inputExclusiveMs": 127.56016699999998,
+            "setupExclusiveMs": 0.16654700000000036,
+            "prepareExclusiveMs": 0.5206220000000011,
+            "allocationExclusiveMs": 0.138788,
+            "uploadExclusiveMs": 1.393295000000065,
+            "downloadExclusiveMs": 34.71735600000402,
+            "copyExclusiveMs": 102.48485799999314,
+            "solveExclusiveMs": 51583.53586199996,
+            "outputExclusiveMs": 249.69389000000285
+          },
+          "rows": [
+            {
+              "ms": 16671.659708,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            },
+            {
+              "ms": 18381.431833,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            },
+            {
+              "ms": 17913.887375,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            }
+          ]
+        },
+        {
+          "kind": "passive",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.214
+          },
+          "accepted": 3,
+          "warmAccepted": 2,
+          "acceptedSeconds": 0.06666666666666667,
+          "warmAcceptedPerS": 0.05863957097049141,
+          "warmMedianMs": 16935.579583,
+          "matched": 3,
+          "warmMs": 34106.66154100001,
+          "peakPositionErrorM": 0,
+          "peakSolidDeficitM": 5.173021559723434e-11,
+          "peakGripErrorM": 0,
+          "peakStrain": 0.1273232812698495,
+          "peakMassErrorKg": 0,
+          "peakTransferErrorNs": 0,
+          "properCrossings": 0,
+          "coplanarOverlaps": 0,
+          "netWorkResidualJ": -0.0032912982145414382,
+          "warmStages": {
+            "prepareMs": 16.691749999998137,
+            "validationMs": 0,
+            "discardedMs": 0
+          },
+          "warmProfile": {
+            "membraneMs": 0,
+            "bendingMs": 0,
+            "contactMs": 0,
+            "gripSeamMs": 0,
+            "orderedPairs": 0,
+            "candidatePairs": 0,
+            "capsuleMs": 0,
+            "rigidMs": 0,
+            "selfMs": 0,
+            "refitMs": 0,
+            "energyMs": 9.73158299998613,
+            "trials": 5705,
+            "sweeps": 50286,
+            "rewinds": 0,
+            "assemblyMs": 0,
+            "predictorMs": 0,
+            "faceGradientMs": 0,
+            "hingeGradientMs": 0,
+            "directionMs": 0,
+            "lineSearchMs": 0,
+            "lineAccepted": 0,
+            "lineEvaluations": 0,
+            "historyMs": 0,
+            "endpointMs": 0.002207999990787357,
+            "deviceTrialMs": 34012.11179099999
+          },
+          "nativeIncludingCold": {
+            "uploads": 1,
+            "attempts": 8666,
+            "deviceIntervals": 0,
+            "portableIntervals": 3,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 0,
+            "linkCount": 0,
+            "callBytes": 2642828,
+            "replyBytes": 5989544,
+            "peakBufferBytes": 0,
+            "kernelMs": 50427.22467500003,
+            "boundaryMs": 51483.44095900001,
+            "setupMs": 12.019666000000143,
+            "writeMs": 11.63533100001223,
+            "readMs": 51266.96776700009,
+            "readBuffers": 4163,
+            "contextSwitches": 0,
+            "nativeContactOrderInitializations": 1,
+            "nativeObservationCompactions": 2541,
+            "nativeOuterAttempts": 6,
+            "nativeOuterSweeps": 77688,
+            "nativeOuterRejected": 3,
+            "nativeOuterProposals": 3,
+            "residentContexts": 0,
+            "startupExclusiveMs": 0,
+            "orchestrationExclusiveMs": 690.7034300021791,
+            "inputExclusiveMs": 42.52220399999999,
+            "setupExclusiveMs": 0.06562300000000176,
+            "prepareExclusiveMs": 0.9524180000000011,
+            "allocationExclusiveMs": 0.26588099999999953,
+            "uploadExclusiveMs": 1.2212850000000306,
+            "downloadExclusiveMs": 40.41429100000334,
+            "copyExclusiveMs": 108.62362999999347,
+            "solveExclusiveMs": 50393.71034799993,
+            "outputExclusiveMs": 167.86922399999136
+          },
+          "rows": [
+            {
+              "ms": 17515.110667000008,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            },
+            {
+              "ms": 17171.08195800001,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            },
+            {
+              "ms": 16935.579583,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "platform": "darwin",
+      "cpu": "Apple M2",
+      "engine": "portable",
+      "count": 3,
+      "interval": 0.022222222222222223,
+      "subdivision": 1,
+      "supports": "authored rigid Room + saved arms",
+      "source": "persisted Float64 quilt",
+      "seq": 177323,
+      "quiltHash": "9d08760b525576077fd9c61b8dcee621cd2b5ada6809d03f168e92d823e3f106",
+      "cutHash": "b72f729e831c7f63a4b98861db19434e0f329e9f621710418448de1590946c5f",
+      "scope": "Wall measured per physical interval including failed attempts, topology, attention and numerical adoption. Independent audits, initial setup and rendering excluded. Mechanical grip fixture is a prescribed load.",
+      "results": [
+        {
+          "kind": "moving",
+          "policy": {
+            "mode": "full"
+          },
+          "accepted": 3,
+          "warmAccepted": 2,
+          "acceptedSeconds": 0.06666666666666667,
+          "warmAcceptedPerS": 0.09906809185110854,
+          "warmMedianMs": 9359.541666000001,
+          "matched": 3,
+          "warmMs": 20188.134874000003,
+          "peakPositionErrorM": 0,
+          "peakSolidDeficitM": 6.938893903907228e-17,
+          "peakGripErrorM": 0,
+          "peakStrain": 0.14179221409576703,
+          "peakMassErrorKg": 0,
+          "peakTransferErrorNs": 0,
+          "properCrossings": 0,
+          "coplanarOverlaps": 0,
+          "netWorkResidualJ": -0.007307757764497991,
+          "warmStages": {
+            "prepareMs": 0,
+            "validationMs": 0,
+            "discardedMs": 0
+          },
+          "warmProfile": {
+            "membraneMs": 0,
+            "bendingMs": 0,
+            "contactMs": 0,
+            "gripSeamMs": 0,
+            "orderedPairs": 0,
+            "candidatePairs": 0,
+            "capsuleMs": 0,
+            "rigidMs": 0,
+            "selfMs": 0,
+            "refitMs": 0,
+            "energyMs": 1.574415000002773,
+            "trials": 3459,
+            "sweeps": 30846,
+            "rewinds": 0,
+            "assemblyMs": 0,
+            "predictorMs": 0,
+            "faceGradientMs": 0,
+            "hingeGradientMs": 0,
+            "directionMs": 0,
+            "lineSearchMs": 0,
+            "lineAccepted": 0,
+            "lineEvaluations": 0,
+            "historyMs": 0,
+            "endpointMs": 0.016416999998909887,
+            "deviceTrialMs": 20135.924458
+          },
+          "nativeIncludingCold": {
+            "uploads": 1,
+            "attempts": 5436,
+            "deviceIntervals": 0,
+            "portableIntervals": 3,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 0,
+            "linkCount": 0,
+            "callBytes": 2642828,
+            "replyBytes": 2878452,
+            "peakBufferBytes": 3510376,
+            "kernelMs": 30400.754318000018,
+            "boundaryMs": 31085.267708999996,
+            "setupMs": 7.080290999999988,
+            "writeMs": 6.044914999994944,
+            "readMs": 30927.202990000085,
+            "readBuffers": 2549,
+            "contextSwitches": 1,
+            "nativeContactOrderInitializations": 1,
+            "nativeObservationCompactions": 1690,
+            "nativeOuterAttempts": 6,
+            "nativeOuterSweeps": 48210,
+            "nativeOuterRejected": 3,
+            "nativeOuterProposals": 3,
+            "residentContexts": 1,
+            "startupExclusiveMs": -0.015375,
+            "orchestrationExclusiveMs": 453.52264500122317,
+            "inputExclusiveMs": 45.69387300000002,
+            "setupExclusiveMs": 0.09612500000000021,
+            "prepareExclusiveMs": 0.6164160000000001,
+            "allocationExclusiveMs": 0.25846499999999956,
+            "uploadExclusiveMs": 1.0955080000000013,
+            "downloadExclusiveMs": 24.380675000001823,
+            "copyExclusiveMs": 64.07979399999526,
+            "solveExclusiveMs": 30366.989519000068,
+            "outputExclusiveMs": 89.94431399999776
+          },
+          "rows": [
+            {
+              "ms": 10984.365792,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            },
+            {
+              "ms": 9359.541666000001,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            },
+            {
+              "ms": 10828.593208000002,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            }
+          ]
+        },
+        {
+          "kind": "moving",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.214
+          },
+          "accepted": 3,
+          "warmAccepted": 2,
+          "acceptedSeconds": 0.06666666666666667,
+          "warmAcceptedPerS": 0.11375744152437382,
+          "warmMedianMs": 8268.841375000004,
+          "matched": 3,
+          "warmMs": 17581.26741600001,
+          "peakPositionErrorM": 0,
+          "peakSolidDeficitM": 6.938893903907228e-17,
+          "peakGripErrorM": 0,
+          "peakStrain": 0.14179221409576703,
+          "peakMassErrorKg": 0,
+          "peakTransferErrorNs": 0,
+          "properCrossings": 0,
+          "coplanarOverlaps": 0,
+          "netWorkResidualJ": -0.007307757764497991,
+          "warmStages": {
+            "prepareMs": 6.196416999999201,
+            "validationMs": 0,
+            "discardedMs": 0
+          },
+          "warmProfile": {
+            "membraneMs": 0,
+            "bendingMs": 0,
+            "contactMs": 0,
+            "gripSeamMs": 0,
+            "orderedPairs": 0,
+            "candidatePairs": 0,
+            "capsuleMs": 0,
+            "rigidMs": 0,
+            "selfMs": 0,
+            "refitMs": 0,
+            "energyMs": 1.5413730000000214,
+            "trials": 3459,
+            "sweeps": 30846,
+            "rewinds": 0,
+            "assemblyMs": 0,
+            "predictorMs": 0,
+            "faceGradientMs": 0,
+            "hingeGradientMs": 0,
+            "directionMs": 0,
+            "lineSearchMs": 0,
+            "lineAccepted": 0,
+            "lineEvaluations": 0,
+            "historyMs": 0,
+            "endpointMs": 0.003749999996216502,
+            "deviceTrialMs": 17544.582291000006
+          },
+          "nativeIncludingCold": {
+            "uploads": 1,
+            "attempts": 5436,
+            "deviceIntervals": 0,
+            "portableIntervals": 3,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 0,
+            "linkCount": 0,
+            "callBytes": 2642828,
+            "replyBytes": 2878452,
+            "peakBufferBytes": 0,
+            "kernelMs": 27368.640242999998,
+            "boundaryMs": 28013.46391699999,
+            "setupMs": 167.61070799999652,
+            "writeMs": 72.72158499999568,
+            "readMs": 27756.97581999967,
+            "readBuffers": 2549,
+            "contextSwitches": 0,
+            "nativeContactOrderInitializations": 1,
+            "nativeObservationCompactions": 1690,
+            "nativeOuterAttempts": 6,
+            "nativeOuterSweeps": 48210,
+            "nativeOuterRejected": 3,
+            "nativeOuterProposals": 3,
+            "residentContexts": 0,
+            "startupExclusiveMs": 0,
+            "orchestrationExclusiveMs": 326.9487860003273,
+            "inputExclusiveMs": 96.38937599999998,
+            "setupExclusiveMs": 0.07845900000000494,
+            "prepareExclusiveMs": 0.3929600000000001,
+            "allocationExclusiveMs": 1.754008,
+            "uploadExclusiveMs": 0.9504059999999391,
+            "downloadExclusiveMs": 17.841111000001323,
+            "copyExclusiveMs": 51.030009999996004,
+            "solveExclusiveMs": 27342.97165799994,
+            "outputExclusiveMs": 25.36030800000045
+          },
+          "rows": [
+            {
+              "ms": 10664.244875,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            },
+            {
+              "ms": 8268.841375000004,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            },
+            {
+              "ms": 9312.426041000006,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            }
+          ]
+        },
+        {
+          "kind": "grip",
+          "policy": {
+            "mode": "full"
+          },
+          "accepted": 3,
+          "warmAccepted": 2,
+          "acceptedSeconds": 0.06666666666666667,
+          "warmAcceptedPerS": 0.07511874230774147,
+          "warmMedianMs": 13063.26741700001,
+          "matched": 3,
+          "warmMs": 26624.513917000004,
+          "peakPositionErrorM": 0,
+          "peakSolidDeficitM": 2.7755575615628914e-17,
+          "peakGripErrorM": 0.00011833534794174719,
+          "peakStrain": 0.12748251535034782,
+          "peakMassErrorKg": 0,
+          "peakTransferErrorNs": 0,
+          "properCrossings": 0,
+          "coplanarOverlaps": 0,
+          "netWorkResidualJ": -0.003366401721569468,
+          "warmStages": {
+            "prepareMs": 0,
+            "validationMs": 0,
+            "discardedMs": 0
+          },
+          "warmProfile": {
+            "membraneMs": 0,
+            "bendingMs": 0,
+            "contactMs": 0,
+            "gripSeamMs": 0,
+            "orderedPairs": 0,
+            "candidatePairs": 0,
+            "capsuleMs": 0,
+            "rigidMs": 0,
+            "selfMs": 0,
+            "refitMs": 0,
+            "energyMs": 1.3208310000045458,
+            "trials": 5542,
+            "sweeps": 48756,
+            "rewinds": 0,
+            "assemblyMs": 0,
+            "predictorMs": 0,
+            "faceGradientMs": 0,
+            "hingeGradientMs": 0,
+            "directionMs": 0,
+            "lineSearchMs": 0,
+            "lineAccepted": 0,
+            "lineEvaluations": 0,
+            "historyMs": 0,
+            "endpointMs": 0.0016250000044237822,
+            "deviceTrialMs": 26600.568083000006
+          },
+          "nativeIncludingCold": {
+            "uploads": 1,
+            "attempts": 8479,
+            "deviceIntervals": 0,
+            "portableIntervals": 3,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 0,
+            "linkCount": 8479,
+            "callBytes": 2644124,
+            "replyBytes": 5825604,
+            "peakBufferBytes": 476,
+            "kernelMs": 40103.92391600005,
+            "boundaryMs": 40681.700583999984,
+            "setupMs": 6.574165999998513,
+            "writeMs": 2.4075830000219867,
+            "readMs": 40590.53101299996,
+            "readBuffers": 4065,
+            "contextSwitches": 0,
+            "nativeContactOrderInitializations": 1,
+            "nativeObservationCompactions": 2495,
+            "nativeOuterAttempts": 6,
+            "nativeOuterSweeps": 76002,
+            "nativeOuterRejected": 3,
+            "nativeOuterProposals": 3,
+            "residentContexts": 0,
+            "startupExclusiveMs": 0,
+            "orchestrationExclusiveMs": 399.3958570023966,
+            "inputExclusiveMs": 25.208712999999996,
+            "setupExclusiveMs": 0.08770800000000034,
+            "prepareExclusiveMs": 0.3598710000000003,
+            "allocationExclusiveMs": 0.10799600000000004,
+            "uploadExclusiveMs": 1.4123920000001835,
+            "downloadExclusiveMs": 23.215267000002857,
+            "copyExclusiveMs": 73.73743299998918,
+            "solveExclusiveMs": 40081.11615000015,
+            "outputExclusiveMs": 58.15332299999974
+          },
+          "rows": [
+            {
+              "ms": 14101.510083000001,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            },
+            {
+              "ms": 13561.246499999994,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            },
+            {
+              "ms": 13063.26741700001,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            }
+          ]
+        },
+        {
+          "kind": "grip",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.214
+          },
+          "accepted": 3,
+          "warmAccepted": 2,
+          "acceptedSeconds": 0.06666666666666667,
+          "warmAcceptedPerS": 0.07590504322737657,
+          "warmMedianMs": 13015.82970799999,
+          "matched": 3,
+          "warmMs": 26348.710374999995,
+          "peakPositionErrorM": 0,
+          "peakSolidDeficitM": 2.7755575615628914e-17,
+          "peakGripErrorM": 0.00011833534794174719,
+          "peakStrain": 0.12748251535034782,
+          "peakMassErrorKg": 0,
+          "peakTransferErrorNs": 0,
+          "properCrossings": 0,
+          "coplanarOverlaps": 0,
+          "netWorkResidualJ": -0.003366401721569468,
+          "warmStages": {
+            "prepareMs": 5.888457999986713,
+            "validationMs": 0,
+            "discardedMs": 0
+          },
+          "warmProfile": {
+            "membraneMs": 0,
+            "bendingMs": 0,
+            "contactMs": 0,
+            "gripSeamMs": 0,
+            "orderedPairs": 0,
+            "candidatePairs": 0,
+            "capsuleMs": 0,
+            "rigidMs": 0,
+            "selfMs": 0,
+            "refitMs": 0,
+            "energyMs": 1.2696260000375332,
+            "trials": 5542,
+            "sweeps": 48756,
+            "rewinds": 0,
+            "assemblyMs": 0,
+            "predictorMs": 0,
+            "faceGradientMs": 0,
+            "hingeGradientMs": 0,
+            "directionMs": 0,
+            "lineSearchMs": 0,
+            "lineAccepted": 0,
+            "lineEvaluations": 0,
+            "historyMs": 0,
+            "endpointMs": 0.0005829999718116596,
+            "deviceTrialMs": 26313.03245900001
+          },
+          "nativeIncludingCold": {
+            "uploads": 1,
+            "attempts": 8479,
+            "deviceIntervals": 0,
+            "portableIntervals": 3,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 0,
+            "linkCount": 8479,
+            "callBytes": 2644124,
+            "replyBytes": 5825604,
+            "peakBufferBytes": 0,
+            "kernelMs": 39582.94595499999,
+            "boundaryMs": 40196.112873999984,
+            "setupMs": 6.81708300000173,
+            "writeMs": 2.3815010000253096,
+            "readMs": 40105.764796999516,
+            "readBuffers": 4065,
+            "contextSwitches": 0,
+            "nativeContactOrderInitializations": 1,
+            "nativeObservationCompactions": 2495,
+            "nativeOuterAttempts": 6,
+            "nativeOuterSweeps": 76002,
+            "nativeOuterRejected": 3,
+            "nativeOuterProposals": 3,
+            "residentContexts": 0,
+            "startupExclusiveMs": 0,
+            "orchestrationExclusiveMs": 439.63108200262775,
+            "inputExclusiveMs": 21.292331000000004,
+            "setupExclusiveMs": 0.10037800000000008,
+            "prepareExclusiveMs": 0.3417100000000002,
+            "allocationExclusiveMs": 0.11695400000000004,
+            "uploadExclusiveMs": 0.8485529999999277,
+            "downloadExclusiveMs": 25.86141100000287,
+            "copyExclusiveMs": 123.41791699998845,
+            "solveExclusiveMs": 39505.893676999905,
+            "outputExclusiveMs": 57.79403000000051
+          },
+          "rows": [
+            {
+              "ms": 13907.564374999987,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            },
+            {
+              "ms": 13332.880667000005,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            },
+            {
+              "ms": 13015.82970799999,
+              "accepted": true,
+              "faces": [
+                576
+              ],
+              "source": [
+                576
+              ],
+              "fallback": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "platform": "darwin",
+      "cpu": "Apple M2",
+      "engine": "portable",
+      "count": 12,
+      "interval": 0.022222222222222223,
+      "subdivision": 1,
+      "supports": "catalogue + saved arms",
+      "source": "authored quilt",
+      "quiltHash": null,
+      "cutHash": "b72f729e831c7f63a4b98861db19434e0f329e9f621710418448de1590946c5f",
+      "scope": "Wall measured per physical interval including failed attempts, topology, attention and numerical adoption. Independent audits, initial setup and rendering excluded. Mechanical grip fixture is a prescribed load.",
+      "results": [
+        {
+          "kind": "construction",
+          "policy": {
+            "mode": "full"
+          },
+          "accepted": 12,
+          "warmAccepted": 11,
+          "acceptedSeconds": 0.26666666666666666,
+          "warmAcceptedPerS": 307.78236954875024,
+          "warmMedianMs": 2.081958000000043,
+          "matched": 12,
+          "warmMs": 35.73953900000009,
+          "peakPositionErrorM": 0,
+          "peakSolidDeficitM": 0,
+          "peakGripErrorM": 0,
+          "peakStrain": 0.5450324803245454,
+          "peakMassErrorKg": 8.673617379884035e-19,
+          "peakTransferErrorNs": 0,
+          "properCrossings": 1,
+          "coplanarOverlaps": 2,
+          "netWorkResidualJ": -9.675360236680277,
+          "warmStages": {
+            "prepareMs": 0,
+            "validationMs": 0,
+            "discardedMs": 0
+          },
+          "warmProfile": {
+            "membraneMs": 0,
+            "bendingMs": 0,
+            "contactMs": 0,
+            "gripSeamMs": 0,
+            "orderedPairs": 0,
+            "candidatePairs": 0,
+            "capsuleMs": 0,
+            "rigidMs": 0,
+            "selfMs": 0,
+            "refitMs": 0,
+            "energyMs": 1.292750000000126,
+            "trials": 11,
+            "sweeps": 66,
+            "rewinds": 0,
+            "assemblyMs": 0,
+            "predictorMs": 0,
+            "faceGradientMs": 0,
+            "hingeGradientMs": 0,
+            "directionMs": 0,
+            "lineSearchMs": 0,
+            "lineAccepted": 0,
+            "lineEvaluations": 0,
+            "historyMs": 0,
+            "endpointMs": 0.014917000000025382,
+            "deviceTrialMs": 21.78199999999981
+          },
+          "nativeIncludingCold": {
+            "uploads": 3,
+            "attempts": 12,
+            "deviceIntervals": 0,
+            "portableIntervals": 12,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 0,
+            "linkCount": 12,
+            "callBytes": 118688,
+            "replyBytes": 134400,
+            "peakBufferBytes": 611464,
+            "kernelMs": 15.157081000000002,
+            "boundaryMs": 30.83228899999989,
+            "setupMs": 6.533834000000013,
+            "writeMs": 0.8715889999998012,
+            "readMs": 11.0640870000002,
+            "readBuffers": 258,
+            "contextSwitches": 2,
+            "nativeContactOrderInitializations": 8,
+            "nativeObservationCompactions": 36,
+            "nativeOuterAttempts": 12,
+            "nativeOuterSweeps": 72,
+            "coupledAttempts": 12,
+            "nativeOuterProposals": 12,
+            "coupledOuterProposals": 12,
+            "residentContexts": 1,
+            "contextReleases": 1,
+            "startupExclusiveMs": -0.005666,
+            "orchestrationExclusiveMs": 0.48798099999999206,
+            "inputExclusiveMs": 7.480036999999992,
+            "setupExclusiveMs": 0.08898999999999997,
+            "prepareExclusiveMs": 0.07958500000000003,
+            "allocationExclusiveMs": 0.15692299999999915,
+            "uploadExclusiveMs": 0.02016700000000001,
+            "downloadExclusiveMs": 0.019248000000000015,
+            "copyExclusiveMs": 0.054546000000000046,
+            "solveExclusiveMs": 9.417134999999996,
+            "outputExclusiveMs": 0.16072199999999912
+          },
+          "rows": [
+            {
+              "seq": 517,
+              "stroke": true,
+              "ms": 17.54345900000004,
+              "accepted": true,
+              "faces": [
+                17,
+                17
+              ],
+              "source": [
+                17,
+                17
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 518,
+              "stroke": false,
+              "ms": 2.304042000000038,
+              "accepted": true,
+              "faces": [
+                17,
+                17
+              ],
+              "source": [
+                17,
+                17
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 519,
+              "stroke": false,
+              "ms": 1.884916999999973,
+              "accepted": true,
+              "faces": [
+                17,
+                17
+              ],
+              "source": [
+                17,
+                17
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 520,
+              "stroke": true,
+              "ms": 6.19079099999999,
+              "accepted": true,
+              "faces": [
+                25,
+                25
+              ],
+              "source": [
+                25,
+                25
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 521,
+              "stroke": false,
+              "ms": 2.0176660000000197,
+              "accepted": true,
+              "faces": [
+                25,
+                25
+              ],
+              "source": [
+                25,
+                25
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 522,
+              "stroke": false,
+              "ms": 1.9230000000000018,
+              "accepted": true,
+              "faces": [
+                25,
+                25
+              ],
+              "source": [
+                25,
+                25
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 523,
+              "stroke": true,
+              "ms": 9.384957999999983,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": [],
+              "intersections": {
+                "cloth-4/cloth-7": {
+                  "proper": 0,
+                  "boundary": 0,
+                  "coplanar": 1,
+                  "pairs": 1
+                },
+                "cloth-5/cloth-8": {
+                  "proper": 1,
+                  "boundary": 0,
+                  "coplanar": 0,
+                  "pairs": 1
+                }
+              }
+            },
+            {
+              "seq": 524,
+              "stroke": false,
+              "ms": 3.401875000000018,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": [],
+              "intersections": {
+                "cloth-4/cloth-7": {
+                  "proper": 0,
+                  "boundary": 0,
+                  "coplanar": 1,
+                  "pairs": 1
+                }
+              }
+            },
+            {
+              "seq": 525,
+              "stroke": false,
+              "ms": 2.8436660000000415,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 526,
+              "stroke": false,
+              "ms": 2.081958000000043,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 527,
+              "stroke": false,
+              "ms": 1.7840830000000096,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 528,
+              "stroke": false,
+              "ms": 1.9225829999999746,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": []
+            }
+          ]
+        },
+        {
+          "kind": "construction",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.06
+          },
+          "accepted": 12,
+          "warmAccepted": 11,
+          "acceptedSeconds": 0.26666666666666666,
+          "warmAcceptedPerS": 497.0216654454988,
+          "warmMedianMs": 1.5749159999999733,
+          "matched": 12,
+          "warmMs": 22.13183200000003,
+          "peakPositionErrorM": 0,
+          "peakSolidDeficitM": 0,
+          "peakGripErrorM": 0,
+          "peakStrain": 0.5450324803245454,
+          "peakMassErrorKg": 8.673617379884035e-19,
+          "peakTransferErrorNs": 0,
+          "properCrossings": 1,
+          "coplanarOverlaps": 2,
+          "netWorkResidualJ": -9.675360236680277,
+          "warmStages": {
+            "prepareMs": 0.5113770000000386,
+            "validationMs": 0,
+            "discardedMs": 0
+          },
+          "warmProfile": {
+            "membraneMs": 0,
+            "bendingMs": 0,
+            "contactMs": 0,
+            "gripSeamMs": 0,
+            "orderedPairs": 0,
+            "candidatePairs": 0,
+            "capsuleMs": 0,
+            "rigidMs": 0,
+            "selfMs": 0,
+            "refitMs": 0,
+            "energyMs": 0.3492499999999268,
+            "trials": 11,
+            "sweeps": 66,
+            "rewinds": 0,
+            "assemblyMs": 0,
+            "predictorMs": 0,
+            "faceGradientMs": 0,
+            "hingeGradientMs": 0,
+            "directionMs": 0,
+            "lineSearchMs": 0,
+            "lineAccepted": 0,
+            "lineEvaluations": 0,
+            "historyMs": 0,
+            "endpointMs": 0.005249000000105752,
+            "deviceTrialMs": 15.824625000000083
+          },
+          "nativeIncludingCold": {
+            "uploads": 3,
+            "attempts": 12,
+            "deviceIntervals": 0,
+            "portableIntervals": 12,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 0,
+            "linkCount": 12,
+            "callBytes": 118760,
+            "replyBytes": 134400,
+            "peakBufferBytes": 0,
+            "kernelMs": 11.258793999999998,
+            "boundaryMs": 17.792165000000125,
+            "setupMs": 1.4501240000000735,
+            "writeMs": 0.476625999999726,
+            "readMs": 10.970827999999585,
+            "readBuffers": 258,
+            "contextSwitches": 2,
+            "nativeContactOrderInitializations": 8,
+            "nativeObservationCompactions": 36,
+            "nativeOuterAttempts": 12,
+            "nativeOuterSweeps": 72,
+            "coupledAttempts": 12,
+            "nativeOuterProposals": 12,
+            "coupledOuterProposals": 12,
+            "residentContexts": 0,
+            "contextReleases": 2,
+            "startupExclusiveMs": 0,
+            "orchestrationExclusiveMs": 0.3711989999999906,
+            "inputExclusiveMs": 2.5307900000000068,
+            "setupExclusiveMs": 0.058008999999999984,
+            "prepareExclusiveMs": 0.10141300000000002,
+            "allocationExclusiveMs": 0.11232400000000006,
+            "uploadExclusiveMs": 0.01796400000000002,
+            "downloadExclusiveMs": 0.014746000000000016,
+            "copyExclusiveMs": 0.07262600000000007,
+            "solveExclusiveMs": 9.605073,
+            "outputExclusiveMs": 0.13802399999999976
+          },
+          "rows": [
+            {
+              "seq": 517,
+              "stroke": true,
+              "ms": 3.8500000000000227,
+              "accepted": true,
+              "faces": [
+                17,
+                17
+              ],
+              "source": [
+                17,
+                17
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 518,
+              "stroke": false,
+              "ms": 1.4114170000000286,
+              "accepted": true,
+              "faces": [
+                17,
+                17
+              ],
+              "source": [
+                17,
+                17
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 519,
+              "stroke": false,
+              "ms": 1.0124160000000302,
+              "accepted": true,
+              "faces": [
+                17,
+                17
+              ],
+              "source": [
+                17,
+                17
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 520,
+              "stroke": true,
+              "ms": 2.87254200000001,
+              "accepted": true,
+              "faces": [
+                25,
+                25
+              ],
+              "source": [
+                25,
+                25
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 521,
+              "stroke": false,
+              "ms": 1.7347090000000094,
+              "accepted": true,
+              "faces": [
+                25,
+                25
+              ],
+              "source": [
+                25,
+                25
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 522,
+              "stroke": false,
+              "ms": 1.5749159999999733,
+              "accepted": true,
+              "faces": [
+                25,
+                25
+              ],
+              "source": [
+                25,
+                25
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 523,
+              "stroke": true,
+              "ms": 4.305624999999964,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": [],
+              "intersections": {
+                "cloth-4/cloth-7": {
+                  "proper": 0,
+                  "boundary": 0,
+                  "coplanar": 1,
+                  "pairs": 1
+                },
+                "cloth-5/cloth-8": {
+                  "proper": 1,
+                  "boundary": 0,
+                  "coplanar": 0,
+                  "pairs": 1
+                }
+              },
+              "sameHitsAndPositionsAsFull": true
+            },
+            {
+              "seq": 524,
+              "stroke": false,
+              "ms": 2.619416000000001,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": [],
+              "intersections": {
+                "cloth-4/cloth-7": {
+                  "proper": 0,
+                  "boundary": 0,
+                  "coplanar": 1,
+                  "pairs": 1
+                }
+              },
+              "sameHitsAndPositionsAsFull": true
+            },
+            {
+              "seq": 525,
+              "stroke": false,
+              "ms": 2.137457999999981,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 526,
+              "stroke": false,
+              "ms": 1.5141250000000355,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 527,
+              "stroke": false,
+              "ms": 1.5055419999999913,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 528,
+              "stroke": false,
+              "ms": 1.4436660000000074,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": []
+            }
+          ]
+        },
+        {
+          "kind": "construction",
+          "policy": {
+            "mode": "adaptive",
+            "spacingM": 0.214
+          },
+          "accepted": 12,
+          "warmAccepted": 11,
+          "acceptedSeconds": 0.26666666666666666,
+          "warmAcceptedPerS": 391.2148647707143,
+          "warmMedianMs": 1.84212500000001,
+          "matched": 12,
+          "warmMs": 28.11754099999996,
+          "peakPositionErrorM": 0,
+          "peakSolidDeficitM": 0,
+          "peakGripErrorM": 0,
+          "peakStrain": 0.5450324803245454,
+          "peakMassErrorKg": 8.673617379884035e-19,
+          "peakTransferErrorNs": 0,
+          "properCrossings": 1,
+          "coplanarOverlaps": 2,
+          "netWorkResidualJ": -9.675360236680277,
+          "warmStages": {
+            "prepareMs": 0.8099979999999505,
+            "validationMs": 0,
+            "discardedMs": 0
+          },
+          "warmProfile": {
+            "membraneMs": 0,
+            "bendingMs": 0,
+            "contactMs": 0,
+            "gripSeamMs": 0,
+            "orderedPairs": 0,
+            "candidatePairs": 0,
+            "capsuleMs": 0,
+            "rigidMs": 0,
+            "selfMs": 0,
+            "refitMs": 0,
+            "energyMs": 0.4957070000000954,
+            "trials": 11,
+            "sweeps": 66,
+            "rewinds": 0,
+            "assemblyMs": 0,
+            "predictorMs": 0,
+            "faceGradientMs": 0,
+            "hingeGradientMs": 0,
+            "directionMs": 0,
+            "lineSearchMs": 0,
+            "lineAccepted": 0,
+            "lineEvaluations": 0,
+            "historyMs": 0,
+            "endpointMs": 0.005250999999987016,
+            "deviceTrialMs": 19.251375000000053
+          },
+          "nativeIncludingCold": {
+            "uploads": 3,
+            "attempts": 12,
+            "deviceIntervals": 0,
+            "portableIntervals": 12,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 0,
+            "linkCount": 12,
+            "callBytes": 118760,
+            "replyBytes": 134400,
+            "peakBufferBytes": 0,
+            "kernelMs": 12.557247999999987,
+            "boundaryMs": 21.22295700000012,
+            "setupMs": 2.178831999999943,
+            "writeMs": 1.6820829999996931,
+            "readMs": 12.200412999999799,
+            "readBuffers": 258,
+            "contextSwitches": 2,
+            "nativeContactOrderInitializations": 8,
+            "nativeObservationCompactions": 36,
+            "nativeOuterAttempts": 12,
+            "nativeOuterSweeps": 72,
+            "coupledAttempts": 12,
+            "nativeOuterProposals": 12,
+            "coupledOuterProposals": 12,
+            "residentContexts": 0,
+            "contextReleases": 2,
+            "startupExclusiveMs": 0,
+            "orchestrationExclusiveMs": 0.4924069999999881,
+            "inputExclusiveMs": 4.089500000000009,
+            "setupExclusiveMs": 0.099923,
+            "prepareExclusiveMs": 0.10415700000000004,
+            "allocationExclusiveMs": 0.23100599999999874,
+            "uploadExclusiveMs": 0.02308600000000002,
+            "downloadExclusiveMs": 0.019410000000000018,
+            "copyExclusiveMs": 0.06530500000000007,
+            "solveExclusiveMs": 10.421452000000002,
+            "outputExclusiveMs": 0.20983799999999916
+          },
+          "rows": [
+            {
+              "seq": 517,
+              "stroke": true,
+              "ms": 2.9438749999999914,
+              "accepted": true,
+              "faces": [
+                17,
+                17
+              ],
+              "source": [
+                17,
+                17
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 518,
+              "stroke": false,
+              "ms": 1.607249999999965,
+              "accepted": true,
+              "faces": [
+                17,
+                17
+              ],
+              "source": [
+                17,
+                17
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 519,
+              "stroke": false,
+              "ms": 0.9777919999999654,
+              "accepted": true,
+              "faces": [
+                17,
+                17
+              ],
+              "source": [
+                17,
+                17
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 520,
+              "stroke": true,
+              "ms": 5.994083000000046,
+              "accepted": true,
+              "faces": [
+                25,
+                25
+              ],
+              "source": [
+                25,
+                25
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 521,
+              "stroke": false,
+              "ms": 1.507249999999999,
+              "accepted": true,
+              "faces": [
+                25,
+                25
+              ],
+              "source": [
+                25,
+                25
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 522,
+              "stroke": false,
+              "ms": 1.84212500000001,
+              "accepted": true,
+              "faces": [
+                25,
+                25
+              ],
+              "source": [
+                25,
+                25
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 523,
+              "stroke": true,
+              "ms": 4.737291999999968,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": [],
+              "intersections": {
+                "cloth-4/cloth-7": {
+                  "proper": 0,
+                  "boundary": 0,
+                  "coplanar": 1,
+                  "pairs": 1
+                },
+                "cloth-5/cloth-8": {
+                  "proper": 1,
+                  "boundary": 0,
+                  "coplanar": 0,
+                  "pairs": 1
+                }
+              },
+              "sameHitsAndPositionsAsFull": true
+            },
+            {
+              "seq": 524,
+              "stroke": false,
+              "ms": 3.7452499999999986,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": [],
+              "intersections": {
+                "cloth-4/cloth-7": {
+                  "proper": 0,
+                  "boundary": 0,
+                  "coplanar": 1,
+                  "pairs": 1
+                }
+              },
+              "sameHitsAndPositionsAsFull": true
+            },
+            {
+              "seq": 525,
+              "stroke": false,
+              "ms": 2.6750829999999723,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 526,
+              "stroke": false,
+              "ms": 1.7127080000000205,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 527,
+              "stroke": false,
+              "ms": 1.9340420000000336,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": []
+            },
+            {
+              "seq": 528,
+              "stroke": false,
+              "ms": 1.3846659999999815,
+              "accepted": true,
+              "faces": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "source": [
+                14,
+                12,
+                14,
+                12
+              ],
+              "fallback": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

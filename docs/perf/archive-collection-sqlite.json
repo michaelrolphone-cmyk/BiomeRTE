@@ -1,0 +1,36 @@
+{
+  "boundary": "Local in-memory SQLite; idle archive collection with no expired roots. Compares only the global orphan-membership delete in 4ebf781 with the bounded archive-root selection and indexed delete trigger. Pack scanning and Cloudflare service time are outside these measurements.",
+  "sqlite": "3.53.1",
+  "roots": 100,
+  "blocks_per_root": 4598,
+  "membership_rows": 459800,
+  "source_before": "4ebf781",
+  "old_membership_sweep": [
+    {
+      "elapsed_ms": 256.34,
+      "vm_steps_rounded_down_to_100": 6897000
+    },
+    {
+      "elapsed_ms": 153.52,
+      "vm_steps_rounded_down_to_100": 6897000
+    },
+    {
+      "elapsed_ms": 134.81,
+      "vm_steps_rounded_down_to_100": 6897000
+    }
+  ],
+  "bounded_root_cleanup": [
+    {
+      "elapsed_ms": 0.58,
+      "vm_steps_rounded_down_to_100": 2400
+    },
+    {
+      "elapsed_ms": 0.15,
+      "vm_steps_rounded_down_to_100": 2500
+    },
+    {
+      "elapsed_ms": 0.13,
+      "vm_steps_rounded_down_to_100": 2500
+    }
+  ]
+}

@@ -1,0 +1,205 @@
+{
+  "scope": "Mac arm64. Same 32-face release sequence and strict JS endpoint checks. Summary and final sequence's first warm frame from the run. No room-level throughput is implied.",
+  "dt": 0.004166666666666667,
+  "command": "python3.11 benchmarks/skin-release-profile.py --baseline-source ../actual",
+  "stagesOrder": [
+    "calls",
+    "inclusiveMs",
+    "exclusiveMs"
+  ],
+  "baseline": {
+    "native": "fb7aeafe82c4a27493d0ffeba39d73257683e92c",
+    "summary": {
+      "impactMs": [
+        30.750624999999957,
+        2.8886249999999336,
+        2.8155420000000504,
+        2.749000000000251
+      ],
+      "warmWallMs": 2420.963793,
+      "warmAttempts": 4,
+      "warmAccepted": 0,
+      "msPerAccepted": null,
+      "acceptedPerS": 0,
+      "simulatedSPerS": 0
+    },
+    "firstReleaseLastSequence": {
+      "trials": 2888,
+      "sweeps": 27912,
+      "raw": 0,
+      "unresolvedJ": 5.634726426639493e-9,
+      "nonzeroStages": {
+        "orchestration": [
+          3,
+          760.6033,
+          5.0643
+        ],
+        "input": [
+          17,
+          0.0087,
+          0.0087
+        ],
+        "prepare": [
+          1380,
+          0.6603,
+          0.6311
+        ],
+        "allocation": [
+          71,
+          0.0287,
+          0.0287
+        ],
+        "upload": [
+          5788,
+          0.1321,
+          0.1321
+        ],
+        "download": [
+          9235,
+          0.3068,
+          0.3068
+        ],
+        "copy": [
+          19407,
+          1.5941,
+          1.5941
+        ],
+        "solve": [
+          2888,
+          753.2603,
+          752.7311
+        ],
+        "output": [
+          1138,
+          0.1063,
+          0.1063
+        ]
+      }
+    }
+  },
+  "candidate": {
+    "native": "1df89056b23ec7c29012455f297439f3a6593b78",
+    "summary": {
+      "impactMs": [
+        20.664041999999995,
+        4.831082999999978,
+        2.3166249999999877,
+        1.536416000000031
+      ],
+      "warmWallMs": 16.18616499999996,
+      "warmAttempts": 8,
+      "warmAccepted": 8,
+      "msPerAccepted": 2.023270624999995,
+      "acceptedPerS": 494.24925545983376,
+      "simulatedSPerS": 2.0593718977493074
+    },
+    "firstReleaseLastSequence": {
+      "trials": 2,
+      "sweeps": 12,
+      "raw": 0,
+      "unresolvedJ": 0,
+      "nonzeroStages": {
+        "orchestration": [
+          2,
+          0.3428,
+          0.0045
+        ],
+        "input": [
+          12,
+          0.0388,
+          0.0388
+        ],
+        "prepare": [
+          1,
+          0.0278,
+          0.0099
+        ],
+        "allocation": [
+          22,
+          0.0063,
+          0.0063
+        ],
+        "upload": [
+          10,
+          0.0004,
+          0.0004
+        ],
+        "download": [
+          13,
+          0.0003,
+          0.0003
+        ],
+        "copy": [
+          14,
+          0.0017,
+          0.0017
+        ],
+        "solve": [
+          2,
+          0.2736,
+          0.0026
+        ],
+        "output": [
+          12,
+          0.0038,
+          0.0038
+        ],
+        "outerInterval": [
+          1,
+          0.2782,
+          0.002
+        ],
+        "trial": [
+          2,
+          0.2759,
+          0.0023
+        ],
+        "beginInterval": [
+          2,
+          0.0066,
+          0.006
+        ],
+        "descend": [
+          12,
+          0.0898,
+          0.0586
+        ],
+        "lineSearch": [
+          12,
+          0.0312,
+          0.0312
+        ],
+        "attachments": [
+          12,
+          0.0002,
+          0.0002
+        ],
+        "refitContact": [
+          12,
+          0.012,
+          0.012
+        ],
+        "solveContact": [
+          12,
+          0.1495,
+          0.1374
+        ],
+        "external": [
+          12,
+          0.0202,
+          0.0008
+        ],
+        "solveSkin": [
+          12,
+          0.0194,
+          0.0194
+        ],
+        "finishInterval": [
+          2,
+          0.0048,
+          0.0048
+        ]
+      }
+    }
+  }
+}

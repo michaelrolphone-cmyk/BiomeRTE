@@ -1,0 +1,46 @@
+{
+  "format": "managed-lease-history/1",
+  "seed": 712,
+  "operations": 10000,
+  "resources": 3,
+  "rounds": 834,
+  "call_counts": {
+    "cap.acquire 200": 985,
+    "cap.acquire 409": 3048,
+    "cap.invoke 200": 517,
+    "cap.invoke 409": 1472,
+    "cap.release 200": 983,
+    "cap.release 409": 1006,
+    "cap.renew 200": 1006,
+    "cap.renew 409": 983
+  },
+  "violations": 0,
+  "elapsed_s": 7.991,
+  "boundary": "ManagedExecution writer and SQLite WAL; trusted local operator; placement held constant; witness transport excluded",
+  "controller_source": {
+    "commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+    "git_tree": "723458765ac1c381c4929a13449d28401b6a6e4b",
+    "measured_checkout": "e06f0158e8dee340bf07b93a16516d2bbc6d0cfb"
+  },
+  "additional_trial": {
+    "format": "managed-lease-history/1",
+    "seed": 2489,
+    "operations": 10000,
+    "resources": 3,
+    "rounds": 834,
+    "call_counts": {
+      "cap.acquire 200": 1025,
+      "cap.acquire 409": 3011,
+      "cap.invoke 200": 538,
+      "cap.invoke 409": 1450,
+      "cap.release 200": 1022,
+      "cap.release 409": 966,
+      "cap.renew 200": 966,
+      "cap.renew 409": 1022
+    },
+    "violations": 0,
+    "elapsed_s": 8.289,
+    "boundary": "ManagedExecution writer and SQLite WAL; trusted local operator; placement held constant; witness transport excluded"
+  },
+  "execution_note": "The two independent 10,000-operation histories ran concurrently in separate temporary SQLite databases. Their elapsed times include shared host load."
+}

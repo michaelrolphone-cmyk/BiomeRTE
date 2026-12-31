@@ -1,0 +1,354 @@
+{
+  "platform": "Apple M2",
+  "engine": "portable",
+  "source": "0978e3a1154c04fca0c17e9d78956d80b96b793c",
+  "seq": 177323,
+  "startElapsed": 0.11111140251159668,
+  "scope": "Original verified Mac checkpoint and isolated Chrome. Support inspection alone does not advance time. The attempted step and dense rollback did not commit. Candidate metrics are diagnostic only.",
+  "support": [
+    {
+      "kind": "accepted-support-only",
+      "slot": "top",
+      "spacingM": 0.018,
+      "ms": 883.2593340000003,
+      "reduced": true,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "protected": 1646,
+      "faces": 4372,
+      "retainedContacts": 889,
+      "positionErrorM": 2.2301825219878386e-16,
+      "previousErrorM": 6.498077649666046e-06,
+      "momentum": {
+        "errorNs": 2.89861398161793e-14,
+        "beforeJ": 0.0017899570689402368,
+        "afterJ": 0.0017856907604009997
+      }
+    },
+    {
+      "kind": "accepted-support-only",
+      "slot": "top",
+      "spacingM": 0.035,
+      "ms": 783.0251249999992,
+      "reduced": true,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "protected": 1646,
+      "faces": 4228,
+      "retainedContacts": 889,
+      "positionErrorM": 2.2301825219878386e-16,
+      "previousErrorM": 6.49812137753326e-06,
+      "momentum": {
+        "errorNs": 4.006336643711115e-14,
+        "beforeJ": 0.0017899570689402368,
+        "afterJ": 0.0017857311469141098
+      }
+    },
+    {
+      "kind": "accepted-support-only",
+      "slot": "top",
+      "spacingM": 0.06,
+      "ms": 647.7297079999989,
+      "reduced": true,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "protected": 1646,
+      "faces": 4194,
+      "retainedContacts": 889,
+      "positionErrorM": 2.2301825219878386e-16,
+      "previousErrorM": 6.498184055907897e-06,
+      "momentum": {
+        "errorNs": 1.59687636722938e-14,
+        "beforeJ": 0.0017899570689402368,
+        "afterJ": 0.0017857312493570177
+      }
+    },
+    {
+      "kind": "accepted-support-only",
+      "slot": "top",
+      "spacingM": 0.12,
+      "ms": 369.4025409999995,
+      "reduced": true,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "protected": 1646,
+      "faces": 4180,
+      "retainedContacts": 889,
+      "positionErrorM": 2.2301825219878386e-16,
+      "previousErrorM": 6.498177202355015e-06,
+      "momentum": {
+        "errorNs": 4.3747420445043226e-14,
+        "beforeJ": 0.0017899570689402368,
+        "afterJ": 0.001785732404049901
+      }
+    },
+    {
+      "kind": "accepted-support-only",
+      "slot": "bottom",
+      "spacingM": 0.018,
+      "ms": 74.39716600000065,
+      "reduced": false,
+      "denseFaces": 34176,
+      "denseNodes": 17279,
+      "protected": 17137,
+      "faces": 34176,
+      "retainedContacts": 4889
+    },
+    {
+      "kind": "accepted-support-only",
+      "slot": "bottom",
+      "spacingM": 0.035,
+      "ms": 13.122792000000118,
+      "reduced": false,
+      "denseFaces": 34176,
+      "denseNodes": 17279,
+      "protected": 17137,
+      "faces": 34176,
+      "retainedContacts": 4889
+    },
+    {
+      "kind": "accepted-support-only",
+      "slot": "bottom",
+      "spacingM": 0.06,
+      "ms": 2799.57575,
+      "reduced": true,
+      "denseFaces": 34176,
+      "denseNodes": 17279,
+      "protected": 17137,
+      "faces": 34064,
+      "retainedContacts": 4889,
+      "positionErrorM": 1.1274368112207335e-16,
+      "previousErrorM": 3.803235169667486e-05,
+      "momentum": {
+        "errorNs": 1.3239336364980708e-16,
+        "beforeJ": 0.0079192732788373,
+        "afterJ": 0.007919273095808275
+      }
+    },
+    {
+      "kind": "accepted-support-only",
+      "slot": "bottom",
+      "spacingM": 0.12,
+      "ms": 2286.070417000001,
+      "reduced": true,
+      "denseFaces": 34176,
+      "denseNodes": 17279,
+      "protected": 17137,
+      "faces": 33996,
+      "retainedContacts": 4889,
+      "positionErrorM": 1.1274368112207335e-16,
+      "previousErrorM": 0.00010007982021438694,
+      "momentum": {
+        "errorNs": 9.270029645449396e-17,
+        "beforeJ": 0.0079192732788373,
+        "afterJ": 0.007919273278837353
+      }
+    }
+  ],
+  "policies": [
+    {
+      "checkpoint": "6bafef6f29b189fe5eda0cd65a8dace038687ab1c9c0e42bb99ded3dcafe246f",
+      "policy": {
+        "mode": "adaptive",
+        "spacingM": 0.06
+      },
+      "restoreMs": 11759,
+      "rows": [
+        {
+          "accepted": false,
+          "physical": false,
+          "wallMs": 3496805.399999976,
+          "elapsed": 0.1333336247338189,
+          "dt": 0.0222222221782431,
+          "error": "Unresolved cloth energy",
+          "events": [
+            {
+              "mode": "numerical-rejected",
+              "device": "portable",
+              "attempts": 11122,
+              "skin": {
+                "enabled": true,
+                "sweeps": 158364,
+                "inputs": 2210369070,
+                "leaves": 37143116,
+                "partitions": 45667421,
+                "prepareMs": 44869.53741,
+                "solveMs": 2006764.821302
+              },
+              "outer": 158490,
+              "fallbacks": 0,
+              "faults": 0,
+              "reason": "Unresolved cloth energy"
+            }
+          ],
+          "lod": {
+            "mode": "adaptive",
+            "spacingM": 0.06,
+            "prepareMs": 3924.600000023842,
+            "articles": [
+              {
+                "id": "tops",
+                "physicalFaces": 7920,
+                "visualFaces": 7920,
+                "protectedNodes": 0,
+                "physicalNodes": 4198,
+                "visualNodes": 4198
+              },
+              {
+                "id": "fittedLime",
+                "physicalFaces": 34176,
+                "visualFaces": 34176,
+                "protectedNodes": 0,
+                "physicalNodes": 17279,
+                "visualNodes": 17279
+              }
+            ],
+            "accepted": false,
+            "elapsedMs": 3496286,
+            "full": true,
+            "changes": [
+              {
+                "id": "tops",
+                "reason": "local resolution",
+                "faces": 4208
+              },
+              {
+                "id": "fittedLime",
+                "reason": "local resolution",
+                "faces": 34064
+              },
+              {
+                "id": "tops",
+                "reason": "rolled-back dense/contact trial: Unqualified physical interval {\"checked\":true,\"unresolvedJ\":1.218933245638271e-7,\"body\":0,\"self\":0,\"between\":0}",
+                "faces": 7920
+              },
+              {
+                "id": "fittedLime",
+                "reason": "rolled-back dense/contact trial: Unqualified physical interval {\"checked\":true,\"unresolvedJ\":1.218933245638271e-7,\"body\":0,\"self\":0,\"between\":0}",
+                "faces": 34176
+              }
+            ]
+          },
+          "solveMs": 3492357.2999999523,
+          "profile": {
+            "membraneMs": 0,
+            "bendingMs": 0,
+            "contactMs": 0,
+            "gripSeamMs": 0,
+            "orderedPairs": 0,
+            "candidatePairs": 0,
+            "capsuleMs": 0,
+            "rigidMs": 0,
+            "selfMs": 0,
+            "refitMs": 0,
+            "energyMs": 0,
+            "trials": 0,
+            "sweeps": 0,
+            "rewinds": 0,
+            "assemblyMs": 0,
+            "predictorMs": 0,
+            "faceGradientMs": 0,
+            "hingeGradientMs": 0,
+            "directionMs": 0,
+            "lineSearchMs": 0,
+            "lineAccepted": 0,
+            "lineEvaluations": 0,
+            "historyMs": 0,
+            "endpointMs": 0,
+            "deviceTrialMs": 0,
+            "localClient": {
+              "prepareMs": 239.69999992847443,
+              "encodeMs": 238.89999997615814,
+              "proposalRoundTripMs": 2811602.399999976
+            }
+          },
+          "adaptive": [
+            {
+              "id": "tops",
+              "reason": "local resolution",
+              "required": 1650,
+              "spacingM": 0.06,
+              "positionError": 2.2301825219878386e-16,
+              "historyError": 6.54142507159535e-06,
+              "momentum": {
+                "errorNs": 1.8571895822757043e-14,
+                "beforeJ": 0.0017899570689402368,
+                "afterJ": 0.001786714113139181
+              },
+              "faces": 4208,
+              "ms": 701.0999999046326
+            },
+            {
+              "id": "fittedLime",
+              "reason": "local resolution",
+              "required": 17137,
+              "spacingM": 0.06,
+              "positionError": 1.1274368112207335e-16,
+              "historyError": 3.803235169667486e-05,
+              "momentum": {
+                "errorNs": 1.3239336364980708e-16,
+                "beforeJ": 0.0079192732788373,
+                "afterJ": 0.007919273095808275
+              },
+              "faces": 34064,
+              "ms": 2326.7000000476837
+            },
+            {
+              "id": "tops",
+              "reason": "rolled-back dense/contact trial: Unqualified physical interval {\"checked\":true,\"unresolvedJ\":1.218933245638271e-7,\"body\":0,\"self\":0,\"between\":0}",
+              "faces": 7920
+            },
+            {
+              "id": "fittedLime",
+              "reason": "rolled-back dense/contact trial: Unqualified physical interval {\"checked\":true,\"unresolvedJ\":1.218933245638271e-7,\"body\":0,\"self\":0,\"between\":0}",
+              "faces": 34176
+            }
+          ],
+          "unresolvedJ": 1.218933245638271e-07,
+          "raw": [
+            0,
+            0,
+            0
+          ],
+          "material": [
+            {
+              "extension": 0.18629238970644235,
+              "forceN": 0.5266220776179779,
+              "gapM": 0
+            },
+            {
+              "extension": 0.8293286587580349,
+              "forceN": 0.0655659162123505,
+              "gapM": 2.46412796845051e-05
+            }
+          ]
+        }
+      ],
+      "warmAccepted": 0,
+      "warmAcceptedPerS": null
+    },
+    {
+      "policy": {
+        "mode": "adaptive",
+        "spacingM": 0.035
+      },
+      "status": "timeout",
+      "timeoutSeconds": 3600,
+      "reason": "Missing browser receipt",
+      "accepted": null
+    },
+    {
+      "policy": {
+        "mode": "adaptive",
+        "spacingM": 0.018
+      },
+      "status": "not reached"
+    },
+    {
+      "policy": {
+        "mode": "full"
+      },
+      "status": "not reached"
+    }
+  ]
+}

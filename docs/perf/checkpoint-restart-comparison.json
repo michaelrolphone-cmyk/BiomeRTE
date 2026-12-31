@@ -1,0 +1,120 @@
+{
+  "schema": "biomerte-controller-restart-comparison/1",
+  "boundary": "Independent Linux processes with warm operating-system file cache. Both sources used the same deterministic 24,576-row fixture. Paths holding the private temporary authority were removed after each run.",
+  "before": {
+    "source_commit": "83cdeab76c989a6ac469bdf8a4597283d9da9686",
+    "records": 24576,
+    "data_bytes_per_record": 8192,
+    "boundary": "Authority initialization through complete checkpoint snapshot in a new process. The OS file cache is retained. Timings exclude Application startup and witness transport.",
+    "trials": [
+      {
+        "phase": "seed",
+        "initialization_s": 0.0119,
+        "snapshot_s": 2.2024,
+        "total_s": 2.2143,
+        "rebuilt_shards": 272,
+        "reconstructed_bytes": 202106819,
+        "fixture_bytes": 202102170,
+        "fixture_digest": "8393cfad1695780257f538e1c0ed441ddbdab9bf908572d42ac3d61fc71e945e",
+        "complete_state_digest": "5b025ba84782990bb3750a3eb70bee05496694c8fcd1e83cdbe9ad4cf7a40f08"
+      },
+      {
+        "phase": "clean",
+        "initialization_s": 0.041,
+        "snapshot_s": 2.0622,
+        "total_s": 2.1032,
+        "rebuilt_shards": 272,
+        "reconstructed_bytes": 202106819,
+        "fixture_bytes": 202102170,
+        "fixture_digest": "8393cfad1695780257f538e1c0ed441ddbdab9bf908572d42ac3d61fc71e945e",
+        "complete_state_digest": "5b025ba84782990bb3750a3eb70bee05496694c8fcd1e83cdbe9ad4cf7a40f08"
+      },
+      {
+        "phase": "dirty",
+        "initialization_s": 0.065,
+        "snapshot_s": 1.985,
+        "total_s": 2.05,
+        "rebuilt_shards": 272,
+        "reconstructed_bytes": 202090444,
+        "fixture_bytes": 202085795,
+        "fixture_digest": "212436e18efc32a5966cc4da30c6363d68964777ed7811bae27542f4b68eca43",
+        "complete_state_digest": "b58b0aa5089edb742870911ae8393515dd1a363d9679ca59e2c79121ae0f38f1"
+      },
+      {
+        "phase": "settled",
+        "initialization_s": 0.047,
+        "snapshot_s": 1.9651,
+        "total_s": 2.0121,
+        "rebuilt_shards": 272,
+        "reconstructed_bytes": 202090444,
+        "fixture_bytes": 202085795,
+        "fixture_digest": "212436e18efc32a5966cc4da30c6363d68964777ed7811bae27542f4b68eca43",
+        "complete_state_digest": "b58b0aa5089edb742870911ae8393515dd1a363d9679ca59e2c79121ae0f38f1"
+      }
+    ]
+  },
+  "after": {
+    "source_commit": "fee35200f3ce9e2a47fc9091367badd0fad65e41",
+    "records": 24576,
+    "data_bytes_per_record": 8192,
+    "boundary": "Authority initialization through complete checkpoint snapshot in a new process. The OS file cache is retained. Timings exclude Application startup and witness transport.",
+    "trials": [
+      {
+        "phase": "seed",
+        "initialization_s": 0.0234,
+        "snapshot_s": 2.3142,
+        "total_s": 2.3376,
+        "rebuilt_shards": 272,
+        "reconstructed_bytes": 202106817,
+        "fixture_bytes": 202102170,
+        "fixture_digest": "8393cfad1695780257f538e1c0ed441ddbdab9bf908572d42ac3d61fc71e945e",
+        "complete_state_digest": "010abe5e3908f80bcfd6aeb104e8eabdc21601015ffd17d16f4683aeae461630"
+      },
+      {
+        "phase": "upgrade",
+        "initialization_s": 0.0213,
+        "snapshot_s": 1.7494,
+        "total_s": 1.7707,
+        "rebuilt_shards": 272,
+        "reconstructed_bytes": 202106817,
+        "fixture_bytes": 202102170,
+        "fixture_digest": "8393cfad1695780257f538e1c0ed441ddbdab9bf908572d42ac3d61fc71e945e",
+        "complete_state_digest": "010abe5e3908f80bcfd6aeb104e8eabdc21601015ffd17d16f4683aeae461630"
+      },
+      {
+        "phase": "clean",
+        "initialization_s": 0.0015,
+        "snapshot_s": 0.0057,
+        "total_s": 0.0072,
+        "rebuilt_shards": 0,
+        "reconstructed_bytes": 0,
+        "fixture_bytes": 202102170,
+        "fixture_digest": "8393cfad1695780257f538e1c0ed441ddbdab9bf908572d42ac3d61fc71e945e",
+        "complete_state_digest": "010abe5e3908f80bcfd6aeb104e8eabdc21601015ffd17d16f4683aeae461630"
+      },
+      {
+        "phase": "dirty",
+        "initialization_s": 0.0013,
+        "snapshot_s": 0.0257,
+        "total_s": 0.027,
+        "rebuilt_shards": 3,
+        "reconstructed_bytes": 2598722,
+        "fixture_bytes": 202085795,
+        "fixture_digest": "212436e18efc32a5966cc4da30c6363d68964777ed7811bae27542f4b68eca43",
+        "complete_state_digest": "75ffb7faaa2d3cac6bcf24bdef52bfa09c41f481b9186416044a327ab1886d2b"
+      },
+      {
+        "phase": "settled",
+        "initialization_s": 0.0013,
+        "snapshot_s": 0.005,
+        "total_s": 0.0063,
+        "rebuilt_shards": 0,
+        "reconstructed_bytes": 0,
+        "fixture_bytes": 202085795,
+        "fixture_digest": "212436e18efc32a5966cc4da30c6363d68964777ed7811bae27542f4b68eca43",
+        "complete_state_digest": "75ffb7faaa2d3cac6bcf24bdef52bfa09c41f481b9186416044a327ab1886d2b"
+      }
+    ],
+    "seed_source_commit": "e06f0158e8dee340bf07b93a16516d2bbc6d0cfb"
+  }
+}

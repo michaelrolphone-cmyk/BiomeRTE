@@ -1,0 +1,73 @@
+{
+  "source": "b01d69a0683ef73f644a77033ce3eeb70e3fe7a4",
+  "scope": "Selected Linux provider suites. Private enrollment tested separately on the Mac. These are local tests and do not imply a live or CI deployment.",
+  "node": {
+    "tests": 89,
+    "pass": 88,
+    "fail": 0,
+    "skipped": 1,
+    "skipReason": "enrolled transfer needs private state and portrait pack on Mac",
+    "command": "node --test --test-concurrency=3 tests/*.test.mjs",
+    "suites": [
+      "accepted-publication.test.mjs",
+      "adaptive-checkpoint.test.mjs",
+      "adaptive-garment.test.mjs",
+      "cloud-shorts-pattern.test.mjs",
+      "fresh-placement.test.mjs",
+      "host-checkpoint.test.mjs",
+      "ivory-cloud.test.mjs",
+      "ivory-pattern.test.mjs",
+      "observer-scene.test.mjs",
+      "textile-contact.test.mjs",
+      "textile-remote-client.test.mjs",
+      "textile-shell.test.mjs",
+      "variational-session.test.mjs",
+      "wardrobe-textiles.test.mjs"
+    ],
+    "source": "b01d69a0683ef73f644a77033ce3eeb70e3fe7a4"
+  },
+  "python": {
+    "tests": 48,
+    "pass": 48,
+    "fail": 0,
+    "command": "PYTHONPATH=.:tests python -B -m unittest discover -s tests -p 'test_*.py'",
+    "suites": [
+      "test_device_box.py",
+      "test_device_interval_guard.py",
+      "test_device_rollback.py",
+      "test_device_samples.py",
+      "test_textile_adaptive.py",
+      "test_textile_batch.py",
+      "test_textile_batch_fence.py",
+      "test_textile_device_install.py",
+      "test_textile_gpu_fallback.py",
+      "test_textile_gpu_guard.py",
+      "test_textile_gpu_local.py",
+      "test_textile_gpu_native.py",
+      "test_textile_session.py",
+      "test_textile_session_endpoint.py",
+      "test_variational_session.py"
+    ],
+    "execution": "Passed with suites run serially. With the JS suite and nvcc compiling concurrently, three inherited-pipe tests hit the per-UID thread fence before the Node worker started. No guard limits were changed."
+  },
+  "solver": {
+    "native/textile_gpu/solver.cpp": "b7764509346ad1a1f0cc7145af64e0fcad6c2850d4a0e9f88e1ef39505e95e06",
+    "native/textile_gpu/ordered_contact.hpp": "754354de0483537290da3ebcebfc996a14df2bee18ff25f20bf6686fafa4929f",
+    "web/textile_device_solver.js": "46fb64c385b16aa1e6430e1a37ccc09fd398533964af46db3845799e11e9410e",
+    "textile_gpu.mjs": "618e520192f0392be63318c9e3c72b307af8db8eacf81f5dc6b5b74bc900075c",
+    "web/textile_physics.js": "7a2420fa43386de94277e9419a59f9eed8e267882982b52f57df4363dfff1f9d",
+    "web/textile_shell.js": "7857bf46627cad049b72282514645ae560b53fce6e0e8582b2804f46afcaedaf",
+    "textile_session_worker.mjs": "4a79cc5133f9212fd774b940b9d8a5ad0a7a1900963e8e4757ad9c6d04901aa4",
+    "textile_session_guard.py": "d7955fa9a440e5e8b49b4d57ea9be43a3c9b3643df978f24e21bf3ea6367459d",
+    "web/ivory-cloud.js": "66f0a7f1d7b1e914ee7e90fe4a0fa7638d5c946a029b0feff3a223d3491405fe",
+    "web/wardrobe_textiles.js": "20555701ecf42fb814ca790c4c853de4e829fc3dd438d585a4f0aa2c3334581f",
+    "benchmarks/device_interval_guard.py": "9f55285aa3de0b61469d469eaab35a4703d5cd3cfbd67fda67063b9d6dbfa1eb"
+  },
+  "cudaBuild": {
+    "target": "sm_75",
+    "toolchain": "CUDA 13.0.88",
+    "options": "-x cu -arch=sm_75 -O3 --fmad=false -std=c++17",
+    "linked": true,
+    "scope": "Cross-compile and link only on Linux. See current rental evidence for actual device use."
+  }
+}

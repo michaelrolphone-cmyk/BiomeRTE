@@ -1,0 +1,33 @@
+{
+  "runtimeSide": "3a266c8cf6ac51103f2ac59a1196924ea2b84fd5",
+  "kernel": "ea85d1d30ec9f90c18139a2151d1778679d713c6c336dd2ece49966672a32c17",
+  "bundle": "94f24061c82c4c5c77fac2ea477a76a79bc15f77d458a7a9ed4369aed3a6d8e1",
+  "actualNeutralBatch": {
+    "intervals": 12,
+    "roundTrips": 2,
+    "wallMs": 8527.204292011447,
+    "computeMs": 5628.799217999998,
+    "maxCoordinateErrorM": 7.435675339340087e-15,
+    "exactLocalContinuation": true
+  },
+  "operatorPlacement": {
+    "archiveRetained": true,
+    "priorEnergyJ": 647.3317309891885,
+    "placedEnergyJ": 8.85176991446771,
+    "materialClockUnchanged": true,
+    "notAutonomous": true
+  },
+  "freshPhysical": {
+    "accepted": true,
+    "totalJ": 1.6100648966020261,
+    "unresolvedJ": 0,
+    "netWorkResidualJ": -0.0006804577927848054,
+    "distinctValidCameraFrames": 2
+  },
+  "scopedDeployment": {
+    "verifiedSourcePaths": 12,
+    "verifiedKernelFiles": 20,
+    "newRental": false,
+    "primaryUnchanged": true
+  }
+}

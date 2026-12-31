@@ -1,0 +1,89 @@
+[
+  [
+    "robot.world.places.list",
+    {
+      "world_id": "str?"
+    },
+    "Read persistent named poses in the range world."
+  ],
+  [
+    "robot.world.places.set",
+    {
+      "session_id": "str",
+      "generation": "int",
+      "world_id": "str",
+      "place": "obj"
+    },
+    "Save a named metric world pose."
+  ],
+  [
+    "robot.world.places.set_home",
+    {
+      "session_id": "str",
+      "generation": "int",
+      "world_id": "str",
+      "tolerance": "obj?"
+    },
+    "Record this robot's localized home."
+  ],
+  [
+    "robot.explore.start",
+    {
+      "session_id": "str",
+      "generation": "int",
+      "max_distance_m": "num?",
+      "max_duration_s": "num?",
+      "stop_on": "list?",
+      "bounds": "obj?",
+      "world_id": "str"
+    },
+    "Explore reachable mapped frontiers under a robot session."
+  ],
+  [
+    "robot.navigate.to",
+    {
+      "session_id": "str",
+      "generation": "int",
+      "max_distance_m": "num?",
+      "max_duration_s": "num?",
+      "stop_on": "list?",
+      "bounds": "obj?",
+      "world_id": "str?",
+      "place_id": "str?",
+      "pose": "list?",
+      "tolerance": "obj?"
+    },
+    "Move toward a named or explicit metric world pose."
+  ],
+  [
+    "robot.navigate.return_home",
+    {
+      "session_id": "str",
+      "generation": "int",
+      "max_distance_m": "num?",
+      "max_duration_s": "num?",
+      "stop_on": "list?",
+      "bounds": "obj?",
+      "world_id": "str?"
+    },
+    "Return to this robot's stored home."
+  ],
+  [
+    "robot.run.status",
+    {
+      "session_id": "str",
+      "generation": "int",
+      "run_id": "str"
+    },
+    "Read run state, map revision, pose, coverage and last fault."
+  ],
+  [
+    "robot.run.cancel",
+    {
+      "session_id": "str",
+      "generation": "int",
+      "run_id": "str"
+    },
+    "Stop a session-owned navigation run."
+  ]
+]

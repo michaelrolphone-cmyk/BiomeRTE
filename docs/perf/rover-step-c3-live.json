@@ -1,0 +1,77 @@
+{
+  "robot_id": "rover",
+  "drivetrain_verification": {
+    "device_id": "14:63:93:94:0f:28",
+    "board": "Espressif ESP32-C3 SuperMini STEP",
+    "last_verified_build": "step-ota.6",
+    "last_verified_at": "2026-11-29T06:05:37Z",
+    "verification_source": "enrolled Mac USB flash receipt and retained PlatformIO build",
+    "last_presence_check": "unreachable_from_enrolled_mac",
+    "last_presence_check_at": "2026-12-01T09:11:57Z"
+  },
+  "observation": {
+    "receiver": "enrolled Mac",
+    "hostname": "rover-step-280f94.local",
+    "checks": [
+      "exact MAC absent from ARP",
+      "exact device hostname unresolved",
+      "no matching Arduino mDNS service",
+      "no current ESP USB serial/JTAG device",
+      "RiscRTE browser diagnostics page returned 30 offline sessions and no matching active C3"
+    ],
+    "version_endpoint": "GET /version",
+    "version_read": false,
+    "physical_current_build": null,
+    "physical_mount_verified": false
+  },
+  "device_provisioning": {
+    "board": "esp32-c3-devkitm-1",
+    "chip_identity": "Espressif USB provisioning confirmed the same chip MAC on six flash receipts. Final flash log shows data hash verification and hardware reset.",
+    "last_usb_receipt": "~/.local/share/rover-step-supermini/step-ota6-on-reconnect-flash.log",
+    "retained_image": {
+      "file": "~/.local/share/rover-step-supermini/.pio/build/ota/firmware.bin",
+      "bytes": 872896,
+      "sha256": "c9fc14e11c9a13d469544f88829bd48fed42e4073e372e224a0276db48d79b19",
+      "embedded_build": "step-ota.6"
+    },
+    "retained_source": {
+      "file": "~/.local/share/rover-step-supermini/src/SuperMiniStepPortal.ino",
+      "sha256": "ed9cf4f40a7d5f65e2c61fc121861957b424a51a8dee4d38b24710678b85288f",
+      "control_hold_ms": 600,
+      "control_interface": "Local AP HTTP POST /control",
+      "placement_handshake_found": false
+    }
+  },
+  "registered_outputs": {
+    "site_authority_build": "4ebf781b252150cef96390529806a45a9f534f6c",
+    "site_stream_contract": "device.outputs.stream:1",
+    "site_stream_results": [
+      {
+        "resource": "relay6ch.30eda0d95f24",
+        "state": "offline",
+        "provider": "62635dec6c6c5da4e5f250cab7288e4c8cb6027f0bcbeba87d396dec20835055"
+      }
+    ],
+    "site_outputs_read_results": [],
+    "dedicated_authority": "9651e4d53733a9ccd5834743ec065b5c8afa04a608393e84b9253976c86b9d04",
+    "dedicated_observed_at": "2026-12-01T09:15:41.373Z",
+    "dedicated_stream_results": [
+      {
+        "resource": "relay6ch.30eda0d95f24",
+        "published_state": "ready",
+        "heartbeat_at": null,
+        "last_seen": null
+      }
+    ],
+    "configured_rover_model_resource": "relay6ch.30eda0d95f24",
+    "navigation_drive_configured": false,
+    "rover_motion": {
+      "ready": false,
+      "reason": "fresh_applied_control_required"
+    },
+    "rover_ready_sensors": 0,
+    "rover_declared_sensors": 9
+  },
+  "physical_ota": false,
+  "motion_commanded": false
+}

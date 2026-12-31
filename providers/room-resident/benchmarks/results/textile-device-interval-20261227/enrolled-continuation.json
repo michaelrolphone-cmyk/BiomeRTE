@@ -1,0 +1,536 @@
+{
+  "source": "03b1601dd7ca2cca92ec9a9829cbba9a1663ca89",
+  "platform": "Apple M2",
+  "device": "CPU",
+  "receipt_sha256": "b44ac6e4ecd28151eebd4187d44d7c66c92ecc029e5ad598e24e477ef47c3676",
+  "transfer": {
+    "command": "node --test --test-name-pattern='enrolled transfer' tests/host-checkpoint.test.mjs",
+    "timeoutSeconds": 420,
+    "completed": false,
+    "elapsedSeconds": 420.196,
+    "firstUnfinishedStage": "sourceContinuation.body",
+    "completedStages": [
+      {
+        "checkpoint": "inputs",
+        "phase": "done",
+        "elapsedMs": 123.77362500000004,
+        "rssBytes": 113672192,
+        "ms": 97.46279100000004,
+        "patternSelected": true
+      },
+      {
+        "checkpoint": "source.rig",
+        "phase": "done",
+        "elapsedMs": 1028.8086250000001,
+        "rssBytes": 526024704,
+        "ms": 904.4869170000002
+      },
+      {
+        "checkpoint": "source.preview",
+        "phase": "done",
+        "elapsedMs": 1030.3014170000001,
+        "rssBytes": 526172160,
+        "ms": 1.0483749999998508
+      },
+      {
+        "checkpoint": "source.portraitAndFirstSolve",
+        "phase": "done",
+        "elapsedMs": 29702.084542,
+        "rssBytes": 567820288,
+        "ms": 28671.681209000002
+      },
+      {
+        "checkpoint": "source.buildRoom",
+        "phase": "done",
+        "elapsedMs": 30313.145209000002,
+        "rssBytes": 530808832,
+        "ms": 610.7952080000032
+      },
+      {
+        "checkpoint": "source.room",
+        "phase": "done",
+        "elapsedMs": 30418.927750000003,
+        "rssBytes": 538673152,
+        "ms": 105.11120799999844,
+        "accepted": 5138
+      },
+      {
+        "checkpoint": "beforeTransfer.body",
+        "phase": "done",
+        "elapsedMs": 47888.715749999996,
+        "rssBytes": 551895040,
+        "ms": 17468.85025
+      },
+      {
+        "checkpoint": "beforeTransfer.room",
+        "phase": "done",
+        "elapsedMs": 54210.144625,
+        "rssBytes": 425623552,
+        "ms": 6321.304625000004,
+        "accepted": 5139
+      },
+      {
+        "checkpoint": "capture",
+        "phase": "done",
+        "elapsedMs": 56134.469916999995,
+        "rssBytes": 513900544,
+        "ms": 1923.888165999997
+      },
+      {
+        "checkpoint": "serialize",
+        "phase": "done",
+        "elapsedMs": 56620.255916999995,
+        "rssBytes": 577732608,
+        "ms": 485.3687920000011
+      },
+      {
+        "checkpoint": "parse",
+        "phase": "done",
+        "elapsedMs": 57258.917709,
+        "rssBytes": 620969984,
+        "ms": 622.6516660000052,
+        "checkpointBytes": 77741279
+      },
+      {
+        "checkpoint": "destination.rig",
+        "phase": "done",
+        "elapsedMs": 70452.2745,
+        "rssBytes": 1009565696,
+        "ms": 13191.312542000007
+      },
+      {
+        "checkpoint": "destination.preview",
+        "phase": "done",
+        "elapsedMs": 71067.45775,
+        "rssBytes": 951730176,
+        "ms": 0.7711249999993015
+      },
+      {
+        "checkpoint": "destination.portraitAndFirstSolve",
+        "phase": "done",
+        "elapsedMs": 126640.880542,
+        "rssBytes": 540950528,
+        "ms": 55573.310459
+      },
+      {
+        "checkpoint": "destination.buildRoom",
+        "phase": "done",
+        "elapsedMs": 127486.646084,
+        "rssBytes": 535166976,
+        "ms": 845.5560000000114
+      },
+      {
+        "checkpoint": "destination.room",
+        "phase": "done",
+        "elapsedMs": 127662.71258400001,
+        "rssBytes": 537083904,
+        "ms": 175.7723330000008,
+        "accepted": 5138
+      },
+      {
+        "checkpoint": "restore",
+        "phase": "done",
+        "elapsedMs": 156632.18425,
+        "rssBytes": 513343488,
+        "ms": 28967.486917000017
+      },
+      {
+        "checkpoint": "compareBoundary",
+        "phase": "done",
+        "elapsedMs": 161231.08129200002,
+        "rssBytes": 711049216,
+        "ms": 4597.857832999987
+      }
+    ]
+  },
+  "matchedControlsAt05ade11e": {
+    "source": "05ade11e6008a3193b24dc97fcc50ec29a655edf",
+    "note": "Additional resolution and aggregate contact observations from the same two saved enrolled-m2.json controls. No new control timings.",
+    "dense": [
+      {
+        "type": "standing",
+        "i": 0,
+        "resolution": [
+          {
+            "id": "tops",
+            "physicalFaces": 7920,
+            "visualFaces": 7920
+          },
+          {
+            "id": "fittedLime",
+            "physicalFaces": 34176,
+            "visualFaces": 34176
+          }
+        ],
+        "adaptive": [
+          {
+            "id": "tops",
+            "reason": "initial qualified representation",
+            "faces": 7920,
+            "attempts": []
+          },
+          {
+            "id": "fittedLime",
+            "reason": "initial qualified representation",
+            "faces": 34176,
+            "attempts": []
+          }
+        ]
+      },
+      {
+        "type": "standing",
+        "i": 1,
+        "resolution": [
+          {
+            "id": "tops",
+            "physicalFaces": 7920,
+            "visualFaces": 7920
+          },
+          {
+            "id": "fittedLime",
+            "physicalFaces": 34176,
+            "visualFaces": 34176
+          }
+        ],
+        "adaptive": []
+      },
+      {
+        "type": "probe",
+        "ratio": 1,
+        "initialHandles": 3,
+        "compressionMm": 0.12999999999999998,
+        "probeRadiiMm": [
+          9.84,
+          7.967999999999999
+        ],
+        "skinClearanceMm": "at least 10",
+        "capacityN": 0.026956799999997817
+      },
+      {
+        "type": "loaded",
+        "i": 0,
+        "ratio": 1,
+        "capacityN": 0.026956799999997817,
+        "resolution": [
+          {
+            "id": "tops",
+            "physicalFaces": 7920,
+            "visualFaces": 7920
+          },
+          {
+            "id": "fittedLime",
+            "physicalFaces": 34176,
+            "visualFaces": 34176
+          }
+        ],
+        "adaptive": [],
+        "audit": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 84
+        },
+        "denseAudit": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 84
+        }
+      },
+      {
+        "type": "loaded",
+        "i": 1,
+        "ratio": 1,
+        "capacityN": 0.0006241096056077611,
+        "resolution": [
+          {
+            "id": "tops",
+            "physicalFaces": 7920,
+            "visualFaces": 7920
+          },
+          {
+            "id": "fittedLime",
+            "physicalFaces": 34176,
+            "visualFaces": 34176
+          }
+        ],
+        "adaptive": [],
+        "audit": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 84
+        },
+        "denseAudit": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 84
+        }
+      },
+      {
+        "type": "released",
+        "i": 2,
+        "ratio": 1,
+        "capacityN": 0,
+        "resolution": [
+          {
+            "id": "tops",
+            "physicalFaces": 7920,
+            "visualFaces": 7920
+          },
+          {
+            "id": "fittedLime",
+            "physicalFaces": 34176,
+            "visualFaces": 34176
+          }
+        ],
+        "adaptive": [],
+        "audit": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 84
+        },
+        "denseAudit": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 84
+        }
+      }
+    ],
+    "adaptive": [
+      {
+        "type": "standing",
+        "i": 0,
+        "resolution": [
+          {
+            "id": "tops",
+            "physicalFaces": 3696,
+            "visualFaces": 7920
+          },
+          {
+            "id": "fittedLime",
+            "physicalFaces": 34176,
+            "visualFaces": 34176
+          }
+        ],
+        "adaptive": [
+          {
+            "id": "tops",
+            "reason": "initial qualified representation",
+            "faces": 3696,
+            "attempts": []
+          },
+          {
+            "id": "fittedLime",
+            "reason": "initial qualified representation",
+            "faces": 34176,
+            "attempts": [
+              {
+                "reason": "Physical seam address removed",
+                "witnesses": 0,
+                "added": 0
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "standing",
+        "i": 1,
+        "resolution": [
+          {
+            "id": "tops",
+            "physicalFaces": 7920,
+            "visualFaces": 7920
+          },
+          {
+            "id": "fittedLime",
+            "physicalFaces": 34176,
+            "visualFaces": 34176
+          }
+        ],
+        "adaptive": [
+          {
+            "id": "tops",
+            "reason": "rolled-back dense/contact trial: Dense contact requires exact physical resolution",
+            "faces": 7920
+          }
+        ]
+      },
+      {
+        "type": "probe",
+        "ratio": 0.5,
+        "initialHandles": 3,
+        "compressionMm": 0.12999999999999998,
+        "probeRadiiMm": [
+          9.84,
+          7.967999999999999
+        ],
+        "skinClearanceMm": "at least 10",
+        "capacityN": 0.026956799999997817
+      },
+      {
+        "type": "loaded",
+        "i": 0,
+        "ratio": 0.5,
+        "capacityN": 0.026956799999997817,
+        "resolution": [
+          {
+            "id": "tops",
+            "physicalFaces": 7920,
+            "visualFaces": 7920
+          },
+          {
+            "id": "fittedLime",
+            "physicalFaces": 34176,
+            "visualFaces": 34176
+          }
+        ],
+        "adaptive": [
+          {
+            "id": "tops",
+            "reason": "release retained exact full state",
+            "faces": 7920
+          }
+        ],
+        "audit": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 84
+        },
+        "denseAudit": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 84
+        }
+      },
+      {
+        "type": "loaded",
+        "i": 1,
+        "ratio": 0.5,
+        "capacityN": 0.0006241096056077611,
+        "resolution": [
+          {
+            "id": "tops",
+            "physicalFaces": 7920,
+            "visualFaces": 7920
+          },
+          {
+            "id": "fittedLime",
+            "physicalFaces": 34176,
+            "visualFaces": 34176
+          }
+        ],
+        "adaptive": [],
+        "audit": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 84
+        },
+        "denseAudit": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 84
+        }
+      },
+      {
+        "type": "released",
+        "i": 2,
+        "ratio": 0.5,
+        "capacityN": 0,
+        "resolution": [
+          {
+            "id": "tops",
+            "physicalFaces": 7920,
+            "visualFaces": 7920
+          },
+          {
+            "id": "fittedLime",
+            "physicalFaces": 34176,
+            "visualFaces": 34176
+          }
+        ],
+        "adaptive": [],
+        "audit": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 84
+        },
+        "denseAudit": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 84
+        }
+      }
+    ]
+  }
+}

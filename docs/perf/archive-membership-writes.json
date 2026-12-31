@@ -1,0 +1,84 @@
+{
+  "captured_at_utc": "2026-12-01T09:13:49.789525+00:00",
+  "baseline_commit": "3de806d",
+  "candidate_commit": "cf250e492f291ef0c64c3be589896c54960330a6",
+  "node_version": "24.22.3",
+  "method": "Native SQLite total_changes() including trigger-updated rows on simulated D1 transactions and an in-memory R2 bucket; no Cloudflare index/billing approximation. API-level AES ciphertext readback SHA-256 verified. 4598 small deterministic plaintexts (not actual production bandwidth), 230 initial immutable packs of 20, 9 sequentially witnessed roots, alternating unchanged and 1 replaced block.",
+  "candidate": {
+    "source_blocks": 4598,
+    "original_packs": 230,
+    "cold_seal_rows": 4178,
+    "duplicate_seal_rows": 0,
+    "writes": [
+      {
+        "sequence": 1,
+        "changed_blocks": 0,
+        "logical_sqlite_rows": 131
+      },
+      {
+        "sequence": 2,
+        "changed_blocks": 1,
+        "logical_sqlite_rows": 255
+      },
+      {
+        "sequence": 3,
+        "changed_blocks": 0,
+        "logical_sqlite_rows": 131
+      },
+      {
+        "sequence": 4,
+        "changed_blocks": 1,
+        "logical_sqlite_rows": 269
+      },
+      {
+        "sequence": 5,
+        "changed_blocks": 0,
+        "logical_sqlite_rows": 131
+      },
+      {
+        "sequence": 6,
+        "changed_blocks": 1,
+        "logical_sqlite_rows": 251
+      },
+      {
+        "sequence": 7,
+        "changed_blocks": 0,
+        "logical_sqlite_rows": 131
+      },
+      {
+        "sequence": 8,
+        "changed_blocks": 1,
+        "logical_sqlite_rows": 260
+      }
+    ],
+    "restored_blocks": 4598
+  },
+  "baseline": {
+    "source_blocks": 4598,
+    "legacy_cold_rows": 4600,
+    "legacy_replay_rows": 1,
+    "legacy_seal_rows": [
+      4600,
+      4600,
+      4600,
+      4600,
+      4600,
+      4600,
+      4600,
+      4600
+    ]
+  },
+  "rollback": {
+    "new_reader_on_legacy": 200,
+    "legacy_reader_on_compact_only_blocks": 404,
+    "compact_reader_after_legacy_collection": 200
+  },
+  "effects": {
+    "unchanged_reduction_pct": 97.152,
+    "one_changed_reduction_pct_range": [
+      94.152,
+      94.543
+    ],
+    "initial_reduction_pct": 9.174
+  }
+}

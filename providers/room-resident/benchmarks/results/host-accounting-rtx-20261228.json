@@ -1,0 +1,347 @@
+{
+  "schema": 1,
+  "inputs": {
+    "host-overhead-runtime": "37f2adfd7398bd7a6e251da7ff4d302fa0b581d763ec948939acbed3081bd389",
+    "host-overhead": "e935b22c7216b291dc29f3835cb2f782586922f91285fedb6667a98202d0a0b7",
+    "ordered-contacts-rtx": "0add80cbdbafa7dc9f849f2d0f3cc1a684b72c0df28e2beaece8f65c845d0eba",
+    "cuda-full-enrolled": "a8551cccaaf46154586eb3680699cedc20b4091a145b5b377cc3741a26148239"
+  },
+  "source": {
+    "hostAndCandidate": "cedb7b711c8fa4b8a282903e2ddde0567adacd58",
+    "nativeBaseline": "946ca63a86dc6e1e8a7cf7e7b7bcdabc2c5890e8",
+    "benchmarkPrimaryDemandGuard": "b1b431a8f8f879497f5e5151a830289fad42d5ff"
+  },
+  "nativeManifest": {
+    "native/textile_gpu/candidates.cpp": "1c7980e2f02deeed8df0325fe37798e0cd2b579ad4c18f1552c20331430709c4",
+    "native/textile_gpu/capsule_parallel.hpp": "762e70b23d20738785e68c9878ca50b48c985f6dc1d48488c2193bbfce386547",
+    "native/textile_gpu/coupled_contact.hpp": "520584a26968469949bb2e86cd9347a2a994c00fa3ec88d933807cdc5683fd0c",
+    "native/textile_gpu/coupled_worker.hpp": "dd1aa7e9bb79e7cc6503356cbe86bc624dc73657aa73066e60f4aa054fdd4d27",
+    "native/textile_gpu/cuda_sanity.cu": "787a37810ef2e43fe6c440c951334e06ae5f60df89db485c00de188fc4d0595d",
+    "native/textile_gpu/cuda_sanity_guard.py": "193f7b7d1c0e026e59026269878974de63be6b1442c9189218772e3aaf8a69ef",
+    "native/textile_gpu/energy_parallel.hpp": "36541f9730fcee78007af195289a836e5d0e20e60a7f2d7c338bd5b365773643",
+    "native/textile_gpu/fine_history.hpp": "1b33afe09329dd544e0262b56c5818468bd1bbbfdbe7735849e3e21edce64e3a",
+    "native/textile_gpu/kinematic_contact.hpp": "a3423cdda13219a03ceb4e33545e947c50aeae365ae4cdaf81d3d82e4e682871",
+    "native/textile_gpu/legacy_shell.hpp": "cd822ac087d49a8968035f5c80e3047b9f9b28cca50d13ea35fbcaa8c75f2bc1",
+    "native/textile_gpu/metal_binary64.hpp": "3bac742bae8b80aa484887ab47554ac5c04c501ca9efd3006b35f9323db34762",
+    "native/textile_gpu/metal_runtime.hpp": "2dbdd5b1dea7443747a2fee8a549903cd2114db28e75c6a58406f304220ac28a",
+    "native/textile_gpu/occupancy_contact.hpp": "4c0db421c954a02cbf9a864e4534fefdd514f1ed7148e0e4fbec0cebc461cb97",
+    "native/textile_gpu/ordered_contact.hpp": "fe3973d858ffed8c9ef6fc9b48d41585dbc1afc9abf8ce4cff46999eb02a8c16",
+    "native/textile_gpu/ordered_parallel.hpp": "728ed4442d67559a0c000fa62c1a35b4f55e4f4887785e1e24a8551cbc599096",
+    "native/textile_gpu/outer_contact.hpp": "cbca11f198ff6e8c8abd43621f97cf3ff6367f89663f3357c8946b1f9cf47d1b",
+    "native/textile_gpu/outer_interval.hpp": "2e7aed78106076feb953eba7042bb74add16d9b0674a33dec0c3684b47a47b8b",
+    "native/textile_gpu/rigid_scene.hpp": "80db15386c3da5ee61cc8ca81f00e5d87805e12a346b0eae9df42466089bfd1d",
+    "native/textile_gpu/skin_contact.hpp": "d999af65074da19e5b752be22be66049f538913f21d6e8ac02917fdfe5cb2979",
+    "native/textile_gpu/skin_interval.hpp": "938f1a8b645c27f77e81c85223aac37a41f0ba50d17ae2f665c8b6b618ba4455",
+    "native/textile_gpu/skin_parallel.hpp": "aa1926358e759a6ab4450d7ac8214befcbc2c1a50065247b5311ec3e6639b4a3",
+    "native/textile_gpu/solver.cpp": "2c67c84fae9ef3e73ffbf8323363de79572e5999dd5004ab882b91eec986c8b0",
+    "native/textile_gpu/solver_metal.mm": "b11f8b4fcfdbf6505b2dd76e3406eee400ef2a20724638ce905bb12ab59aec37"
+  },
+  "nativeDigest": "e4cefc490a9b99a5d1c3e63002231e36d65d29b5cd63c96f9ae52c3af360d692",
+  "binary": "a4c7b71d8c7ade81382e88b963d005d2f3d07869fd42f7bf7258da310b872671",
+  "coldGuarded": [
+    {
+      "frame": 0,
+      "packetSha256": "ba3bfaaf6a078aa5e34d619e48cbd3e3e640123a69576a7e98500bc70e3e8d42",
+      "historicalTrialMs": 16343.172378998133,
+      "historicalProposalMs": 9688.987003,
+      "historicalArm": "baseline_unprofiled",
+      "pairedCpuProposalMs": 8266.4055,
+      "proposalMs": 3724.275958,
+      "peakBufferBytes": 280628284,
+      "peakHelperVRAMBytes": 478150656,
+      "totalMs": 9437.81539799238,
+      "exclusiveWallMs": {
+        "dispatch": 1739.728607000001,
+        "nonNativeSolver": 292.2205159999985,
+        "nativeCall": 1692.3268350000008,
+        "verification": 809.8574870000011,
+        "settlement": 48.9324830000005,
+        "decode": 751.813964,
+        "asset": 564.67407,
+        "session": 2054.0441929999997,
+        "outsideNode": 848.5480009840103,
+        "nodeResidual": 635.6692420083691
+      },
+      "inclusiveDeviceMs": 502.8053512573242,
+      "topologySetupMs": 319.8224390000005,
+      "pipeRequestBytes": 54617940,
+      "pipeReplyBytes": 2247968,
+      "deviceBytes": {
+        "upload": 57364744,
+        "download": 2315956,
+        "deviceCopy": 9726464
+      }
+    },
+    {
+      "frame": 1,
+      "packetSha256": "72379b231da25d3364dd2861bea923f91a46199675d9fc6be02bd916bcda8065",
+      "historicalTrialMs": 19142.285658992478,
+      "historicalProposalMs": 13410.972177,
+      "historicalArm": "baseline_unprofiled",
+      "pairedCpuProposalMs": 7739.865833,
+      "proposalMs": 4227.589610999999,
+      "peakBufferBytes": 427229444,
+      "peakHelperVRAMBytes": 650117120,
+      "totalMs": 8517.973002002691,
+      "exclusiveWallMs": {
+        "dispatch": 1224.819133999999,
+        "nonNativeSolver": 357.67553100000123,
+        "nativeCall": 2645.0949459999993,
+        "verification": 231.86260100000072,
+        "settlement": 14.523872000000665,
+        "decode": 642.171002,
+        "asset": 499.75936000000013,
+        "session": 1542.46939,
+        "outsideNode": 824.8828560026595,
+        "nodeResidual": 534.7143100000303
+      },
+      "inclusiveDeviceMs": 1432.3727951049805,
+      "topologySetupMs": 484.7507099999998,
+      "pipeRequestBytes": 58921736,
+      "pipeReplyBytes": 2563860,
+      "deviceBytes": {
+        "upload": 61601884,
+        "download": 2666492,
+        "deviceCopy": 8296448
+      }
+    },
+    {
+      "frame": 2,
+      "packetSha256": "ea045ce84e8c05c152c300dc4088a678194f9cd075c8fee95c81cc591f341a5b",
+      "historicalTrialMs": 19071.28599299176,
+      "historicalProposalMs": 12723.086991,
+      "historicalArm": "parallel_loaded",
+      "pairedCpuProposalMs": 5859.296833,
+      "proposalMs": 4361.243446,
+      "peakBufferBytes": 426796900,
+      "peakHelperVRAMBytes": 650117120,
+      "totalMs": 9942.471135000233,
+      "exclusiveWallMs": {
+        "dispatch": 1403.8485190000001,
+        "nonNativeSolver": 212.73878000000013,
+        "nativeCall": 2744.656147,
+        "verification": 903.1041359999999,
+        "settlement": 22.18994500000008,
+        "decode": 722.7272499999999,
+        "asset": 530.364536,
+        "session": 1744.4467000000002,
+        "outsideNode": 906.244562997017,
+        "nodeResidual": 752.1505590032157
+      },
+      "inclusiveDeviceMs": 1596.0684127807617,
+      "topologySetupMs": 510.2992730000001,
+      "pipeRequestBytes": 58904296,
+      "pipeReplyBytes": 2414396,
+      "deviceBytes": {
+        "upload": 61584444,
+        "download": 2592332,
+        "deviceCopy": 8279488
+      }
+    },
+    {
+      "frame": 3,
+      "packetSha256": "fc3f493585359716b62c21c378cdc8f36103ffc1810a93de29035eef45c68a38",
+      "historicalTrialMs": 19592.69964999112,
+      "historicalProposalMs": 13198.710579000002,
+      "historicalArm": "parallel_loaded",
+      "pairedCpuProposalMs": 7409.616083000001,
+      "proposalMs": 5556.341723,
+      "peakBufferBytes": 426798580,
+      "peakHelperVRAMBytes": 650117120,
+      "totalMs": 11252.77061399538,
+      "exclusiveWallMs": {
+        "dispatch": 1791.064019,
+        "nonNativeSolver": 476.1107109999998,
+        "nativeCall": 3289.166993,
+        "verification": 707.2770810000002,
+        "settlement": 20.077962999999727,
+        "decode": 742.6366290000001,
+        "asset": 567.2159540000001,
+        "session": 1914.339111,
+        "outsideNode": 983.6070519959321,
+        "nodeResidual": 761.2751009994481
+      },
+      "inclusiveDeviceMs": 1566.9415130615234,
+      "topologySetupMs": 731.9680130000002,
+      "pipeRequestBytes": 58904296,
+      "pipeReplyBytes": 2416076,
+      "deviceBytes": {
+        "upload": 61584444,
+        "download": 2594012,
+        "deviceCopy": 8279488
+      }
+    },
+    {
+      "frame": 4,
+      "packetSha256": "0d39a5f7fa27298bd3a5e1f4f0ce89e2ed7c5b3f1255b5af5c88227c8851aa89",
+      "historicalTrialMs": 16330.741628989927,
+      "historicalProposalMs": 10431.389701,
+      "historicalArm": "parallel_loaded",
+      "pairedCpuProposalMs": 5252.147542000001,
+      "proposalMs": 6858.332221,
+      "peakBufferBytes": 426800052,
+      "peakHelperVRAMBytes": 650117120,
+      "totalMs": 13270.870945998468,
+      "exclusiveWallMs": {
+        "dispatch": 1784.2386579999993,
+        "nonNativeSolver": 486.81252700000096,
+        "nativeCall": 4587.281035999999,
+        "verification": 421.1348170000001,
+        "settlement": 470.98540499999945,
+        "decode": 728.733566,
+        "asset": 596.6662239999999,
+        "session": 2552.0916240000006,
+        "outsideNode": 919.7789470053976,
+        "nodeResidual": 723.1481419930697
+      },
+      "inclusiveDeviceMs": 1633.97314453125,
+      "topologySetupMs": 1063.8039130000006,
+      "pipeRequestBytes": 58903816,
+      "pipeReplyBytes": 2418484,
+      "deviceBytes": {
+        "upload": 61583964,
+        "download": 2595964,
+        "deviceCopy": 8278528
+      }
+    }
+  ],
+  "persistentUpdates": [
+    {
+      "frame": 2,
+      "totalMs": 5217.6167,
+      "exclusiveWallMs": {
+        "dispatch": 592.9823349999988,
+        "nonNativeSolver": 755.6324459999996,
+        "nativeCall": 2930.176063000001,
+        "verification": 831.8953950000014,
+        "settlement": 27.159841999999117,
+        "encode": 79.7706189999999
+      },
+      "inclusiveDeviceMs": 1564.5345001220703,
+      "topologySetupMs": 615.8770969999996,
+      "pipeRequestBytes": 58904368,
+      "pipeReplyBytes": 2414820,
+      "deviceBytes": {
+        "upload": 61584444,
+        "download": 2592332,
+        "deviceCopy": 8279488
+      }
+    },
+    {
+      "frame": 3,
+      "totalMs": 3079.7021010000008,
+      "exclusiveWallMs": {
+        "dispatch": 183.30927500000143,
+        "nonNativeSolver": 148.15998099999706,
+        "nativeCall": 1703.463372000002,
+        "verification": 974.6716369999995,
+        "settlement": 25.321395000000848,
+        "encode": 44.77644099999998
+      },
+      "inclusiveDeviceMs": 1557.2812194824219,
+      "topologySetupMs": 0,
+      "pipeRequestBytes": 217380,
+      "pipeReplyBytes": 2416372,
+      "deviceBytes": {
+        "upload": 216496,
+        "download": 2594012,
+        "deviceCopy": 8279488
+      }
+    },
+    {
+      "frame": 4,
+      "totalMs": 2982.401694,
+      "exclusiveWallMs": {
+        "dispatch": 185.18999499999882,
+        "nonNativeSolver": 123.7912520000009,
+        "nativeCall": 1692.7740249999988,
+        "verification": 897.0726380000015,
+        "settlement": 19.106816999999864,
+        "encode": 64.4669670000003
+      },
+      "inclusiveDeviceMs": 1592.0113372802734,
+      "topologySetupMs": 0,
+      "pipeRequestBytes": 216900,
+      "pipeReplyBytes": 2418780,
+      "deviceBytes": {
+        "upload": 216016,
+        "download": 2595964,
+        "deviceCopy": 8278528
+      }
+    }
+  ],
+  "warmMeanMs": {
+    "cpu": 1312.772354499999,
+    "baseline": 3138.2729579999996,
+    "candidate": 3031.0518975000005
+  },
+  "exactStateAndSensoryMatchesPerArm": 3,
+  "replay": {
+    "sha256": "a544b18ddfe4ea5360c85774b8ed5bda2a58ec2e56c1350a7d2944d79e3b2919",
+    "guardedMs": 13237.180420997902,
+    "matches": 3,
+    "acceptedSeconds": 0.004166666666666667,
+    "updates": [
+      {
+        "totalMs": 3817.585137,
+        "exclusiveWallMs": {
+          "dispatch": 416.25006800000074,
+          "nonNativeSolver": 300.56430499999897,
+          "nativeCall": 2523.975603000001,
+          "verification": 467.3929879999996,
+          "settlement": 44.310701999999765,
+          "encode": 65.09147100000018
+        },
+        "inclusiveDeviceMs": 1430.3328552246094,
+        "topologySetupMs": 412.20016100000066,
+        "pipeRequestBytes": 58921808,
+        "pipeReplyBytes": 2564284,
+        "deviceBytes": {
+          "upload": 61601884,
+          "download": 2666492,
+          "deviceCopy": 8296448
+        }
+      },
+      {
+        "totalMs": 2395.173581,
+        "exclusiveWallMs": {
+          "dispatch": 248.51817299999948,
+          "nonNativeSolver": 139.55541500000072,
+          "nativeCall": 1506.2399249999999,
+          "verification": 465.78218800000104,
+          "settlement": 35.07787999999891,
+          "encode": 0
+        },
+        "inclusiveDeviceMs": 1398.0384521484375,
+        "topologySetupMs": 0,
+        "pipeRequestBytes": 2012212,
+        "pipeReplyBytes": 2564156,
+        "deviceBytes": {
+          "upload": 2011184,
+          "download": 2666492,
+          "deviceCopy": 8296448
+        }
+      },
+      {
+        "totalMs": 2330.4171000000006,
+        "exclusiveWallMs": {
+          "dispatch": 245.12563299999965,
+          "nonNativeSolver": 94.34817000000112,
+          "nativeCall": 1514.0878479999992,
+          "verification": 460.4500680000001,
+          "settlement": 16.40538100000049,
+          "encode": 0
+        },
+        "inclusiveDeviceMs": 1398.0848999023438,
+        "topologySetupMs": 0,
+        "pipeRequestBytes": 2012212,
+        "pipeReplyBytes": 2564156,
+        "deviceBytes": {
+          "upload": 2011184,
+          "download": 2666492,
+          "deviceCopy": 8296448
+        }
+      }
+    ]
+  }
+}

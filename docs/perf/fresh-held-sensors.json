@@ -1,0 +1,290 @@
+{
+  "fixture": "tests/load/fresh_samples.py --mcp",
+  "base_commit": "4ebf781b252150cef96390529806a45a9f534f6c",
+  "companion_gateway_commit": "2a817ebb81c8ad29e1aea7c5d1e9252a6cdfd108",
+  "environment": {
+    "platform": "Linux",
+    "python": "3.12.14",
+    "node": "v24.22.3"
+  },
+  "workload": {
+    "subscribers": 20,
+    "leases": 5,
+    "new_captures_per_wave": 5,
+    "provider_capture_delay_ms": 100,
+    "consumer": "signed native HTTPS followed by a new external OAuth client invoking JSON-RPC tools/list and tools/call on the shipped Worker /api/mcp route",
+    "provider": "5 separately enrolled and scoped machine keys via pinned private HTTPS and robot provider adapter",
+    "start": "leases fenced, private waiters registered; setup, lease acquisition and registration excluded",
+    "first_wave": "first subscriber connections per client stack; a single request precedes each burst",
+    "warm_waves": "reused TLS and signing state; no sample is cached between waves",
+    "native_vs_mcp": "MCP starts after native waves, so its first request includes cold MCP HTTP/signing but warm provider sessions",
+    "native_over_target": "first native bursts exceeded 1.5 times solo in two of the three measured runs; all six warm native bursts were below",
+    "mcp_over_target": "first OAuth MCP bursts were 1.553, 1.569 and 1.474 times solo; all six warm OAuth MCP bursts were below 1.5"
+  },
+  "runs": [
+    {
+      "native": [
+        {
+          "solo": {
+            "elapsed_ms": 107.884,
+            "callers": 1,
+            "new_captures": 1
+          },
+          "fleet": {
+            "elapsed_ms": 205.873,
+            "callers": 20,
+            "new_captures": 5
+          },
+          "ratio": 1.908
+        },
+        {
+          "solo": {
+            "elapsed_ms": 107.993,
+            "callers": 1,
+            "new_captures": 1
+          },
+          "fleet": {
+            "elapsed_ms": 132.155,
+            "callers": 20,
+            "new_captures": 5
+          },
+          "ratio": 1.224
+        },
+        {
+          "solo": {
+            "elapsed_ms": 106.443,
+            "callers": 1,
+            "new_captures": 1
+          },
+          "fleet": {
+            "elapsed_ms": 129.74,
+            "callers": 20,
+            "new_captures": 5
+          },
+          "ratio": 1.219
+        }
+      ],
+      "same_lease": {
+        "elapsed_ms": 120.88,
+        "callers": 20,
+        "new_captures": 1
+      },
+      "mcp": [
+        {
+          "solo_ms": 137.935,
+          "fleet_ms": 214.221,
+          "ratio": 1.553
+        },
+        {
+          "solo_ms": 112.811,
+          "fleet_ms": 168.295,
+          "ratio": 1.492
+        },
+        {
+          "solo_ms": 110.993,
+          "fleet_ms": 153.84,
+          "ratio": 1.386
+        }
+      ],
+      "initial_existing_provider_polls": 5,
+      "idle_observation_s": 8.1,
+      "hosted_idle_sensor_calls": 0,
+      "hosted_idle_sensor_waits": 0
+    },
+    {
+      "native": [
+        {
+          "solo": {
+            "elapsed_ms": 109.467,
+            "callers": 1,
+            "new_captures": 1
+          },
+          "fleet": {
+            "elapsed_ms": 219.606,
+            "callers": 20,
+            "new_captures": 5
+          },
+          "ratio": 2.006
+        },
+        {
+          "solo": {
+            "elapsed_ms": 109.123,
+            "callers": 1,
+            "new_captures": 1
+          },
+          "fleet": {
+            "elapsed_ms": 131.799,
+            "callers": 20,
+            "new_captures": 5
+          },
+          "ratio": 1.208
+        },
+        {
+          "solo": {
+            "elapsed_ms": 107.523,
+            "callers": 1,
+            "new_captures": 1
+          },
+          "fleet": {
+            "elapsed_ms": 133.324,
+            "callers": 20,
+            "new_captures": 5
+          },
+          "ratio": 1.24
+        }
+      ],
+      "same_lease": {
+        "elapsed_ms": 135.627,
+        "callers": 20,
+        "new_captures": 1
+      },
+      "mcp": [
+        {
+          "solo_ms": 137.07,
+          "fleet_ms": 215.107,
+          "ratio": 1.569
+        },
+        {
+          "solo_ms": 112.305,
+          "fleet_ms": 148.226,
+          "ratio": 1.32
+        },
+        {
+          "solo_ms": 115.534,
+          "fleet_ms": 145.712,
+          "ratio": 1.261
+        }
+      ],
+      "initial_existing_provider_polls": 5,
+      "idle_observation_s": 8.1,
+      "hosted_idle_sensor_calls": 0,
+      "hosted_idle_sensor_waits": 0
+    },
+    {
+      "native": [
+        {
+          "solo": {
+            "elapsed_ms": 132.917,
+            "callers": 1,
+            "new_captures": 1
+          },
+          "fleet": {
+            "elapsed_ms": 161.904,
+            "callers": 20,
+            "new_captures": 5
+          },
+          "ratio": 1.218
+        },
+        {
+          "solo": {
+            "elapsed_ms": 106.86,
+            "callers": 1,
+            "new_captures": 1
+          },
+          "fleet": {
+            "elapsed_ms": 132.837,
+            "callers": 20,
+            "new_captures": 5
+          },
+          "ratio": 1.243
+        },
+        {
+          "solo": {
+            "elapsed_ms": 108.013,
+            "callers": 1,
+            "new_captures": 1
+          },
+          "fleet": {
+            "elapsed_ms": 131.418,
+            "callers": 20,
+            "new_captures": 5
+          },
+          "ratio": 1.217
+        }
+      ],
+      "same_lease": {
+        "elapsed_ms": 138.642,
+        "callers": 20,
+        "new_captures": 1
+      },
+      "mcp": [
+        {
+          "solo_ms": 136.755,
+          "fleet_ms": 201.641,
+          "ratio": 1.474
+        },
+        {
+          "solo_ms": 112.787,
+          "fleet_ms": 148.947,
+          "ratio": 1.321
+        },
+        {
+          "solo_ms": 113.427,
+          "fleet_ms": 151.874,
+          "ratio": 1.339
+        }
+      ],
+      "initial_existing_provider_polls": 5,
+      "idle_observation_s": 8.1,
+      "hosted_idle_sensor_calls": 0,
+      "hosted_idle_sensor_waits": 0
+    }
+  ],
+  "unavailable_lane_fixture": {
+    "test": "tests.test_fresh_reads.FreshReads.test_unavailable_lan_relays_only_on_existing_poll_demand",
+    "published_endpoint": "valid private HTTPS on a refused port",
+    "idle_hosted_calls": 0,
+    "hosted_sensor_wait_slots": 0,
+    "ordinary_provider_polls_for_delivery": 1,
+    "nonblocking_fetches": 1,
+    "signed_sample_posts": 1,
+    "additional_fetches_on_repeat_hint": 0,
+    "relay_latency": "depends on the preexisting poll cadence"
+  },
+  "physical_projection_check": {
+    "adapter": "providers/robot-vision/fresh_observation.py",
+    "site": "spider, production Unix vision socket",
+    "released_host_used": "131faadd",
+    "method": "candidate source executed without installation, through installed VisionClient",
+    "camera": {
+      "request_ms": 1796106808505,
+      "observation_ms": 1796106808623,
+      "response_ms": 1796106808904,
+      "size_bytes": 361,
+      "receiver": "rear-c40f3104291c",
+      "boot": "ff3e8b033e2e4427",
+      "capture_monotonic_us": 5869161013,
+      "width": 1280,
+      "height": 720
+    },
+    "attitude": {
+      "request_ms": 1796106807638,
+      "observation_ms": 1796106808381,
+      "response_ms": 1796106808505,
+      "size_bytes": 490,
+      "receiver": "rear-c40f3104291c",
+      "boot": "ff3e8b033e2e4427",
+      "observed_monotonic_us": 5868908921,
+      "report_sequence": 115454,
+      "report": "SH2_ROTATION_VECTOR"
+    }
+  },
+  "independent_numeric_signature_fixture": {
+    "signed_body_exact": true,
+    "altered_numeric_token_http_status": 400,
+    "verified_both_routes": [
+      "/v1/call",
+      "/api/mcp"
+    ],
+    "tokens": [
+      "1.0",
+      "-0.0",
+      "1e-07"
+    ],
+    "oauth_mcp_ratios_with_client_verification": [
+      1.64,
+      1.362,
+      1.381
+    ]
+  }
+}

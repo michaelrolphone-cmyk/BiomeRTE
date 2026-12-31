@@ -1,0 +1,1623 @@
+{
+  "schema": 1,
+  "manifest": {
+    "files": {
+      "benchmarks/device-host-packet.mjs": "72b214d8559dfaffca1eb60c6c7b40ba97e42d34ae898db6144a5ab4be444fd8",
+      "benchmarks/device_interval_guard.py": "3f941fd600e08c631b53ec00875541760ce7662275e0d8def1d586c9365c4724",
+      "native/textile_gpu/capsule_parallel.hpp": "762e70b23d20738785e68c9878ca50b48c985f6dc1d48488c2193bbfce386547",
+      "native/textile_gpu/coupled_contact.hpp": "520584a26968469949bb2e86cd9347a2a994c00fa3ec88d933807cdc5683fd0c",
+      "native/textile_gpu/coupled_worker.hpp": "dd1aa7e9bb79e7cc6503356cbe86bc624dc73657aa73066e60f4aa054fdd4d27",
+      "native/textile_gpu/cuda_sanity_guard.py": "193f7b7d1c0e026e59026269878974de63be6b1442c9189218772e3aaf8a69ef",
+      "native/textile_gpu/energy_parallel.hpp": "36541f9730fcee78007af195289a836e5d0e20e60a7f2d7c338bd5b365773643",
+      "native/textile_gpu/fine_history.hpp": "1b33afe09329dd544e0262b56c5818468bd1bbbfdbe7735849e3e21edce64e3a",
+      "native/textile_gpu/kinematic_contact.hpp": "a3423cdda13219a03ceb4e33545e947c50aeae365ae4cdaf81d3d82e4e682871",
+      "native/textile_gpu/legacy_shell.hpp": "cd822ac087d49a8968035f5c80e3047b9f9b28cca50d13ea35fbcaa8c75f2bc1",
+      "native/textile_gpu/occupancy_contact.hpp": "4c0db421c954a02cbf9a864e4534fefdd514f1ed7148e0e4fbec0cebc461cb97",
+      "native/textile_gpu/ordered_contact.hpp": "fe3973d858ffed8c9ef6fc9b48d41585dbc1afc9abf8ce4cff46999eb02a8c16",
+      "native/textile_gpu/ordered_parallel.hpp": "728ed4442d67559a0c000fa62c1a35b4f55e4f4887785e1e24a8551cbc599096",
+      "native/textile_gpu/outer_contact.hpp": "cbca11f198ff6e8c8abd43621f97cf3ff6367f89663f3357c8946b1f9cf47d1b",
+      "native/textile_gpu/outer_interval.hpp": "2e7aed78106076feb953eba7042bb74add16d9b0674a33dec0c3684b47a47b8b",
+      "native/textile_gpu/rigid_scene.hpp": "80db15386c3da5ee61cc8ca81f00e5d87805e12a346b0eae9df42466089bfd1d",
+      "native/textile_gpu/skin_contact.hpp": "d999af65074da19e5b752be22be66049f538913f21d6e8ac02917fdfe5cb2979",
+      "native/textile_gpu/skin_interval.hpp": "938f1a8b645c27f77e81c85223aac37a41f0ba50d17ae2f665c8b6b618ba4455",
+      "native/textile_gpu/skin_parallel.hpp": "aa1926358e759a6ab4450d7ac8214befcbc2c1a50065247b5311ec3e6639b4a3",
+      "native/textile_gpu/solver.cpp": "2c67c84fae9ef3e73ffbf8323363de79572e5999dd5004ab882b91eec986c8b0",
+      "node_modules/three/build/three.core.js": "eb077d2417f61d3e6d9264c317cabc4ea35769ed6b0ab533067292a550784c20",
+      "node_modules/three/build/three.module.js": "c8211c69345d2e9949dc7a8ac969380497aa0600a5a8ac6a459c8cd02dd9cb8a",
+      "node_modules/three/package.json": "aa42494664dba4cf76d89c6975ee38321a402f09a048672e190bad6f13beec93",
+      "package.json": "fcf65659a88cf7e67031934245d2637ca4e293fae83fea1eb733bbfc28693700",
+      "rental_cpu_sandbox.py": "44497b989363065c9d6e512127d4936fae210538d375dcd0acb4bf3245ae60dd",
+      "textile_gpu.mjs": "ba5ec188329bbbe09660eff77ed11849d2ccde73ba51fa3e45d2af92779db2e5",
+      "textile_session_guard.py": "cc4dd91ffdd65997da2e0e613f1925f6460b8f6f1019d9e05ac5e9d3c9b29c58",
+      "textile_session_install.py": "080c8a28db063550729f231880c2b261467aa526d27da610bada623d048bfb34",
+      "textile_session_worker.mjs": "1953960f607336bc3552e1334f9e71505159020462ebff519e0f1de2757442d2",
+      "web/room_fabric.js": "901496a33267b67c00c089ad3bcd840e82173cccf1eb918fd65224dfb3a93e24",
+      "web/room_fabric_rest.json": "b24422419154e4215aebcb05ac81bcf5efa359e1c6cfe18ff6ec30cb78372773",
+      "web/textile_async.js": "24da88b7bcd5287c9c1f040c69f7610f5b77aafc6a70a41f1bfdf6e19f504f00",
+      "web/textile_attachment_geometry.js": "67d660e79a8eb8a3680fc3c23d3e417501348610f604e00cae662607d8b060bd",
+      "web/textile_contact.js": "947c3d2a9151b431f41b32a8beffd69c0cd933c1d5be5d3aa06e588baffdda06",
+      "web/textile_device_solver.js": "d3cb46f5f3e692dfb39dec0c66d1f66a5f79eda55e1a7c735f3c30e33cda1790",
+      "web/textile_kinematic_surface.js": "05b5ca6f2195ffd12e6008b50e5d2a5c79b10320f9f021307e415ea4bc082919",
+      "web/textile_mesh.js": "191b635375d3b8b08300bf57e1486f2f4adda5c808eafe0e3bdadbfdb3f6999c",
+      "web/textile_occupancy.js": "56a4bb3d51d46ee15ff84ad839819675f91a9cb843af9b36000cc1cac4cf71f4",
+      "web/textile_physics.js": "ee8b1dbe8b7a18ec7852cdac6b0edae67c5b8d43e66c18585f4835edb00a7c38",
+      "web/textile_presets.js": "afcbc8a231f6ff47cd903226c595afbb0a4ff6ef4000879a2fef0671fc3dae56",
+      "web/textile_shell.js": "7857bf46627cad049b72282514645ae560b53fce6e0e8582b2804f46afcaedaf",
+      "benchmarks/qualified-private/physical-frame-1.json": "72379b231da25d3364dd2861bea923f91a46199675d9fc6be02bd916bcda8065"
+    },
+    "binary": "d23973c502b854da26863b06946d98a4ceb396b9ab13f2200750a9806ce75dc2",
+    "gpu": "NVIDIA GeForce RTX 2080 Ti",
+    "driver": "595.91.07"
+  },
+  "measurement": {
+    "case": 1,
+    "fixture": "enrolled-packet",
+    "fixture_sha256": "72b214d8559dfaffca1eb60c6c7b40ba97e42d34ae898db6144a5ab4be444fd8",
+    "binary": "d23973c502b854da26863b06946d98a4ceb396b9ab13f2200750a9806ce75dc2",
+    "driver": "595.91.07",
+    "native_source_sha256": "7e4132605c1966bd06fc099992adc6a5c1edfae9ed2830274b3bae68b8250748",
+    "peak": {
+      "util": 94,
+      "vram": 650117120,
+      "node_rss": 1065730048,
+      "cuda_rss": 157925376,
+      "cuda_vm": 5630234624,
+      "samples": 34
+    },
+    "trial_wall_s": 13.237180420997902,
+    "node_wall_s": 12.380179540996323,
+    "report": {
+      "packetDecodeMs": 621.10442,
+      "assetAndHashMs": 623.288739,
+      "assetBytes": 32017273,
+      "sessionInitMs": 2036.87855,
+      "initProfile": {
+        "stages": {
+          "sha256": {
+            "calls": 2,
+            "inclusiveMs": 61.64685999999983,
+            "exclusiveMs": 61.64685999999983
+          },
+          "parseAsset": {
+            "calls": 1,
+            "inclusiveMs": 382.6600470000001,
+            "exclusiveMs": 382.6600470000001
+          },
+          "validateAsset": {
+            "calls": 1,
+            "inclusiveMs": 397.4851150000002,
+            "exclusiveMs": 14.825068000000101
+          },
+          "geometry": {
+            "calls": 1,
+            "inclusiveMs": 991.3397329999998,
+            "exclusiveMs": 991.3397329999998
+          },
+          "fineGeometry": {
+            "calls": 1,
+            "inclusiveMs": 206.5479949999999,
+            "exclusiveMs": 206.5479949999999
+          },
+          "canonical": {
+            "calls": 1,
+            "inclusiveMs": 107.15628900000002,
+            "exclusiveMs": 107.15628900000002
+          },
+          "init": {
+            "calls": 1,
+            "inclusiveMs": 2027.675837,
+            "exclusiveMs": 263.4998450000003
+          }
+        },
+        "bytes": {
+          "decodedF64": 2704512,
+          "vectorAlloc": 448992,
+          "encodedF64": 2410800
+        },
+        "counts": {
+          "vectorAlloc": 2
+        }
+      },
+      "rows": [
+        {
+          "frame": 1,
+          "packetSha256": "72379b231da25d3364dd2861bea923f91a46199675d9fc6be02bd916bcda8065",
+          "packetBytes": 44181448,
+          "seq": 1,
+          "accepted": false,
+          "replay": 0,
+          "acceptedSeconds": 0,
+          "stateSha256": "89a1522eccc7e0b2025fc22e0b8df3e59d19fdc00b8651696f51afe5bcebf95e",
+          "sensorySha256": "351162008fcf55b33ea6a9e886d0373db07baac08d90a1b7c77ab729d41cab29",
+          "parity": {
+            "positionErrorM": 0,
+            "previousErrorM": 0,
+            "historyError": 0,
+            "fineHistoryError": 0,
+            "forceErrorN": 0,
+            "handleForceErrorN": 0,
+            "handleSlipErrorM": 0,
+            "workErrorJ": 0,
+            "nodes": [
+              {},
+              {}
+            ]
+          },
+          "computeMs": 2824.5399079999997,
+          "proposalMs": 3240.7899760000005,
+          "verifyMs": 467.3929879999996,
+          "settleMs": 44.310701999999765,
+          "inputMs": 65.09147100000018,
+          "fixtureCheckMs": 0.013369999999667925,
+          "updateMs": 3817.585137,
+          "inputBytes": 9548096,
+          "checkpointBytes": 14649718,
+          "deltaBytes": 19532960,
+          "deltaCodec": "local-splice-v1",
+          "reusedBytes": 0,
+          "checkpointWireBytes": 0,
+          "numerical": {
+            "scope": "worker-provisional-candidate",
+            "device": "cuda",
+            "protocol": "variational-v2",
+            "attempts": 2,
+            "metalFullIntervals": 0,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterProposals": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterRejected": 0,
+            "nativeOuterOrderingFallbacks": 0,
+            "metalShellIntervals": 0,
+            "nativeCrossClockCandidates": 0
+          },
+          "host": {
+            "stages": {
+              "sha256": {
+                "calls": 2,
+                "inclusiveMs": 20.456464999999753,
+                "exclusiveMs": 20.456464999999753
+              },
+              "parseAsset": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "validateAsset": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "geometry": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "fineGeometry": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "canonical": {
+                "calls": 1,
+                "inclusiveMs": 134.90523200000007,
+                "exclusiveMs": 134.90523200000007
+              },
+              "init": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "parseInput": {
+                "calls": 1,
+                "inclusiveMs": 21.272174000000177,
+                "exclusiveMs": 21.272174000000177
+              },
+              "colliders": {
+                "calls": 1,
+                "inclusiveMs": 2.035588000000189,
+                "exclusiveMs": 2.035588000000189
+              },
+              "skinOrder": {
+                "calls": 1,
+                "inclusiveMs": 114.43483399999968,
+                "exclusiveMs": 114.43483399999968
+              },
+              "skinAndFine": {
+                "calls": 1,
+                "inclusiveMs": 169.74965199999997,
+                "exclusiveMs": 55.31481800000029
+              },
+              "physics": {
+                "calls": 1,
+                "inclusiveMs": 2824.520768,
+                "exclusiveMs": 2824.520768
+              },
+              "material": {
+                "calls": 1,
+                "inclusiveMs": 0.9977789999993547,
+                "exclusiveMs": 0.9977789999993547
+              },
+              "snapshot": {
+                "calls": 1,
+                "inclusiveMs": 7.986894999999095,
+                "exclusiveMs": 7.986894999999095
+              },
+              "delta": {
+                "calls": 1,
+                "inclusiveMs": 15.936529999999948,
+                "exclusiveMs": 15.936529999999948
+              },
+              "propose": {
+                "calls": 1,
+                "inclusiveMs": 3240.756376,
+                "exclusiveMs": 42.8952930000014
+              },
+              "reject-local": {
+                "calls": 1,
+                "inclusiveMs": 44.283112000000074,
+                "exclusiveMs": 44.283112000000074
+              }
+            },
+            "bytes": {
+              "decodedF64": 7033344,
+              "vectorAlloc": 0,
+              "encodedF64": 2410800,
+              "canonical": 14649718,
+              "parentReference": 0
+            },
+            "counts": {
+              "vectorAlloc": 0
+            }
+          },
+          "nativeBoundary": {
+            "protocol": "variational-v2",
+            "device": "cuda",
+            "precision": "binary64",
+            "uploads": 2,
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 1,
+            "linkCount": 192,
+            "callBytes": 58921808,
+            "replyBytes": 2564284,
+            "peakBufferBytes": 427229444,
+            "kernelMs": 1430.3328552246094,
+            "boundaryMs": 2523.975603000001,
+            "setupMs": 412.20016100000066,
+            "writeMs": 235.78909000000203,
+            "contextSwitches": 2,
+            "readMs": 1497.2206869999973,
+            "readBuffers": 26,
+            "skinTopologyUploads": 1,
+            "skinNumericUpdates": 0,
+            "skinResidentReuses": 0,
+            "skinSharedReuses": 1,
+            "fineTrials": 1,
+            "fineTopologyUploads": 1,
+            "nativeObservationCompactions": 2,
+            "nativeOuterAttempts": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterProposals": 2,
+            "fineReadbacks": 1,
+            "residentContexts": 2
+          },
+          "nativeHost": {
+            "stages": {
+              "startup": {
+                "calls": 1,
+                "bytes": 0,
+                "inclusiveMs": 251.956093,
+                "exclusiveMs": 251.956093
+              },
+              "orchestration": {
+                "calls": 12,
+                "bytes": 0,
+                "inclusiveMs": 1966.6306610000001,
+                "exclusiveMs": 3.2602479999996716
+              },
+              "input": {
+                "calls": 60,
+                "bytes": 58921664,
+                "inclusiveMs": 412.002178,
+                "exclusiveMs": 412.002178
+              },
+              "setup": {
+                "calls": 4,
+                "bytes": 0,
+                "inclusiveMs": 124.13716,
+                "exclusiveMs": 11.65005999999999
+              },
+              "prepare": {
+                "calls": 3,
+                "bytes": 0,
+                "inclusiveMs": 185.120717,
+                "exclusiveMs": 25.370633000000048
+              },
+              "allocation": {
+                "calls": 178,
+                "bytes": 427229444,
+                "inclusiveMs": 52.496753000000034,
+                "exclusiveMs": 52.496753000000034
+              },
+              "upload": {
+                "calls": 44,
+                "bytes": 61601884,
+                "inclusiveMs": 12.544558000000002,
+                "exclusiveMs": 12.544558000000002
+              },
+              "download": {
+                "calls": 25,
+                "bytes": 2666492,
+                "inclusiveMs": 2.0753099999999995,
+                "exclusiveMs": 2.0753099999999995
+              },
+              "copy": {
+                "calls": 36,
+                "bytes": 8296448,
+                "inclusiveMs": 0.51253,
+                "exclusiveMs": 0.51253
+              },
+              "solve": {
+                "calls": 2,
+                "bytes": 0,
+                "inclusiveMs": 1430.747794,
+                "exclusiveMs": 1430.363814
+              },
+              "output": {
+                "calls": 31,
+                "bytes": 2562756,
+                "inclusiveMs": 16.354577,
+                "exclusiveMs": 16.354577
+              }
+            },
+            "allocatedBytes": 427229444,
+            "allocationCount": 178,
+            "peakLiveBytes": 427229444,
+            "liveBytes": 427229444,
+            "retainedReadbackBytes": 2700240,
+            "ownershipSwapBytes": 5885424,
+            "streamWaits": 71
+          },
+          "kernels": [
+            {
+              "phase": "setup",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 68.52617740631104,
+              "hostInclusiveMs": 68.5877
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 181.67769622802734,
+              "hostInclusiveMs": 181.70908
+            },
+            {
+              "phase": "upload",
+              "calls": 44,
+              "bytes": 61601884,
+              "deviceMs": 12.145887936465442,
+              "hostInclusiveMs": 12.391687999999997
+            },
+            {
+              "phase": "download",
+              "calls": 25,
+              "bytes": 2666492,
+              "deviceMs": 1.450336023233831,
+              "hostInclusiveMs": 2.00589
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 36,
+              "bytes": 8296448,
+              "deviceMs": 0.39577600033953786,
+              "hostInclusiveMs": 0.40152
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.5692799985408783,
+              "hostInclusiveMs": 0.38057
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.838432013988495,
+              "hostInclusiveMs": 0.19901000000000002
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.6589759811758995,
+              "hostInclusiveMs": 0.91911
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1049.2161565423012,
+              "hostInclusiveMs": 0.37130899999999994
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.4514559768140316,
+              "hostInclusiveMs": 0.899389
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 350.0621452331543,
+              "hostInclusiveMs": 0.8334990000000001
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 19.055007934570312,
+              "hostInclusiveMs": 0.84849
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.21718400274403393,
+              "hostInclusiveMs": 0.13185
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.062080000061541796,
+              "hostInclusiveMs": 0.12603999999999999
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.04854400013573468,
+              "hostInclusiveMs": 0.11021
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.20953600853681564,
+              "hostInclusiveMs": 0.11445
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.1233279705047607,
+              "hostInclusiveMs": 0.06839
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.6124479994177818,
+              "hostInclusiveMs": 0.62064
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 19.49472004175186,
+              "hostInclusiveMs": 19.472686
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 17.89865618944168,
+              "hostInclusiveMs": 0.3735
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.5560960043221712,
+              "hostInclusiveMs": 0.10543
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.055680000223219395,
+              "hostInclusiveMs": 0.08827
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.41497600078582764,
+              "hostInclusiveMs": 0.11214999999999999
+            },
+            {
+              "phase": "skinBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.261088028550148,
+              "hostInclusiveMs": 0.23362
+            },
+            {
+              "phase": "skinSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.5805439986288548,
+              "hostInclusiveMs": 0.24404900000000002
+            },
+            {
+              "phase": "skinApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 341.4190082550049,
+              "hostInclusiveMs": 0.08696
+            },
+            {
+              "phase": "skinReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.674303986132145,
+              "hostInclusiveMs": 0.10716
+            },
+            {
+              "phase": "selfBroadPhase",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 13.798592031002045,
+              "hostInclusiveMs": 0.21101999999999999
+            },
+            {
+              "phase": "selfProjection",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1035.3582423203625,
+              "hostInclusiveMs": 0.06721899999999999
+            },
+            {
+              "phase": "crossBroadPhase",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "crossProjection",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            }
+          ],
+          "rssBytes": 895197184
+        },
+        {
+          "frame": 1,
+          "packetSha256": "72379b231da25d3364dd2861bea923f91a46199675d9fc6be02bd916bcda8065",
+          "packetBytes": 44181448,
+          "seq": 1,
+          "accepted": false,
+          "replay": 1,
+          "acceptedSeconds": 0,
+          "stateSha256": "89a1522eccc7e0b2025fc22e0b8df3e59d19fdc00b8651696f51afe5bcebf95e",
+          "sensorySha256": "351162008fcf55b33ea6a9e886d0373db07baac08d90a1b7c77ab729d41cab29",
+          "parity": {
+            "positionErrorM": 0,
+            "previousErrorM": 0,
+            "historyError": 0,
+            "fineHistoryError": 0,
+            "forceErrorN": 0,
+            "handleForceErrorN": 0,
+            "handleSlipErrorM": 0,
+            "workErrorJ": 0,
+            "nodes": [
+              {},
+              {}
+            ]
+          },
+          "computeMs": 1645.7953400000006,
+          "proposalMs": 1894.313513,
+          "verifyMs": 465.78218800000104,
+          "settleMs": 35.07787999999891,
+          "inputMs": 0,
+          "fixtureCheckMs": 0,
+          "updateMs": 2395.173581,
+          "inputBytes": 9548096,
+          "checkpointBytes": 14649718,
+          "deltaBytes": 19532960,
+          "deltaCodec": "local-splice-v1",
+          "reusedBytes": 0,
+          "checkpointWireBytes": 0,
+          "numerical": {
+            "scope": "worker-provisional-candidate",
+            "device": "cuda",
+            "protocol": "variational-v2",
+            "attempts": 2,
+            "metalFullIntervals": 0,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterProposals": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterRejected": 0,
+            "nativeOuterOrderingFallbacks": 0,
+            "metalShellIntervals": 0,
+            "nativeCrossClockCandidates": 0
+          },
+          "host": {
+            "stages": {
+              "sha256": {
+                "calls": 2,
+                "inclusiveMs": 28.412633000000824,
+                "exclusiveMs": 28.412633000000824
+              },
+              "parseAsset": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "validateAsset": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "geometry": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "fineGeometry": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "canonical": {
+                "calls": 1,
+                "inclusiveMs": 132.47061200000098,
+                "exclusiveMs": 132.47061200000098
+              },
+              "init": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "parseInput": {
+                "calls": 1,
+                "inclusiveMs": 20.021597999999358,
+                "exclusiveMs": 20.021597999999358
+              },
+              "colliders": {
+                "calls": 1,
+                "inclusiveMs": 0.4754290000000765,
+                "exclusiveMs": 0.4754290000000765
+              },
+              "skinOrder": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "skinAndFine": {
+                "calls": 1,
+                "inclusiveMs": 8.043714999999793,
+                "exclusiveMs": 8.043714999999793
+              },
+              "physics": {
+                "calls": 1,
+                "inclusiveMs": 1645.7813200000005,
+                "exclusiveMs": 1645.7813200000005
+              },
+              "material": {
+                "calls": 1,
+                "inclusiveMs": 0.7362190000003466,
+                "exclusiveMs": 0.7362190000003466
+              },
+              "snapshot": {
+                "calls": 1,
+                "inclusiveMs": 5.8577970000005735,
+                "exclusiveMs": 5.8577970000005735
+              },
+              "delta": {
+                "calls": 1,
+                "inclusiveMs": 14.312522000000172,
+                "exclusiveMs": 14.312522000000172
+              },
+              "propose": {
+                "calls": 1,
+                "inclusiveMs": 1894.2965629999994,
+                "exclusiveMs": 38.1847179999977
+              },
+              "reject-local": {
+                "calls": 1,
+                "inclusiveMs": 35.05363000000034,
+                "exclusiveMs": 35.05363000000034
+              }
+            },
+            "bytes": {
+              "decodedF64": 2410800,
+              "vectorAlloc": 0,
+              "encodedF64": 2410800,
+              "canonical": 14649718,
+              "parentReference": 0
+            },
+            "counts": {
+              "vectorAlloc": 0,
+              "skinSweepReuses": 1
+            }
+          },
+          "nativeBoundary": {
+            "protocol": "variational-v2",
+            "device": "cuda",
+            "precision": "binary64",
+            "uploads": 0,
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 2,
+            "provisionalSubsteps": 1,
+            "linkCount": 192,
+            "callBytes": 2012212,
+            "replyBytes": 2564156,
+            "peakBufferBytes": 0,
+            "kernelMs": 1398.0384521484375,
+            "boundaryMs": 1506.2399249999999,
+            "setupMs": 0,
+            "writeMs": 7.417013000000225,
+            "contextSwitches": 2,
+            "readMs": 1408.377833999999,
+            "readBuffers": 24,
+            "skinTopologyUploads": 0,
+            "skinNumericUpdates": 0,
+            "skinResidentReuses": 2,
+            "skinSharedReuses": 0,
+            "fineTrials": 1,
+            "fineTopologyUploads": 0,
+            "nativeObservationCompactions": 2,
+            "nativeOuterAttempts": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterProposals": 2,
+            "fineReadbacks": 1,
+            "residentContexts": 0
+          },
+          "nativeHost": {
+            "stages": {
+              "startup": {
+                "calls": 0,
+                "bytes": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "orchestration": {
+                "calls": 10,
+                "bytes": 0,
+                "inclusiveMs": 1417.3869,
+                "exclusiveMs": 2.105197999999625
+              },
+              "input": {
+                "calls": 29,
+                "bytes": 2012068,
+                "inclusiveMs": 7.423165000000001,
+                "exclusiveMs": 7.423165000000001
+              },
+              "setup": {
+                "calls": 0,
+                "bytes": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "prepare": {
+                "calls": 3,
+                "bytes": 0,
+                "inclusiveMs": 1.3630390000000001,
+                "exclusiveMs": 0.4194690000000001
+              },
+              "allocation": {
+                "calls": 0,
+                "bytes": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "upload": {
+                "calls": 12,
+                "bytes": 2011184,
+                "inclusiveMs": 1.1466700000000003,
+                "exclusiveMs": 1.1466700000000003
+              },
+              "download": {
+                "calls": 25,
+                "bytes": 2666492,
+                "inclusiveMs": 1.9095979999999997,
+                "exclusiveMs": 1.9095979999999997
+              },
+              "copy": {
+                "calls": 36,
+                "bytes": 8296448,
+                "inclusiveMs": 0.7428400000000001,
+                "exclusiveMs": 0.7428400000000001
+              },
+              "solve": {
+                "calls": 2,
+                "bytes": 0,
+                "inclusiveMs": 1398.347681,
+                "exclusiveMs": 1397.964072
+              },
+              "output": {
+                "calls": 27,
+                "bytes": 2562628,
+                "inclusiveMs": 5.675887999999999,
+                "exclusiveMs": 5.675887999999999
+              }
+            },
+            "allocatedBytes": 0,
+            "allocationCount": 0,
+            "peakLiveBytes": 427229444,
+            "liveBytes": 427229444,
+            "retainedReadbackBytes": 2700240,
+            "ownershipSwapBytes": 5885424,
+            "streamWaits": 39
+          },
+          "kernels": [
+            {
+              "phase": "setup",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.49667201936244965,
+              "hostInclusiveMs": 0.530809
+            },
+            {
+              "phase": "upload",
+              "calls": 12,
+              "bytes": 2011184,
+              "deviceMs": 0.8925439957529306,
+              "hostInclusiveMs": 1.0967
+            },
+            {
+              "phase": "download",
+              "calls": 25,
+              "bytes": 2666492,
+              "deviceMs": 1.352352020330727,
+              "hostInclusiveMs": 1.8335380000000003
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 36,
+              "bytes": 8296448,
+              "deviceMs": 0.5509120025672019,
+              "hostInclusiveMs": 0.59985
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.5564160048961639,
+              "hostInclusiveMs": 0.38008
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.5035200268030167,
+              "hostInclusiveMs": 0.19259000000000004
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.6045759916305542,
+              "hostInclusiveMs": 1.6442890000000001
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1049.4299320280552,
+              "hostInclusiveMs": 0.55418
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.6956480033695698,
+              "hostInclusiveMs": 1.369518
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 320.6441583633423,
+              "hostInclusiveMs": 1.3201080000000003
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 18.315328031778336,
+              "hostInclusiveMs": 1.40518
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.20982400281354785,
+              "hostInclusiveMs": 0.11303000000000002
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.0498240003362298,
+              "hostInclusiveMs": 0.16821
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.021119999699294567,
+              "hostInclusiveMs": 0.11851
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.18025599420070648,
+              "hostInclusiveMs": 0.08188999999999999
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.0388799756765366,
+              "hostInclusiveMs": 0.03087
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.13727999851107597,
+              "hostInclusiveMs": 0.14361000000000002
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 8.140320017933846,
+              "hostInclusiveMs": 8.144115
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 17.229279935359955,
+              "hostInclusiveMs": 0.62257
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.5220799967646599,
+              "hostInclusiveMs": 0.17845999999999998
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.048032000195235014,
+              "hostInclusiveMs": 0.1754
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.3906239988282323,
+              "hostInclusiveMs": 0.16601000000000002
+            },
+            {
+              "phase": "skinBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.755712017416954,
+              "hostInclusiveMs": 0.38508
+            },
+            {
+              "phase": "skinSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.5110080018639565,
+              "hostInclusiveMs": 0.36435
+            },
+            {
+              "phase": "skinApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 312.7730255126953,
+              "hostInclusiveMs": 0.160109
+            },
+            {
+              "phase": "skinReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.478144064545631,
+              "hostInclusiveMs": 0.14882900000000004
+            },
+            {
+              "phase": "selfBroadPhase",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 13.574655592441559,
+              "hostInclusiveMs": 0.2729
+            },
+            {
+              "phase": "selfProjection",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1035.7963141291402,
+              "hostInclusiveMs": 0.12750999999999998
+            },
+            {
+              "phase": "crossBroadPhase",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "crossProjection",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            }
+          ],
+          "rssBytes": 986873856
+        },
+        {
+          "frame": 1,
+          "packetSha256": "72379b231da25d3364dd2861bea923f91a46199675d9fc6be02bd916bcda8065",
+          "packetBytes": 44181448,
+          "seq": 1,
+          "accepted": true,
+          "replay": 2,
+          "acceptedSeconds": 0.004166666666666667,
+          "stateSha256": "89a1522eccc7e0b2025fc22e0b8df3e59d19fdc00b8651696f51afe5bcebf95e",
+          "sensorySha256": "351162008fcf55b33ea6a9e886d0373db07baac08d90a1b7c77ab729d41cab29",
+          "parity": {
+            "positionErrorM": 0,
+            "previousErrorM": 0,
+            "historyError": 0,
+            "fineHistoryError": 0,
+            "forceErrorN": 0,
+            "handleForceErrorN": 0,
+            "handleSlipErrorM": 0,
+            "workErrorJ": 0,
+            "nodes": [
+              {},
+              {}
+            ]
+          },
+          "computeMs": 1608.4360180000003,
+          "proposalMs": 1853.561651,
+          "verifyMs": 460.4500680000001,
+          "settleMs": 16.40538100000049,
+          "inputMs": 0,
+          "fixtureCheckMs": 0,
+          "updateMs": 2330.4171000000006,
+          "inputBytes": 9548096,
+          "checkpointBytes": 14649718,
+          "deltaBytes": 19532960,
+          "deltaCodec": "local-splice-v1",
+          "reusedBytes": 0,
+          "checkpointWireBytes": 0,
+          "numerical": {
+            "scope": "worker-provisional-candidate",
+            "device": "cuda",
+            "protocol": "variational-v2",
+            "attempts": 2,
+            "metalFullIntervals": 0,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterProposals": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterRejected": 0,
+            "nativeOuterOrderingFallbacks": 0,
+            "metalShellIntervals": 0,
+            "nativeCrossClockCandidates": 0
+          },
+          "host": {
+            "stages": {
+              "sha256": {
+                "calls": 3,
+                "inclusiveMs": 32.7589029999981,
+                "exclusiveMs": 32.7589029999981
+              },
+              "parseAsset": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "validateAsset": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "geometry": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "fineGeometry": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "canonical": {
+                "calls": 1,
+                "inclusiveMs": 139.87795000000006,
+                "exclusiveMs": 139.87795000000006
+              },
+              "init": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "parseInput": {
+                "calls": 1,
+                "inclusiveMs": 21.331888000000617,
+                "exclusiveMs": 21.331888000000617
+              },
+              "colliders": {
+                "calls": 1,
+                "inclusiveMs": 0.4352600000001985,
+                "exclusiveMs": 0.4352600000001985
+              },
+              "skinOrder": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "skinAndFine": {
+                "calls": 1,
+                "inclusiveMs": 12.4275630000011,
+                "exclusiveMs": 12.4275630000011
+              },
+              "physics": {
+                "calls": 1,
+                "inclusiveMs": 1608.417238,
+                "exclusiveMs": 1608.417238
+              },
+              "material": {
+                "calls": 1,
+                "inclusiveMs": 0.8720389999998588,
+                "exclusiveMs": 0.8720389999998588
+              },
+              "snapshot": {
+                "calls": 1,
+                "inclusiveMs": 12.304834000000483,
+                "exclusiveMs": 12.304834000000483
+              },
+              "delta": {
+                "calls": 1,
+                "inclusiveMs": 10.157853999999134,
+                "exclusiveMs": 10.157853999999134
+              },
+              "propose": {
+                "calls": 1,
+                "inclusiveMs": 1853.544941,
+                "exclusiveMs": 26.756867000000057
+              },
+              "reject-local": {
+                "calls": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "commit": {
+                "calls": 1,
+                "inclusiveMs": 16.377900999999838,
+                "exclusiveMs": 4.5824460000003455
+              }
+            },
+            "bytes": {
+              "decodedF64": 184560,
+              "vectorAlloc": 0,
+              "encodedF64": 2410800,
+              "canonical": 14649718,
+              "parentReference": 0
+            },
+            "counts": {
+              "vectorAlloc": 0,
+              "skinSweepReuses": 1
+            }
+          },
+          "nativeBoundary": {
+            "protocol": "variational-v2",
+            "device": "cuda",
+            "precision": "binary64",
+            "uploads": 0,
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 2,
+            "provisionalSubsteps": 1,
+            "linkCount": 192,
+            "callBytes": 2012212,
+            "replyBytes": 2564156,
+            "peakBufferBytes": 0,
+            "kernelMs": 1398.0848999023438,
+            "boundaryMs": 1514.0878479999992,
+            "setupMs": 0,
+            "writeMs": 5.755398000001151,
+            "contextSwitches": 2,
+            "readMs": 1406.6733470000072,
+            "readBuffers": 24,
+            "skinTopologyUploads": 0,
+            "skinNumericUpdates": 0,
+            "skinResidentReuses": 2,
+            "skinSharedReuses": 0,
+            "fineTrials": 1,
+            "fineTopologyUploads": 0,
+            "nativeObservationCompactions": 2,
+            "nativeOuterAttempts": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterProposals": 2,
+            "fineReadbacks": 1,
+            "residentContexts": 0
+          },
+          "nativeHost": {
+            "stages": {
+              "startup": {
+                "calls": 0,
+                "bytes": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "orchestration": {
+                "calls": 10,
+                "bytes": 0,
+                "inclusiveMs": 1414.084373,
+                "exclusiveMs": 1.2602600000003104
+              },
+              "input": {
+                "calls": 29,
+                "bytes": 2012068,
+                "inclusiveMs": 6.076508,
+                "exclusiveMs": 6.076508
+              },
+              "setup": {
+                "calls": 0,
+                "bytes": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "prepare": {
+                "calls": 3,
+                "bytes": 0,
+                "inclusiveMs": 1.465169,
+                "exclusiveMs": 0.41677999999999993
+              },
+              "allocation": {
+                "calls": 0,
+                "bytes": 0,
+                "inclusiveMs": 0,
+                "exclusiveMs": 0
+              },
+              "upload": {
+                "calls": 12,
+                "bytes": 2011184,
+                "inclusiveMs": 1.051298,
+                "exclusiveMs": 1.051298
+              },
+              "download": {
+                "calls": 25,
+                "bytes": 2666492,
+                "inclusiveMs": 1.6201790000000003,
+                "exclusiveMs": 1.6201790000000003
+              },
+              "copy": {
+                "calls": 36,
+                "bytes": 8296448,
+                "inclusiveMs": 0.612749,
+                "exclusiveMs": 0.612749
+              },
+              "solve": {
+                "calls": 2,
+                "bytes": 0,
+                "inclusiveMs": 1398.200632,
+                "exclusiveMs": 1397.994002
+              },
+              "output": {
+                "calls": 27,
+                "bytes": 2562628,
+                "inclusiveMs": 5.0525970000000004,
+                "exclusiveMs": 5.0525970000000004
+              }
+            },
+            "allocatedBytes": 0,
+            "allocationCount": 0,
+            "peakLiveBytes": 427229444,
+            "liveBytes": 427229444,
+            "retainedReadbackBytes": 2700240,
+            "ownershipSwapBytes": 5885424,
+            "streamWaits": 39
+          },
+          "kernels": [
+            {
+              "phase": "setup",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.4439679831266403,
+              "hostInclusiveMs": 0.48062900000000003
+            },
+            {
+              "phase": "upload",
+              "calls": 12,
+              "bytes": 2011184,
+              "deviceMs": 0.8918400034308434,
+              "hostInclusiveMs": 1.0031979999999998
+            },
+            {
+              "phase": "download",
+              "calls": 25,
+              "bytes": 2666492,
+              "deviceMs": 1.117344002239406,
+              "hostInclusiveMs": 1.557079
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 36,
+              "bytes": 8296448,
+              "deviceMs": 0.45228799851611257,
+              "hostInclusiveMs": 0.4907099999999999
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.5884160101413727,
+              "hostInclusiveMs": 0.38199
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.5398399755358696,
+              "hostInclusiveMs": 0.16367900000000002
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.605919986963272,
+              "hostInclusiveMs": 1.12029
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1049.8224697709084,
+              "hostInclusiveMs": 0.35640000000000005
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.6943039931356907,
+              "hostInclusiveMs": 1.061599
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 320.2612180709839,
+              "hostInclusiveMs": 1.0594200000000003
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 18.279840052127838,
+              "hostInclusiveMs": 1.01738
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.21212800359353423,
+              "hostInclusiveMs": 0.08931
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.051455999724566936,
+              "hostInclusiveMs": 0.14007
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.02172800083644688,
+              "hostInclusiveMs": 0.13404999999999997
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.17894400469958782,
+              "hostInclusiveMs": 0.14489
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.0420480370521545,
+              "hostInclusiveMs": 0.03999
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.09036799892783165,
+              "hostInclusiveMs": 0.09670999999999999
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 6.59644789993763,
+              "hostInclusiveMs": 6.571726
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 17.188415825366974,
+              "hostInclusiveMs": 0.42509
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.5219519976526499,
+              "hostInclusiveMs": 0.12114
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.048511999659240246,
+              "hostInclusiveMs": 0.12650999999999998
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.3936640005558729,
+              "hostInclusiveMs": 0.13291
+            },
+            {
+              "phase": "skinBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.7440640032291412,
+              "hostInclusiveMs": 0.28653
+            },
+            {
+              "phase": "skinSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.5123839974403381,
+              "hostInclusiveMs": 0.26389000000000007
+            },
+            {
+              "phase": "skinApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 312.4001626968384,
+              "hostInclusiveMs": 0.16372
+            },
+            {
+              "phase": "skinReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.474015980958939,
+              "hostInclusiveMs": 0.134
+            },
+            {
+              "phase": "selfBroadPhase",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 13.419360160827637,
+              "hostInclusiveMs": 0.16454
+            },
+            {
+              "phase": "selfProjection",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1036.3418466113508,
+              "hostInclusiveMs": 0.08256999999999999
+            },
+            {
+              "phase": "crossBroadPhase",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "crossProjection",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            }
+          ],
+          "rssBytes": 1027510272
+        }
+      ],
+      "totalMs": 11846.649292
+    }
+  },
+  "matchesIntegratedMacStateAndSensory": [
+    true,
+    true,
+    true
+  ]
+}

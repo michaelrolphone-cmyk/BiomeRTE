@@ -1,0 +1,186 @@
+{
+  "format": "biomerte-worker-observations/1",
+  "source": "Production Cloudflare Worker invocation and application logs before the first D1 load fix. Windows are bounded by the most recent 100 events returned. An error-level application log and its HTTP invocation can describe the same failure.",
+  "worker": "4d1b307bd43ba173de5f66493fc907730a0dd29c",
+  "errors": {
+    "first_utc": "2026-12-01T08:19:03.558Z",
+    "last_utc": "2026-12-01T08:19:46.869Z",
+    "http": [
+      {
+        "route": "/internal/controller-checkpoint/v1/missing",
+        "status": 409,
+        "count": 12
+      },
+      {
+        "route": "/internal/service-witness/v1",
+        "status": 503,
+        "count": 5
+      },
+      {
+        "route": "/v1/call",
+        "status": 503,
+        "count": 12
+      },
+      {
+        "route": "/bridge/next",
+        "status": 503,
+        "count": 21
+      },
+      {
+        "route": "/bridge/ha/heartbeat",
+        "status": 503,
+        "count": 3
+      },
+      {
+        "route": "/internal/controller-checkpoint/v1/collect",
+        "status": 503,
+        "count": 2
+      },
+      {
+        "route": "/api/decisions",
+        "status": 403,
+        "count": 1
+      },
+      {
+        "route": "/internal/controller-checkpoint/v1/missing",
+        "status": 503,
+        "count": 2
+      },
+      {
+        "route": "/internal/controller-checkpoint/v1/collect",
+        "status": 409,
+        "count": 1
+      },
+      {
+        "route": "/bridge/connect",
+        "status": null,
+        "count": 2
+      },
+      {
+        "route": "/maintenance/device",
+        "status": 503,
+        "count": 2
+      }
+    ],
+    "application": [
+      {
+        "route": "/v1/call",
+        "category": "database_error",
+        "count": 11
+      },
+      {
+        "route": "/bridge/next",
+        "category": "database_error",
+        "count": 21
+      },
+      {
+        "route": "/bridge/ha/heartbeat",
+        "category": "database_error",
+        "count": 3
+      },
+      {
+        "route": "/maintenance/device",
+        "category": "database_error",
+        "count": 2
+      }
+    ]
+  },
+  "surrounding": {
+    "first_utc": "2026-12-01T08:20:26.949Z",
+    "last_utc": "2026-12-01T08:20:45.581Z",
+    "routes": [
+      {
+        "route": "/v1/call",
+        "status": 200,
+        "count": 27,
+        "worker_wall_p95_ms": 289
+      },
+      {
+        "route": "/bridge/next",
+        "status": 200,
+        "count": 48,
+        "worker_wall_p95_ms": 789
+      },
+      {
+        "route": "/internal/service-witness/v1",
+        "status": 200,
+        "count": 7,
+        "worker_wall_p95_ms": 550
+      },
+      {
+        "route": "/maintenance/device",
+        "status": 200,
+        "count": 3,
+        "worker_wall_p95_ms": 1435
+      },
+      {
+        "route": "/internal/controller-checkpoint/v1/collect",
+        "status": 409,
+        "count": 1,
+        "worker_wall_p95_ms": 62
+      },
+      {
+        "route": "/api/provider/call",
+        "status": 200,
+        "count": 1,
+        "worker_wall_p95_ms": 13038
+      },
+      {
+        "route": "/internal/controller-checkpoint/v1/put",
+        "status": 200,
+        "count": 2,
+        "worker_wall_p95_ms": 872
+      },
+      {
+        "route": "/bridge/ha/heartbeat",
+        "status": 200,
+        "count": 7,
+        "worker_wall_p95_ms": 340
+      },
+      {
+        "route": "/internal/controller-checkpoint/v1/missing",
+        "status": 409,
+        "count": 2,
+        "worker_wall_p95_ms": 66
+      },
+      {
+        "route": "/api/decisions",
+        "status": 200,
+        "count": 1,
+        "worker_wall_p95_ms": 574
+      },
+      {
+        "route": "/mcp",
+        "status": 200,
+        "count": 1,
+        "worker_wall_p95_ms": 802
+      }
+    ]
+  },
+  "retained_controller_declaration_fixture": {
+    "samples": 20,
+    "method": "Actual SQLite, one fresh Worker environment wrapper per managed call, retaining the same enrolled site. All 20 resolved the original authority before and after.",
+    "before_statements": {
+      "select": 60,
+      "create_table_if_not_exists": 20,
+      "insert_on_conflict_do_nothing": 20
+    },
+    "after_statements": {
+      "select": 20
+    },
+    "external_oauth": {
+      "before_reads_per_call": 2,
+      "after_reads_per_call": 1,
+      "fresh_authorization": true
+    }
+  },
+  "later_v110_error_window": {
+    "start": "2026-12-01T08:38:51.264Z",
+    "end": "2026-12-01T08:51:06.461Z",
+    "counts": {
+      "cf-worker-event 503  /api/provider/call": 1,
+      "cf-worker-event 409  /internal/controller-checkpoint/v1/missing": 89,
+      "cf-worker-event 409  /internal/controller-checkpoint/v1/collect": 10
+    }
+  }
+}

@@ -1,0 +1,202 @@
+{
+  "fixture": "outer",
+  "shaderSha256": "3e60a4cd091f921580ca8513a233cfbe1596daea02e494db07e8df1f3879d401",
+  "metalDevice": "Apple M2",
+  "runtimeBatches": {
+    "commands": 112,
+    "wholeTrials": 58,
+    "sweeps": 0,
+    "receipts": 54
+  },
+  "report": {
+    "scope": "Four accepted adaptive physical substeps with actual static support contact, complete native outer work and retry custody",
+    "report": {
+      "substeps": 4,
+      "iterationRetries": 0,
+      "retries": 0,
+      "maxAcceptedSweeps": 6,
+      "unresolvedJ": 0,
+      "checked": true,
+      "workBoundJ": 0,
+      "handleWorkJ": 0,
+      "capsuleWorkJ": 0,
+      "netWorkResidualJ": -4.246732800000573e-06,
+      "workToleranceJ": 1e-08
+    },
+    "native": {
+      "substeps": 4,
+      "iterationRetries": 0,
+      "retries": 0,
+      "maxAcceptedSweeps": 6,
+      "unresolvedJ": 0,
+      "checked": true,
+      "workBoundJ": 0,
+      "handleWorkJ": 0,
+      "capsuleWorkJ": 0,
+      "netWorkResidualJ": -4.246732800000573e-06,
+      "workToleranceJ": 1e-08
+    },
+    "outerProof": {
+      "trials": 4,
+      "sweeps": 24,
+      "acceptedSubsteps": 4
+    },
+    "errors": {
+      "p": 0,
+      "prev": 0,
+      "history": 1.5407439555097887e-33,
+      "membraneJ": 0,
+      "bendingJ": 0,
+      "kineticJ": 0,
+      "gravityJ": 0,
+      "totalJ": 0,
+      "force": 1.3877787807814457e-17,
+      "substeps": 0,
+      "iterationRetries": 0,
+      "retries": 0,
+      "maxAcceptedSweeps": 0,
+      "unresolvedJ": 0,
+      "workBoundJ": 0,
+      "handleWorkJ": 0,
+      "capsuleWorkJ": 0,
+      "netWorkResidualJ": 0,
+      "workToleranceJ": 0
+    },
+    "forceN": 0.012707971299770311,
+    "nodes": {
+      "support": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24
+      ]
+    },
+    "bytes": {
+      "ordinary": {
+        "input": 17888,
+        "output": 9840
+      },
+      "native": {
+        "input": 16908,
+        "output": 3528
+      }
+    },
+    "device": {
+      "protocol": "variational-v2",
+      "device": "metal",
+      "precision": "binary64",
+      "uploads": 3,
+      "attempts": 58,
+      "deviceIntervals": 0,
+      "portableIntervals": 0,
+      "rollbacks": 0,
+      "fallbacks": 0,
+      "metalShellIntervals": 24,
+      "metalFullIntervals": 23,
+      "metalDescents": 504,
+      "partialDevice": "variational/legacy-shell+fine-history+links+self/capsule/skin/cross+rigid/occupancy/floor-contact",
+      "faults": 0,
+      "checkpointRebases": 0,
+      "provisionalSubsteps": 3,
+      "linkCount": 0,
+      "callBytes": 141692,
+      "replyBytes": 289696,
+      "peakBufferBytes": 1041772,
+      "kernelMs": 34389.00601199999,
+      "boundaryMs": 39916.462421,
+      "setupMs": 251.2544159999995,
+      "contextSwitches": 2,
+      "deviceOuterSaves": 4,
+      "residentContexts": 1,
+      "nativeObservationCompactions": 35,
+      "nativeOuterAttempts": 23,
+      "nativeOuterSweeps": 480,
+      "nativeOuterProposals": 23,
+      "contextReleases": 1
+    },
+    "rail": {
+      "retried": [
+        {
+          "i": 14,
+          "report": {
+            "substeps": 3,
+            "iterationRetries": 12,
+            "retries": 7,
+            "maxAcceptedSweeps": 24,
+            "unresolvedJ": 4.725095769235119e-06,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -8.844174596226492e-05,
+            "workToleranceJ": 1e-08
+          },
+          "proof": {
+            "trials": 26,
+            "sweeps": 312,
+            "acceptedSubsteps": 3
+          }
+        },
+        {
+          "i": 19,
+          "report": {
+            "substeps": 2,
+            "iterationRetries": 0,
+            "retries": 1,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -7.810504169306065e-05,
+            "workToleranceJ": 1e-08
+          },
+          "proof": {
+            "trials": 3,
+            "sweeps": 18,
+            "acceptedSubsteps": 2
+          }
+        }
+      ],
+      "errors": {
+        "p": 5.273559366969494e-16,
+        "prev": 5.273559366969494e-16,
+        "history": 3.657149453065167e-16,
+        "membraneJ": 1.111307226797642e-17,
+        "bendingJ": 3.5236570605778894e-19,
+        "kineticJ": 5.204170427930421e-18,
+        "gravityJ": 2.168404344971009e-18,
+        "totalJ": 1.474514954580286e-17,
+        "substeps": 0,
+        "retries": 0,
+        "iterationRetries": 0,
+        "unresolvedJ": 1.734723475976807e-18,
+        "workBoundJ": 0,
+        "force": 6.938893903907228e-15
+      },
+      "accepted": 21
+    }
+  }
+}

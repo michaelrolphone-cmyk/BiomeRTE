@@ -1,0 +1,916 @@
+{
+  "scope": "Linux synthetic moving surface projection only. No enrolled geometry, material integration, accepted clock advance or rendering.",
+  "machine": "x86_64",
+  "compiler": "c++ (Debian 14.2.0-19) 14.2.0",
+  "flags": [
+    "-O3",
+    "-std=c++17",
+    "-ffp-contract=off"
+  ],
+  "sourceSHA256": "3a193c5fd84709b945ec799fa3ce091a4f9731b635a24ea830a982d37577a888",
+  "fixture": "384 mm square unsigned skin, 0.8 mm sinusoidal relief. Cloth pitch 16 mm, swept contact radius 0.5 mm. Narrow, half-width and full-width cloth spans are 48, 192 and 384 mm. The separated patch is displaced one body width.",
+  "protocol": "Actual portable Worker.updateOuterSkin(0.125,0.875) and Worker.solveSkin(1/120) with fresh interpolated trees. Two independent processes per policy in eager, demand, demand, eager order. Each discards one cold sample then times five identical projections. Timings are medians of ten warm calls. Total wall time is measured independently from its component medians. processCpuMs uses std::clock and excludes scheduling delays. Endpoints and profiles are read after each set of five.",
+  "comparison": "matchingState compares all cloth positions, ordered contact ranks, count, force, work and signed work at equal body pitch. vs4mm compares coarser eager meshes with the 4 mm eager sample, a discretization reference without a physical accuracy guarantee. A node is counted once for missed or extra contact. No triangle count threshold is inferred.",
+  "rows": [
+    {
+      "coverage": "separated",
+      "bodyPitchMm": 64,
+      "clothCellsPerSide": 3,
+      "bodyTriangles": 72,
+      "bodyPrimitives": 192,
+      "eager": {
+        "leaves": 192,
+        "partitions": 190,
+        "prepareMs": 0.029488,
+        "solveMs": 0.004556,
+        "totalMs": 0.035082,
+        "processCpuMs": 0.0355,
+        "totalRangeMs": [
+          0.02003,
+          0.051476
+        ]
+      },
+      "demand": {
+        "leaves": 0,
+        "partitions": 0,
+        "prepareMs": 0.001097,
+        "solveMs": 0.002453,
+        "totalMs": 0.003545,
+        "processCpuMs": 0.004,
+        "totalRangeMs": [
+          0.003465,
+          0.003966
+        ]
+      },
+      "speedup": 9.896,
+      "cpuSpeedup": 8.875,
+      "matchingState": true,
+      "contactNodes": 0,
+      "forceN": 0,
+      "workJ": 0,
+      "vs4mm": {
+        "maxPositionMm": 0.0,
+        "rmsPositionMm": 0.0,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0,
+        "absWorkJ": 0
+      }
+    },
+    {
+      "coverage": "narrow",
+      "bodyPitchMm": 64,
+      "clothCellsPerSide": 3,
+      "bodyTriangles": 72,
+      "bodyPrimitives": 192,
+      "eager": {
+        "leaves": 192,
+        "partitions": 190,
+        "prepareMs": 0.019449,
+        "solveMs": 0.029854,
+        "totalMs": 0.049859,
+        "processCpuMs": 0.0505,
+        "totalRangeMs": [
+          0.040991,
+          0.1085
+        ]
+      },
+      "demand": {
+        "leaves": 25,
+        "partitions": 49,
+        "prepareMs": 0.001167,
+        "solveMs": 0.039663,
+        "totalMs": 0.040935,
+        "processCpuMs": 0.041,
+        "totalRangeMs": [
+          0.033819,
+          0.421571
+        ]
+      },
+      "speedup": 1.218,
+      "cpuSpeedup": 1.232,
+      "matchingState": true,
+      "contactNodes": 16,
+      "forceN": 0.009708719890833394,
+      "workJ": 2.1849291331861166e-05,
+      "vs4mm": {
+        "maxPositionMm": 0.621488207,
+        "rmsPositionMm": 0.473758412,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0.0023427488633780205,
+        "absWorkJ": 4.2636183654378234e-06
+      }
+    },
+    {
+      "coverage": "half-width",
+      "bodyPitchMm": 64,
+      "clothCellsPerSide": 12,
+      "bodyTriangles": 72,
+      "bodyPrimitives": 192,
+      "eager": {
+        "leaves": 192,
+        "partitions": 190,
+        "prepareMs": 0.027035,
+        "solveMs": 0.486478,
+        "totalMs": 0.679712,
+        "processCpuMs": 0.6805,
+        "totalRangeMs": [
+          0.404617,
+          1.079081
+        ]
+      },
+      "demand": {
+        "leaves": 82,
+        "partitions": 110,
+        "prepareMs": 0.001382,
+        "solveMs": 0.554383,
+        "totalMs": 0.555579,
+        "processCpuMs": 0.556,
+        "totalRangeMs": [
+          0.419288,
+          0.929731
+        ]
+      },
+      "speedup": 1.223,
+      "cpuSpeedup": 1.224,
+      "matchingState": true,
+      "contactNodes": 169,
+      "forceN": 0.06332645974620872,
+      "workJ": 0.00014068983635469226,
+      "vs4mm": {
+        "maxPositionMm": 0.755490655,
+        "rmsPositionMm": 0.363550285,
+        "missedContacts": 0,
+        "extraContacts": 16,
+        "absForceN": 0.006426462285419737,
+        "absWorkJ": 8.19715079496716e-06
+      }
+    },
+    {
+      "coverage": "full-width",
+      "bodyPitchMm": 64,
+      "clothCellsPerSide": 24,
+      "bodyTriangles": 72,
+      "bodyPrimitives": 192,
+      "eager": {
+        "leaves": 192,
+        "partitions": 190,
+        "prepareMs": 0.046564,
+        "solveMs": 1.964063,
+        "totalMs": 2.015188,
+        "processCpuMs": 2.0315,
+        "totalRangeMs": [
+          1.680228,
+          2.443674
+        ]
+      },
+      "demand": {
+        "leaves": 192,
+        "partitions": 190,
+        "prepareMs": 0.002694,
+        "solveMs": 2.115245,
+        "totalMs": 2.117643,
+        "processCpuMs": 2.119,
+        "totalRangeMs": [
+          1.648431,
+          3.357341
+        ]
+      },
+      "speedup": 0.952,
+      "cpuSpeedup": 0.959,
+      "matchingState": true,
+      "contactNodes": 625,
+      "forceN": 0.23436414985023254,
+      "workJ": 0.0005205261550283221,
+      "vs4mm": {
+        "maxPositionMm": 0.757483205,
+        "rmsPositionMm": 0.34074727,
+        "missedContacts": 0,
+        "extraContacts": 52,
+        "absForceN": 0.022857834028933682,
+        "absWorkJ": 2.9096503295555237e-05
+      }
+    },
+    {
+      "coverage": "separated",
+      "bodyPitchMm": 32,
+      "clothCellsPerSide": 3,
+      "bodyTriangles": 288,
+      "bodyPrimitives": 744,
+      "eager": {
+        "leaves": 744,
+        "partitions": 742,
+        "prepareMs": 0.105716,
+        "solveMs": 0.011752,
+        "totalMs": 0.118856,
+        "processCpuMs": 0.1185,
+        "totalRangeMs": [
+          0.08174,
+          0.231722
+        ]
+      },
+      "demand": {
+        "leaves": 0,
+        "partitions": 0,
+        "prepareMs": 0.006209,
+        "solveMs": 0.008207,
+        "totalMs": 0.014436,
+        "processCpuMs": 0.015,
+        "totalRangeMs": [
+          0.01347,
+          0.015543
+        ]
+      },
+      "speedup": 8.233,
+      "cpuSpeedup": 7.9,
+      "matchingState": true,
+      "contactNodes": 0,
+      "forceN": 0,
+      "workJ": 0,
+      "vs4mm": {
+        "maxPositionMm": 0.0,
+        "rmsPositionMm": 0.0,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0,
+        "absWorkJ": 0
+      }
+    },
+    {
+      "coverage": "narrow",
+      "bodyPitchMm": 32,
+      "clothCellsPerSide": 3,
+      "bodyTriangles": 288,
+      "bodyPrimitives": 744,
+      "eager": {
+        "leaves": 744,
+        "partitions": 742,
+        "prepareMs": 0.094564,
+        "solveMs": 0.038151,
+        "totalMs": 0.136562,
+        "processCpuMs": 0.137,
+        "totalRangeMs": [
+          0.10205,
+          0.349665
+        ]
+      },
+      "demand": {
+        "leaves": 29,
+        "partitions": 66,
+        "prepareMs": 0.00671,
+        "solveMs": 0.088746,
+        "totalMs": 0.098305,
+        "processCpuMs": 0.0985,
+        "totalRangeMs": [
+          0.073648,
+          0.588188
+        ]
+      },
+      "speedup": 1.389,
+      "cpuSpeedup": 1.391,
+      "matchingState": true,
+      "contactNodes": 16,
+      "forceN": 0.010800763428097836,
+      "workJ": 2.430065723903534e-05,
+      "vs4mm": {
+        "maxPositionMm": 0.429307716,
+        "rmsPositionMm": 0.400544905,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0.0012507053261135784,
+        "absWorkJ": 1.8122524582636506e-06
+      }
+    },
+    {
+      "coverage": "half-width",
+      "bodyPitchMm": 32,
+      "clothCellsPerSide": 12,
+      "bodyTriangles": 288,
+      "bodyPrimitives": 744,
+      "eager": {
+        "leaves": 744,
+        "partitions": 742,
+        "prepareMs": 0.15937,
+        "solveMs": 0.905436,
+        "totalMs": 1.061876,
+        "processCpuMs": 1.0645,
+        "totalRangeMs": [
+          0.903573,
+          1.682703
+        ]
+      },
+      "demand": {
+        "leaves": 340,
+        "partitions": 405,
+        "prepareMs": 0.008017,
+        "solveMs": 1.388607,
+        "totalMs": 1.395538,
+        "processCpuMs": 1.397,
+        "totalRangeMs": [
+          1.260829,
+          3.146701
+        ]
+      },
+      "speedup": 0.761,
+      "cpuSpeedup": 0.762,
+      "matchingState": true,
+      "contactNodes": 165,
+      "forceN": 0.06516666661037816,
+      "workJ": 0.00014266382210997828,
+      "vs4mm": {
+        "maxPositionMm": 0.472104405,
+        "rmsPositionMm": 0.195495094,
+        "missedContacts": 0,
+        "extraContacts": 12,
+        "absForceN": 0.004586255421250296,
+        "absWorkJ": 6.223165039681138e-06
+      }
+    },
+    {
+      "coverage": "full-width",
+      "bodyPitchMm": 32,
+      "clothCellsPerSide": 24,
+      "bodyTriangles": 288,
+      "bodyPrimitives": 744,
+      "eager": {
+        "leaves": 744,
+        "partitions": 742,
+        "prepareMs": 0.213821,
+        "solveMs": 3.584493,
+        "totalMs": 3.817431,
+        "processCpuMs": 3.821,
+        "totalRangeMs": [
+          3.296101,
+          4.891046
+        ]
+      },
+      "demand": {
+        "leaves": 744,
+        "partitions": 742,
+        "prepareMs": 0.010947,
+        "solveMs": 4.976495,
+        "totalMs": 4.986179,
+        "processCpuMs": 4.991,
+        "totalRangeMs": [
+          3.896506,
+          7.290813
+        ]
+      },
+      "speedup": 0.766,
+      "cpuSpeedup": 0.766,
+      "matchingState": true,
+      "contactNodes": 613,
+      "forceN": 0.2389973938499824,
+      "workJ": 0.0005243562184155504,
+      "vs4mm": {
+        "maxPositionMm": 0.516615622,
+        "rmsPositionMm": 0.201376275,
+        "missedContacts": 0,
+        "extraContacts": 40,
+        "absForceN": 0.018224590029183835,
+        "absWorkJ": 2.5266439908326914e-05
+      }
+    },
+    {
+      "coverage": "separated",
+      "bodyPitchMm": 16,
+      "clothCellsPerSide": 3,
+      "bodyTriangles": 1152,
+      "bodyPrimitives": 2928,
+      "eager": {
+        "leaves": 2928,
+        "partitions": 2926,
+        "prepareMs": 0.903789,
+        "solveMs": 0.048256,
+        "totalMs": 0.946922,
+        "processCpuMs": 0.9485,
+        "totalRangeMs": [
+          0.912906,
+          1.294389
+        ]
+      },
+      "demand": {
+        "leaves": 0,
+        "partitions": 0,
+        "prepareMs": 0.020425,
+        "solveMs": 0.018682,
+        "totalMs": 0.039172,
+        "processCpuMs": 0.0395,
+        "totalRangeMs": [
+          0.028262,
+          0.052748
+        ]
+      },
+      "speedup": 24.173,
+      "cpuSpeedup": 24.013,
+      "matchingState": true,
+      "contactNodes": 0,
+      "forceN": 0,
+      "workJ": 0,
+      "vs4mm": {
+        "maxPositionMm": 0.0,
+        "rmsPositionMm": 0.0,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0,
+        "absWorkJ": 0
+      }
+    },
+    {
+      "coverage": "narrow",
+      "bodyPitchMm": 16,
+      "clothCellsPerSide": 3,
+      "bodyTriangles": 1152,
+      "bodyPrimitives": 2928,
+      "eager": {
+        "leaves": 2928,
+        "partitions": 2926,
+        "prepareMs": 0.912902,
+        "solveMs": 0.1115,
+        "totalMs": 1.037175,
+        "processCpuMs": 1.039,
+        "totalRangeMs": [
+          0.89528,
+          1.286679
+        ]
+      },
+      "demand": {
+        "leaves": 89,
+        "partitions": 152,
+        "prepareMs": 0.021512,
+        "solveMs": 0.36553,
+        "totalMs": 0.404968,
+        "processCpuMs": 0.406,
+        "totalRangeMs": [
+          0.250349,
+          0.551484
+        ]
+      },
+      "speedup": 2.561,
+      "cpuSpeedup": 2.559,
+      "matchingState": true,
+      "contactNodes": 16,
+      "forceN": 0.011613032636230017,
+      "workJ": 2.612519478505015e-05,
+      "vs4mm": {
+        "maxPositionMm": 0.421961015,
+        "rmsPositionMm": 0.393567809,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0.0004384361179813976,
+        "absWorkJ": 1.2285087751162031e-08
+      }
+    },
+    {
+      "coverage": "half-width",
+      "bodyPitchMm": 16,
+      "clothCellsPerSide": 12,
+      "bodyTriangles": 1152,
+      "bodyPrimitives": 2928,
+      "eager": {
+        "leaves": 2928,
+        "partitions": 2926,
+        "prepareMs": 1.188514,
+        "solveMs": 2.350748,
+        "totalMs": 3.441909,
+        "processCpuMs": 3.448,
+        "totalRangeMs": [
+          2.916671,
+          3.676205
+        ]
+      },
+      "demand": {
+        "leaves": 999,
+        "partitions": 1148,
+        "prepareMs": 0.031532,
+        "solveMs": 3.581222,
+        "totalMs": 3.616338,
+        "processCpuMs": 3.6205,
+        "totalRangeMs": [
+          3.273759,
+          8.781251
+        ]
+      },
+      "speedup": 0.952,
+      "cpuSpeedup": 0.952,
+      "matchingState": true,
+      "contactNodes": 153,
+      "forceN": 0.06752013153300462,
+      "workJ": 0.00014387070659527436,
+      "vs4mm": {
+        "maxPositionMm": 0.071712634,
+        "rmsPositionMm": 0.033728368,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0.002232790498623835,
+        "absWorkJ": 5.016280554385056e-06
+      }
+    },
+    {
+      "coverage": "full-width",
+      "bodyPitchMm": 16,
+      "clothCellsPerSide": 24,
+      "bodyTriangles": 1152,
+      "bodyPrimitives": 2928,
+      "eager": {
+        "leaves": 2928,
+        "partitions": 2926,
+        "prepareMs": 1.299127,
+        "solveMs": 8.922044,
+        "totalMs": 11.558362,
+        "processCpuMs": 11.549,
+        "totalRangeMs": [
+          9.355137,
+          37.951056
+        ]
+      },
+      "demand": {
+        "leaves": 2902,
+        "partitions": 2913,
+        "prepareMs": 0.038106,
+        "solveMs": 11.937783,
+        "totalMs": 11.976736,
+        "processCpuMs": 11.983,
+        "totalRangeMs": [
+          9.334717,
+          26.881615
+        ]
+      },
+      "speedup": 0.965,
+      "cpuSpeedup": 0.964,
+      "matchingState": true,
+      "contactNodes": 573,
+      "forceN": 0.24776763945671246,
+      "workJ": 0.0005284900094191909,
+      "vs4mm": {
+        "maxPositionMm": 0.161085684,
+        "rmsPositionMm": 0.039630665,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0.00945434442245377,
+        "absWorkJ": 2.113264890468648e-05
+      }
+    },
+    {
+      "coverage": "separated",
+      "bodyPitchMm": 8,
+      "clothCellsPerSide": 3,
+      "bodyTriangles": 4608,
+      "bodyPrimitives": 11616,
+      "eager": {
+        "leaves": 11616,
+        "partitions": 11614,
+        "prepareMs": 4.894571,
+        "solveMs": 0.59637,
+        "totalMs": 5.49094,
+        "processCpuMs": 5.495,
+        "totalRangeMs": [
+          4.37354,
+          60.412548
+        ]
+      },
+      "demand": {
+        "leaves": 0,
+        "partitions": 0,
+        "prepareMs": 0.078771,
+        "solveMs": 0.069648,
+        "totalMs": 0.14523,
+        "processCpuMs": 0.146,
+        "totalRangeMs": [
+          0.107599,
+          0.237079
+        ]
+      },
+      "speedup": 37.809,
+      "cpuSpeedup": 37.637,
+      "matchingState": true,
+      "contactNodes": 0,
+      "forceN": 0,
+      "workJ": 0,
+      "vs4mm": {
+        "maxPositionMm": 0.0,
+        "rmsPositionMm": 0.0,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0,
+        "absWorkJ": 0
+      }
+    },
+    {
+      "coverage": "narrow",
+      "bodyPitchMm": 8,
+      "clothCellsPerSide": 3,
+      "bodyTriangles": 4608,
+      "bodyPrimitives": 11616,
+      "eager": {
+        "leaves": 11616,
+        "partitions": 11614,
+        "prepareMs": 4.508816,
+        "solveMs": 0.588953,
+        "totalMs": 5.09777,
+        "processCpuMs": 5.104,
+        "totalRangeMs": [
+          4.121538,
+          7.425186
+        ]
+      },
+      "demand": {
+        "leaves": 337,
+        "partitions": 433,
+        "prepareMs": 0.104073,
+        "solveMs": 1.61077,
+        "totalMs": 1.720127,
+        "processCpuMs": 1.7225,
+        "totalRangeMs": [
+          1.197486,
+          2.849693
+        ]
+      },
+      "speedup": 2.964,
+      "cpuSpeedup": 2.963,
+      "matchingState": true,
+      "contactNodes": 16,
+      "forceN": 0.012035843080656328,
+      "workJ": 2.6078434338264245e-05,
+      "vs4mm": {
+        "maxPositionMm": 0.007222173,
+        "rmsPositionMm": 0.00376069,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 1.562567355508672e-05,
+        "absWorkJ": 3.447535903474479e-08
+      }
+    },
+    {
+      "coverage": "half-width",
+      "bodyPitchMm": 8,
+      "clothCellsPerSide": 12,
+      "bodyTriangles": 4608,
+      "bodyPrimitives": 11616,
+      "eager": {
+        "leaves": 11616,
+        "partitions": 11614,
+        "prepareMs": 4.144377,
+        "solveMs": 3.633183,
+        "totalMs": 7.783494,
+        "processCpuMs": 7.788,
+        "totalRangeMs": [
+          7.296096,
+          10.041777
+        ]
+      },
+      "demand": {
+        "leaves": 3239,
+        "partitions": 3564,
+        "prepareMs": 0.120237,
+        "solveMs": 6.613233,
+        "totalMs": 6.750722,
+        "processCpuMs": 6.7565,
+        "totalRangeMs": [
+          5.73576,
+          15.89247
+        ]
+      },
+      "speedup": 1.153,
+      "cpuSpeedup": 1.153,
+      "matchingState": true,
+      "contactNodes": 153,
+      "forceN": 0.06962534165071538,
+      "workJ": 0.00014859775373433633,
+      "vs4mm": {
+        "maxPositionMm": 0.013338504,
+        "rmsPositionMm": 0.003297765,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0.000127580380913081,
+        "absWorkJ": 2.892334153230909e-07
+      }
+    },
+    {
+      "coverage": "full-width",
+      "bodyPitchMm": 8,
+      "clothCellsPerSide": 24,
+      "bodyTriangles": 4608,
+      "bodyPrimitives": 11616,
+      "eager": {
+        "leaves": 11616,
+        "partitions": 11614,
+        "prepareMs": 4.195538,
+        "solveMs": 13.06003,
+        "totalMs": 17.131422,
+        "processCpuMs": 17.1375,
+        "totalRangeMs": [
+          14.912994,
+          17.86001
+        ]
+      },
+      "demand": {
+        "leaves": 11146,
+        "partitions": 11268,
+        "prepareMs": 0.134033,
+        "solveMs": 20.891216,
+        "totalMs": 21.017371,
+        "processCpuMs": 21.024,
+        "totalRangeMs": [
+          18.419676,
+          48.737919
+        ]
+      },
+      "speedup": 0.815,
+      "cpuSpeedup": 0.815,
+      "matchingState": true,
+      "contactNodes": 573,
+      "forceN": 0.2563158389704927,
+      "workJ": 0.0005475868706979284,
+      "vs4mm": {
+        "maxPositionMm": 0.060445046,
+        "rmsPositionMm": 0.008027174,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0.0009061449086735229,
+        "absWorkJ": 2.035787625948894e-06
+      }
+    },
+    {
+      "coverage": "separated",
+      "bodyPitchMm": 4,
+      "clothCellsPerSide": 3,
+      "bodyTriangles": 18432,
+      "bodyPrimitives": 46272,
+      "eager": {
+        "leaves": 46272,
+        "partitions": 46270,
+        "prepareMs": 17.903205,
+        "solveMs": 0.982519,
+        "totalMs": 18.924943,
+        "processCpuMs": 18.9295,
+        "totalRangeMs": [
+          16.073226,
+          19.22257
+        ]
+      },
+      "demand": {
+        "leaves": 0,
+        "partitions": 0,
+        "prepareMs": 0.421336,
+        "solveMs": 0.30853,
+        "totalMs": 0.758568,
+        "processCpuMs": 0.76,
+        "totalRangeMs": [
+          0.582789,
+          6.118253
+        ]
+      },
+      "speedup": 24.948,
+      "cpuSpeedup": 24.907,
+      "matchingState": true,
+      "contactNodes": 0,
+      "forceN": 0,
+      "workJ": 0,
+      "vs4mm": {
+        "maxPositionMm": 0.0,
+        "rmsPositionMm": 0.0,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0,
+        "absWorkJ": 0
+      }
+    },
+    {
+      "coverage": "narrow",
+      "bodyPitchMm": 4,
+      "clothCellsPerSide": 3,
+      "bodyTriangles": 18432,
+      "bodyPrimitives": 46272,
+      "eager": {
+        "leaves": 46272,
+        "partitions": 46270,
+        "prepareMs": 19.542256,
+        "solveMs": 1.717749,
+        "totalMs": 21.184824,
+        "processCpuMs": 21.189,
+        "totalRangeMs": [
+          19.182871,
+          29.666753
+        ]
+      },
+      "demand": {
+        "leaves": 786,
+        "partitions": 1008,
+        "prepareMs": 0.511043,
+        "solveMs": 3.851835,
+        "totalMs": 4.561077,
+        "processCpuMs": 4.5675,
+        "totalRangeMs": [
+          3.787596,
+          5.43796
+        ]
+      },
+      "speedup": 4.645,
+      "cpuSpeedup": 4.639,
+      "matchingState": true,
+      "contactNodes": 16,
+      "forceN": 0.012051468754211415,
+      "workJ": 2.611290969729899e-05,
+      "vs4mm": {
+        "maxPositionMm": 0.0,
+        "rmsPositionMm": 0.0,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0.0,
+        "absWorkJ": 0.0
+      }
+    },
+    {
+      "coverage": "half-width",
+      "bodyPitchMm": 4,
+      "clothCellsPerSide": 12,
+      "bodyTriangles": 18432,
+      "bodyPrimitives": 46272,
+      "eager": {
+        "leaves": 46272,
+        "partitions": 46270,
+        "prepareMs": 17.713549,
+        "solveMs": 7.545801,
+        "totalMs": 25.482436,
+        "processCpuMs": 25.489,
+        "totalRangeMs": [
+          22.736717,
+          29.039788
+        ]
+      },
+      "demand": {
+        "leaves": 8808,
+        "partitions": 10201,
+        "prepareMs": 0.620665,
+        "solveMs": 18.812694,
+        "totalMs": 19.734109,
+        "processCpuMs": 19.741,
+        "totalRangeMs": [
+          17.500771,
+          35.454048
+        ]
+      },
+      "speedup": 1.291,
+      "cpuSpeedup": 1.291,
+      "matchingState": true,
+      "contactNodes": 153,
+      "forceN": 0.06975292203162846,
+      "workJ": 0.00014888698714965942,
+      "vs4mm": {
+        "maxPositionMm": 0.0,
+        "rmsPositionMm": 0.0,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0.0,
+        "absWorkJ": 0.0
+      }
+    },
+    {
+      "coverage": "full-width",
+      "bodyPitchMm": 4,
+      "clothCellsPerSide": 24,
+      "bodyTriangles": 18432,
+      "bodyPrimitives": 46272,
+      "eager": {
+        "leaves": 46272,
+        "partitions": 46270,
+        "prepareMs": 18.074542,
+        "solveMs": 28.360441,
+        "totalMs": 46.56522,
+        "processCpuMs": 46.5675,
+        "totalRangeMs": [
+          41.69464,
+          378.823385
+        ]
+      },
+      "demand": {
+        "leaves": 32425,
+        "partitions": 35625,
+        "prepareMs": 0.650705,
+        "solveMs": 55.146351,
+        "totalMs": 55.9526,
+        "processCpuMs": 55.8775,
+        "totalRangeMs": [
+          51.342081,
+          80.03013
+        ]
+      },
+      "speedup": 0.832,
+      "cpuSpeedup": 0.833,
+      "matchingState": true,
+      "contactNodes": 573,
+      "forceN": 0.2572219838791662,
+      "workJ": 0.0005496226583238773,
+      "vs4mm": {
+        "maxPositionMm": 0.0,
+        "rmsPositionMm": 0.0,
+        "missedContacts": 0,
+        "extraContacts": 0,
+        "absForceN": 0.0,
+        "absWorkJ": 0.0
+      }
+    }
+  ]
+}

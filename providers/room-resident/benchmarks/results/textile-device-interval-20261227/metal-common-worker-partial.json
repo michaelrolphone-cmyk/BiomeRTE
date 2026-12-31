@@ -1,0 +1,1111 @@
+{
+  "outer": {
+    "scope": "Four accepted adaptive physical substeps with actual static support contact, complete native outer work and retry custody",
+    "report": {
+      "substeps": 4,
+      "iterationRetries": 0,
+      "retries": 0,
+      "maxAcceptedSweeps": 6,
+      "unresolvedJ": 0,
+      "checked": true,
+      "workBoundJ": 0,
+      "handleWorkJ": 0,
+      "capsuleWorkJ": 0,
+      "netWorkResidualJ": -0.000004246732800000573,
+      "workToleranceJ": 1e-8
+    },
+    "native": {
+      "substeps": 4,
+      "iterationRetries": 0,
+      "retries": 0,
+      "maxAcceptedSweeps": 6,
+      "unresolvedJ": 0,
+      "checked": true,
+      "workBoundJ": 0,
+      "handleWorkJ": 0,
+      "capsuleWorkJ": 0,
+      "netWorkResidualJ": -0.000004246732800000573,
+      "workToleranceJ": 1e-8
+    },
+    "outerProof": {
+      "trials": 4,
+      "sweeps": 24,
+      "acceptedSubsteps": 4
+    },
+    "errors": {
+      "p": 0,
+      "prev": 0,
+      "history": 1.5407439555097887e-33,
+      "membraneJ": 0,
+      "bendingJ": 0,
+      "kineticJ": 0,
+      "gravityJ": 0,
+      "totalJ": 0,
+      "force": 1.3877787807814457e-17,
+      "substeps": 0,
+      "iterationRetries": 0,
+      "retries": 0,
+      "maxAcceptedSweeps": 0,
+      "unresolvedJ": 0,
+      "workBoundJ": 0,
+      "handleWorkJ": 0,
+      "capsuleWorkJ": 0,
+      "netWorkResidualJ": 0,
+      "workToleranceJ": 0
+    },
+    "forceN": 0.012707971299770311,
+    "nodes": {
+      "support": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24
+      ]
+    },
+    "bytes": {
+      "ordinary": {
+        "input": 17888,
+        "output": 9840
+      },
+      "native": {
+        "input": 16908,
+        "output": 3520
+      }
+    },
+    "device": {
+      "protocol": "variational-v2",
+      "device": "metal",
+      "precision": "binary64",
+      "uploads": 3,
+      "attempts": 84,
+      "deviceIntervals": 0,
+      "portableIntervals": 0,
+      "rollbacks": 24,
+      "fallbacks": 0,
+      "metalShellIntervals": 23,
+      "metalDescents": 48,
+      "partialDevice": "shell+self-contact",
+      "faults": 0,
+      "checkpointRebases": 1,
+      "provisionalSubsteps": 5,
+      "linkCount": 0,
+      "callBytes": 160748,
+      "replyBytes": 593828,
+      "peakBufferBytes": 1037196,
+      "kernelMs": 25830.55070599999,
+      "boundaryMs": 27957.09811800001,
+      "setupMs": 894.0592510000005,
+      "contextSwitches": 2,
+      "deviceOuterSaves": 14,
+      "residentContexts": 1,
+      "nativeOuterAttempts": 23,
+      "nativeOuterSweeps": 480,
+      "nativeOuterProposals": 22,
+      "contextReleases": 1,
+      "nativeOuterRejected": 1
+    },
+    "rail": {
+      "retried": [
+        {
+          "i": 19,
+          "report": {
+            "substeps": 2,
+            "iterationRetries": 0,
+            "retries": 1,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -0.00007810504169307453,
+            "workToleranceJ": 1e-8
+          },
+          "proof": {
+            "trials": 3,
+            "sweeps": 18,
+            "acceptedSubsteps": 2
+          }
+        }
+      ],
+      "errors": {
+        "p": 5.551115123125783e-16,
+        "prev": 5.551115123125783e-16,
+        "history": 2.8850619809839273e-16,
+        "membraneJ": 1.0733601507606494e-17,
+        "bendingJ": 2.168404344971009e-19,
+        "kineticJ": 4.336808689942018e-18,
+        "gravityJ": 1.734723475976807e-18,
+        "totalJ": 8.673617379884035e-18,
+        "substeps": 0,
+        "retries": 0,
+        "iterationRetries": 0,
+        "unresolvedJ": 8.673617379884035e-19,
+        "workBoundJ": 0,
+        "force": 5.023759186428833e-15
+      },
+      "accepted": 21
+    }
+  },
+  "coupled": {
+    "scope": "Two real separate constitutive articles with coupled CCD, loaded seam, bounded grip, signed skin and actual moving hand capsule",
+    "device": {
+      "protocol": "variational-v2",
+      "device": "metal",
+      "precision": "binary64",
+      "uploads": 7,
+      "attempts": 15,
+      "deviceIntervals": 0,
+      "portableIntervals": 0,
+      "rollbacks": 1,
+      "fallbacks": 0,
+      "metalShellIntervals": 5,
+      "metalDescents": 162,
+      "partialDevice": "shell+links+self/capsule/skin/cross+box/floor-contact",
+      "faults": 0,
+      "checkpointRebases": 0,
+      "provisionalSubsteps": 2,
+      "linkCount": 22,
+      "callBytes": 64848,
+      "replyBytes": 18452,
+      "peakBufferBytes": 296152,
+      "kernelMs": 5220.230453999999,
+      "boundaryMs": 11462.283166000001,
+      "setupMs": 1439.114208000001,
+      "contextSwitches": 4,
+      "nativeOuterAttempts": 8,
+      "nativeOuterSweeps": 84,
+      "coupledAttempts": 13,
+      "nativeOuterProposals": 7,
+      "coupledOuterProposals": 5,
+      "residentContexts": 1,
+      "nativeOuterRejected": 1,
+      "deviceOuterSaves": 1,
+      "skinTopologyUploads": 3,
+      "skinNumericUpdates": 0,
+      "skinResidentReuses": 0,
+      "skinSharedReuses": 3,
+      "contextReleases": 3
+    },
+    "results": [
+      {
+        "loaded": false,
+        "subdivided": false,
+        "dyadic": false,
+        "errors": {
+          "p": 0,
+          "prev": 0,
+          "history": 2.710505431213761e-20,
+          "force": 0,
+          "membraneJ": 2.6469779601696886e-23,
+          "bendingJ": 0,
+          "kineticJ": 0,
+          "gravityJ": 0,
+          "totalJ": 0,
+          "workBoundJ": 0,
+          "capsuleWorkJ": 0,
+          "unresolvedJ": 0,
+          "substeps": 0,
+          "seamforce": 0,
+          "seamstrain": 0,
+          "gripforce": 0,
+          "gripslip": 0
+        },
+        "control": [
+          {
+            "r": {
+              "checked": true,
+              "substeps": 1,
+              "retries": 0,
+              "iterationRetries": 0,
+              "maxAcceptedSweeps": 6,
+              "workBoundJ": 9.833333333332927e-9,
+              "handleWorkJ": 9.833333333332927e-9,
+              "capsuleWorkJ": 0,
+              "unresolvedJ": 0,
+              "merges": 0,
+              "components": [
+                {
+                  "ids": [
+                    "lower",
+                    "upper"
+                  ],
+                  "substeps": 1,
+                  "iterationRetries": 0,
+                  "retries": 0,
+                  "maxAcceptedSweeps": 6,
+                  "unresolvedJ": 0,
+                  "checked": true,
+                  "workBoundJ": 9.833333333332927e-9,
+                  "handleWorkJ": 9.833333333332927e-9,
+                  "capsuleWorkJ": 0,
+                  "netWorkResidualJ": -5.951735857640971e-7,
+                  "workToleranceJ": 1e-8
+                }
+              ]
+            },
+            "seam": {
+              "force": 0.00009187772533769407,
+              "strain": 0.0000011484618757358692
+            },
+            "grip": {
+              "force": 0.0009906332856171427,
+              "slip": 3.3021109520048136e-7
+            },
+            "articles": [
+              {
+                "nodes": {
+                  "upper": [
+                    1,
+                    2,
+                    4,
+                    5,
+                    7,
+                    8,
+                    3,
+                    6,
+                    0
+                  ]
+                },
+                "force": 0,
+                "energy": {
+                  "membraneJ": 7.401177104892735e-7,
+                  "bendingJ": 9.895419854631226e-9,
+                  "kineticJ": 8.830198566638331e-8,
+                  "gravityJ": 0.0007061460313572624,
+                  "totalJ": 0.0007069843464732727
+                }
+              },
+              {
+                "nodes": {
+                  "lower": [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    7,
+                    5,
+                    8,
+                    6
+                  ]
+                },
+                "force": 0,
+                "energy": {
+                  "membraneJ": 1.0973838354016498e-7,
+                  "bendingJ": 7.462487251120656e-9,
+                  "kineticJ": 2.395359781194383e-7,
+                  "gravityJ": 0.0007954150253888843,
+                  "totalJ": 0.000795771762237795
+                }
+              }
+            ]
+          },
+          {
+            "r": {
+              "checked": true,
+              "substeps": 1,
+              "retries": 0,
+              "iterationRetries": 0,
+              "maxAcceptedSweeps": 6,
+              "workBoundJ": 0,
+              "handleWorkJ": 0,
+              "capsuleWorkJ": 0,
+              "unresolvedJ": 4.978954556031443e-9,
+              "merges": 0,
+              "components": [
+                {
+                  "ids": [
+                    "lower",
+                    "upper"
+                  ],
+                  "substeps": 1,
+                  "iterationRetries": 0,
+                  "retries": 0,
+                  "maxAcceptedSweeps": 6,
+                  "unresolvedJ": 4.978954556031443e-9,
+                  "checked": true,
+                  "workBoundJ": 0,
+                  "handleWorkJ": 0,
+                  "capsuleWorkJ": 0,
+                  "netWorkResidualJ": 4.978954556031443e-9,
+                  "workToleranceJ": 1e-8
+                }
+              ]
+            },
+            "seam": {
+              "force": 0,
+              "strain": 0
+            },
+            "grip": null,
+            "articles": [
+              {
+                "nodes": {
+                  "upper": [
+                    1,
+                    2,
+                    8,
+                    3,
+                    4,
+                    5,
+                    6,
+                    7
+                  ]
+                },
+                "force": 0,
+                "energy": {
+                  "membraneJ": 7.256981049216759e-7,
+                  "bendingJ": 4.6184669984468566e-8,
+                  "kineticJ": 1.3543140714681364e-7,
+                  "gravityJ": 0.0007059256409604285,
+                  "totalJ": 0.0007068329551424815
+                }
+              },
+              {
+                "nodes": {
+                  "lower": [
+                    0,
+                    4,
+                    1,
+                    2,
+                    7,
+                    8,
+                    3,
+                    5,
+                    6
+                  ]
+                },
+                "force": 0,
+                "energy": {
+                  "membraneJ": 9.56672140363078e-8,
+                  "bendingJ": 2.404057942495085e-8,
+                  "kineticJ": 1.7306170255002722e-7,
+                  "gravityJ": 0.0007951578935272899,
+                  "totalJ": 0.0007954506630233013
+                }
+              }
+            ]
+          }
+        ],
+        "dispatch": [
+          {
+            "outer": 1,
+            "attempts": 1,
+            "fallbacks": 0,
+            "faults": 0
+          },
+          {
+            "outer": 0,
+            "attempts": 2,
+            "fallbacks": 0,
+            "faults": 0
+          }
+        ]
+      },
+      {
+        "loaded": true,
+        "subdivided": false,
+        "dyadic": false,
+        "errors": {
+          "p": 0,
+          "prev": 0,
+          "history": 1.3552527156068805e-20,
+          "force": 0,
+          "membraneJ": 0,
+          "bendingJ": 0,
+          "kineticJ": 0,
+          "gravityJ": 0,
+          "totalJ": 0,
+          "workBoundJ": 1.0587911840678754e-22,
+          "capsuleWorkJ": 0,
+          "unresolvedJ": 0,
+          "substeps": 0,
+          "seamforce": 0,
+          "seamstrain": 0,
+          "gripforce": 0,
+          "gripslip": 0
+        },
+        "control": [
+          {
+            "r": {
+              "checked": true,
+              "substeps": 1,
+              "retries": 0,
+              "iterationRetries": 0,
+              "maxAcceptedSweeps": 6,
+              "workBoundJ": 6.34246388660913e-7,
+              "handleWorkJ": 9.833333333332927e-9,
+              "capsuleWorkJ": 8.105752065335053e-8,
+              "unresolvedJ": 0,
+              "merges": 0,
+              "components": [
+                {
+                  "ids": [
+                    "lower",
+                    "upper"
+                  ],
+                  "substeps": 1,
+                  "iterationRetries": 0,
+                  "retries": 0,
+                  "maxAcceptedSweeps": 6,
+                  "unresolvedJ": 0,
+                  "checked": true,
+                  "workBoundJ": 6.34246388660913e-7,
+                  "handleWorkJ": 9.833333333332927e-9,
+                  "capsuleWorkJ": 8.105752065335053e-8,
+                  "netWorkResidualJ": -0.0000011394549609975043,
+                  "workToleranceJ": 1e-8
+                }
+              ]
+            },
+            "seam": {
+              "force": 0.00009020270173512353,
+              "strain": 0.0000025892747427774636
+            },
+            "grip": {
+              "force": 0.001,
+              "slip": 0.000007544983393435842
+            },
+            "articles": [
+              {
+                "nodes": {
+                  "upper": [
+                    1,
+                    2,
+                    4,
+                    5,
+                    7,
+                    8,
+                    3,
+                    6,
+                    0
+                  ],
+                  "skin": [
+                    3,
+                    7,
+                    4
+                  ]
+                },
+                "force": 0.0017517822236459177,
+                "energy": {
+                  "membraneJ": 8.382468976284614e-7,
+                  "bendingJ": 1.0496505462405327e-8,
+                  "kineticJ": 1.0531352408543354e-7,
+                  "gravityJ": 0.0007063050063377335,
+                  "totalJ": 0.0007072590632649097
+                }
+              },
+              {
+                "nodes": {
+                  "lower": [
+                    0,
+                    1,
+                    2,
+                    3,
+                    4,
+                    7,
+                    5,
+                    8,
+                    6
+                  ],
+                  "handR": [
+                    4,
+                    8,
+                    5
+                  ]
+                },
+                "force": 0.0002703537614704866,
+                "energy": {
+                  "membraneJ": 9.881252910626534e-8,
+                  "bendingJ": 5.84627763829191e-9,
+                  "kineticJ": 2.0903773825810584e-7,
+                  "gravityJ": 0.0007955289925433966,
+                  "totalJ": 0.0007958426890883994
+                }
+              }
+            ]
+          }
+        ],
+        "dispatch": [
+          {
+            "outer": 1,
+            "attempts": 1,
+            "fallbacks": 0,
+            "faults": 0
+          }
+        ]
+      },
+      {
+        "loaded": true,
+        "subdivided": true,
+        "dyadic": false,
+        "errors": {
+          "p": 0,
+          "prev": 0,
+          "history": 2.710505431213761e-20,
+          "force": 0,
+          "membraneJ": 0,
+          "bendingJ": 0,
+          "kineticJ": 0,
+          "gravityJ": 0,
+          "totalJ": 0,
+          "workBoundJ": 0,
+          "capsuleWorkJ": 0,
+          "unresolvedJ": 0,
+          "substeps": 0,
+          "seamforce": 0,
+          "seamstrain": 0,
+          "gripforce": 0,
+          "gripslip": 0
+        },
+        "control": [
+          {
+            "r": {
+              "checked": true,
+              "substeps": 4,
+              "retries": 0,
+              "iterationRetries": 0,
+              "maxAcceptedSweeps": 6,
+              "workBoundJ": 9.793542066949279e-7,
+              "handleWorkJ": 2.8125762190210747e-9,
+              "capsuleWorkJ": 6.093914860967333e-8,
+              "unresolvedJ": 0,
+              "merges": 0,
+              "components": [
+                {
+                  "ids": [
+                    "lower",
+                    "upper"
+                  ],
+                  "substeps": 4,
+                  "iterationRetries": 0,
+                  "retries": 0,
+                  "maxAcceptedSweeps": 6,
+                  "unresolvedJ": 0,
+                  "checked": true,
+                  "workBoundJ": 9.793542066949279e-7,
+                  "handleWorkJ": 2.8125762190210747e-9,
+                  "capsuleWorkJ": 6.093914860967333e-8,
+                  "netWorkResidualJ": -0.000001150520924890204,
+                  "workToleranceJ": 1e-8
+                }
+              ]
+            },
+            "seam": {
+              "force": 0,
+              "strain": 0
+            },
+            "grip": {
+              "force": 0.001,
+              "slip": 0.00005200398995602871
+            },
+            "articles": [
+              {
+                "nodes": {
+                  "upper": [
+                    7,
+                    3,
+                    5,
+                    2,
+                    4,
+                    1,
+                    8,
+                    6
+                  ],
+                  "skin": [
+                    3,
+                    7,
+                    4
+                  ]
+                },
+                "force": 0.0030072801890241186,
+                "energy": {
+                  "membraneJ": 8.485977419742269e-7,
+                  "bendingJ": 1.4154177881103655e-8,
+                  "kineticJ": 1.627700834992821e-8,
+                  "gravityJ": 0.000706294370780618,
+                  "totalJ": 0.0007071733997088233
+                }
+              },
+              {
+                "nodes": {
+                  "lower": [
+                    3,
+                    6,
+                    7,
+                    5,
+                    1,
+                    0,
+                    4,
+                    2,
+                    8
+                  ],
+                  "handR": [
+                    4,
+                    8,
+                    5
+                  ]
+                },
+                "force": 0.00020337835296374898,
+                "energy": {
+                  "membraneJ": 9.478527004475277e-8,
+                  "bendingJ": 5.708538557314545e-9,
+                  "kineticJ": 2.0870414465573725e-8,
+                  "gravityJ": 0.0007955246662738052,
+                  "totalJ": 0.0007956460304968728
+                }
+              }
+            ]
+          }
+        ],
+        "dispatch": [
+          {
+            "outer": 1,
+            "attempts": 4,
+            "fallbacks": 0,
+            "faults": 0
+          }
+        ]
+      },
+      {
+        "loaded": true,
+        "subdivided": true,
+        "dyadic": true,
+        "errors": {
+          "p": 0,
+          "prev": 0,
+          "history": 1.3552527156068805e-20,
+          "force": 0,
+          "membraneJ": 0,
+          "bendingJ": 0,
+          "kineticJ": 0,
+          "gravityJ": 0,
+          "totalJ": 0,
+          "workBoundJ": 0,
+          "capsuleWorkJ": 0,
+          "unresolvedJ": 0,
+          "substeps": 0,
+          "seamforce": 0,
+          "seamstrain": 0,
+          "gripforce": 0,
+          "gripslip": 0
+        },
+        "control": [
+          {
+            "r": {
+              "checked": true,
+              "substeps": 4,
+              "retries": 0,
+              "iterationRetries": 0,
+              "maxAcceptedSweeps": 6,
+              "workBoundJ": 9.95035659410451e-7,
+              "handleWorkJ": 2.8521473070263665e-9,
+              "capsuleWorkJ": 4.810955856987858e-8,
+              "unresolvedJ": 0,
+              "merges": 0,
+              "components": [
+                {
+                  "ids": [
+                    "lower",
+                    "upper"
+                  ],
+                  "substeps": 4,
+                  "iterationRetries": 0,
+                  "retries": 0,
+                  "maxAcceptedSweeps": 6,
+                  "unresolvedJ": 0,
+                  "checked": true,
+                  "workBoundJ": 9.95035659410451e-7,
+                  "handleWorkJ": 2.8521473070263665e-9,
+                  "capsuleWorkJ": 4.810955856987858e-8,
+                  "netWorkResidualJ": -0.000001156514082596539,
+                  "workToleranceJ": 1e-8
+                }
+              ]
+            },
+            "seam": {
+              "force": 0,
+              "strain": 0
+            },
+            "grip": {
+              "force": 0.001,
+              "slip": 0.00005462862819456966
+            },
+            "articles": [
+              {
+                "nodes": {
+                  "upper": [
+                    7,
+                    3,
+                    5,
+                    2,
+                    4,
+                    1,
+                    8,
+                    6
+                  ],
+                  "skin": [
+                    3,
+                    7,
+                    4
+                  ]
+                },
+                "force": 0.0030586834429949957,
+                "energy": {
+                  "membraneJ": 8.427367354711974e-7,
+                  "bendingJ": 1.1866406439191782e-8,
+                  "kineticJ": 1.6552687916265462e-8,
+                  "gravityJ": 0.0007062840643798813,
+                  "totalJ": 0.0007071552202097079
+                }
+              },
+              {
+                "nodes": {
+                  "lower": [
+                    3,
+                    6,
+                    7,
+                    5,
+                    1,
+                    0,
+                    4,
+                    2,
+                    8
+                  ],
+                  "handR": [
+                    4,
+                    8,
+                    5
+                  ]
+                },
+                "force": 0.0001606477633276925,
+                "energy": {
+                  "membraneJ": 9.647025897153882e-8,
+                  "bendingJ": 5.450546338333696e-9,
+                  "kineticJ": 2.1456324774722937e-8,
+                  "gravityJ": 0.000795513605970773,
+                  "totalJ": 0.0007956369831008576
+                }
+              }
+            ]
+          }
+        ],
+        "dispatch": [
+          {
+            "outer": 1,
+            "attempts": 4,
+            "fallbacks": 0,
+            "faults": 0
+          }
+        ]
+      }
+    ],
+    "partition": {
+      "cpu": {
+        "checked": true,
+        "substeps": 1,
+        "retries": 0,
+        "iterationRetries": 0,
+        "maxAcceptedSweeps": 6,
+        "workBoundJ": 5.203823063026225e-8,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 4.5094824913213006e-8,
+        "unresolvedJ": 0,
+        "merges": 1,
+        "components": [
+          {
+            "ids": [
+              "low",
+              "high"
+            ],
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 5.203823063026225e-8,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 4.5094824913213006e-8,
+            "netWorkResidualJ": -4.485580022697189e-8,
+            "workToleranceJ": 1e-8
+          }
+        ]
+      },
+      "native": {
+        "checked": true,
+        "substeps": 1,
+        "retries": 0,
+        "iterationRetries": 0,
+        "maxAcceptedSweeps": 6,
+        "workBoundJ": 5.203823063026225e-8,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 4.5094824913213006e-8,
+        "unresolvedJ": 0,
+        "merges": 1,
+        "components": [
+          {
+            "ids": [
+              "low",
+              "high"
+            ],
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 5.203823063026225e-8,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 4.5094824913213006e-8,
+            "netWorkResidualJ": -4.485580022697189e-8,
+            "workToleranceJ": 1e-8
+          }
+        ]
+      }
+    }
+  },
+  "box": {
+    "fixture": "box",
+    "shaderSha256": "c213e8fea50f7756d3d2920ffec1c6c4cabfe8c65caf33decd122949ef41caf9",
+    "metalDevice": "Apple M2",
+    "report": {
+      "scope": "Rotated box top, swept side, friction, release and custom fallback",
+      "yaw": 0.67,
+      "dt": 0.004166666666666667,
+      "mode": "metal",
+      "stats": {
+        "protocol": "variational-v2",
+        "device": "metal",
+        "precision": "binary64",
+        "uploads": 3,
+        "attempts": 5,
+        "deviceIntervals": 0,
+        "portableIntervals": 0,
+        "rollbacks": 0,
+        "fallbacks": 1,
+        "metalShellIntervals": 5,
+        "metalDescents": 30,
+        "partialDevice": "shell+links+self/capsule/skin/cross+box/floor-contact",
+        "faults": 0,
+        "checkpointRebases": 0,
+        "provisionalSubsteps": 0,
+        "linkCount": 0,
+        "callBytes": 51052,
+        "replyBytes": 13252,
+        "peakBufferBytes": 160028,
+        "kernelMs": 448.27092099999993,
+        "boundaryMs": 1937.4472910000006,
+        "setupMs": 1227.9489999999998,
+        "contextSwitches": 1,
+        "nativeOuterAttempts": 5,
+        "nativeOuterSweeps": 30,
+        "nativeOuterProposals": 5,
+        "residentContexts": 1,
+        "fallbackReasons": {
+          "unsupported-environment-collider:custom-projector:rotated support": 1
+        }
+      },
+      "cases": [
+        {
+          "kind": "top",
+          "errors": {
+            "p": 0,
+            "prev": 0,
+            "history": 9.860761315262648e-32,
+            "force": 2.168404344971009e-18,
+            "travel": 0,
+            "normal": 0,
+            "tension": 0,
+            "membraneJ": 0,
+            "bendingJ": 0,
+            "kineticJ": 0,
+            "gravityJ": 0,
+            "totalJ": 0,
+            "substeps": 0,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 0,
+            "unresolvedJ": 0,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": 0,
+            "workToleranceJ": 0
+          },
+          "dispatch": [
+            {
+              "cuda": 0,
+              "portable": 0,
+              "metal": 1,
+              "cpu": 0
+            },
+            {
+              "cuda": 0,
+              "portable": 0,
+              "metal": 1,
+              "cpu": 0
+            }
+          ],
+          "control": [
+            {
+              "forceN": 0.002333477346735689,
+              "nodes": 25,
+              "tangentialM": 0.0007613863657762529,
+              "normalM": -0.00009999999999998899,
+              "workBoundJ": 0,
+              "residualJ": -0.0000013993200563841915
+            },
+            {
+              "forceN": 0,
+              "nodes": 0,
+              "tangentialM": 0.0007567574847936126,
+              "normalM": -0.00026970454572200486,
+              "workBoundJ": 0,
+              "residualJ": -5.997660086848669e-7
+            }
+          ]
+        },
+        {
+          "kind": "side",
+          "errors": {
+            "p": 0,
+            "prev": 0,
+            "history": 9.860761315262648e-32,
+            "force": 1.0408340855860843e-17,
+            "travel": 0,
+            "normal": 0,
+            "tension": 0,
+            "membraneJ": 0,
+            "bendingJ": 0,
+            "kineticJ": 0,
+            "gravityJ": 0,
+            "totalJ": 0,
+            "substeps": 0,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 0,
+            "unresolvedJ": 0,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": 0,
+            "workToleranceJ": 0
+          },
+          "dispatch": [
+            {
+              "cuda": 0,
+              "portable": 0,
+              "metal": 1,
+              "cpu": 0
+            },
+            {
+              "cuda": 0,
+              "portable": 0,
+              "metal": 1,
+              "cpu": 0
+            }
+          ],
+          "control": [
+            {
+              "forceN": 0.013153695181862718,
+              "nodes": 25,
+              "tangentialM": 0.0006091068048525966,
+              "normalM": -0.00020000000000000277,
+              "workBoundJ": 0,
+              "residualJ": -0.000010225461210291303
+            },
+            {
+              "forceN": 0,
+              "nodes": 0,
+              "tangentialM": 0.0006054037139750705,
+              "normalM": -0.00019878409144405583,
+              "workBoundJ": 0,
+              "residualJ": -5.672542098534e-7
+            }
+          ]
+        },
+        {
+          "kind": "custom",
+          "errors": {
+            "p": 0,
+            "prev": 0,
+            "history": 9.860761315262648e-32,
+            "force": 0,
+            "travel": 0,
+            "normal": 0,
+            "tension": 0,
+            "membraneJ": 0,
+            "bendingJ": 0,
+            "kineticJ": 0,
+            "gravityJ": 0,
+            "totalJ": 0,
+            "substeps": 0,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 0,
+            "unresolvedJ": 0,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": 0,
+            "workToleranceJ": 0
+          },
+          "dispatch": [
+            {
+              "cuda": 0,
+              "portable": 0,
+              "metal": 0,
+              "cpu": 1
+            },
+            {
+              "cuda": 0,
+              "portable": 0,
+              "metal": 1,
+              "cpu": 0
+            }
+          ],
+          "control": [
+            {
+              "forceN": 0.002333477346735689,
+              "nodes": 25,
+              "tangentialM": 0.0007613863657762529,
+              "normalM": -0.00009999999999998899,
+              "workBoundJ": 0,
+              "residualJ": -0.0000013993200563841915
+            },
+            {
+              "forceN": 0,
+              "nodes": 0,
+              "tangentialM": 0.0007567574847936126,
+              "normalM": -0.00026970454572200486,
+              "workBoundJ": 0,
+              "residualJ": -5.997660086848669e-7
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

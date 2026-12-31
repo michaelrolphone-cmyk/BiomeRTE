@@ -1,0 +1,322 @@
+{
+  "dateBoise": "2026-12-28",
+  "pr": "https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/362",
+  "repository": "michaelrolphone-cmyk/BiomeRTE",
+  "sourceRoot": "providers/room-resident",
+  "testedRevision": "8fe4cbb5f13bc8e2948ce637c8b1fb41014c2e13",
+  "baseline": "0636f696d55a663c2ab8abf3277a6940f806a5d5",
+  "implementationCommits": [
+    "1acce4abb13b60ec259257d22b40fc9ea68228fd",
+    "eaec25893c5330f6cfb1254cb434b760c78f2bfe",
+    "3aa846b8fc8a8e129e5fe3d573d0a1254bc5a9cc",
+    "8fe4cbb5f13bc8e2948ce637c8b1fb41014c2e13"
+  ],
+  "historicalReference": {
+    "revision": "66c95b756abad18064f8fd2588c19fa335b191b6",
+    "source": "QWEN_GROUNDING.md",
+    "historicalRelease": "release-mdhaf0sd",
+    "brainSha256": "c05eb2fb58c7abd81dfe8d793a2af8001f151b39e95063e168e46ef061eb1096",
+    "referenceBrainDigestVerified": true,
+    "absentReferenceFile": null
+  },
+  "qualification": {
+    "local": {
+      "resident": {
+        "command": "PYTHONPATH=.:tests python3 -m unittest test_resident_field test_resident_field_author test_sensenova_field test_independent_cognition test_resident_nova_feedback test_resident_nova test_resident_grounding test_sensenova_android test_quinn_local test_resident_reset test_phone_control test_resident_atlas test_resident_spatial test_resident_turns",
+        "passed": 143,
+        "skipped": [
+          "test_android_receipt_releases_native_process_and_survives_upgrade (requires full BiomeRTE package)"
+        ]
+      },
+      "android": {
+        "command": "cd android && python3 -m unittest test_bound_editor test_handset test_live_capture test_bridge",
+        "passed": 59,
+        "skipped": [
+          "test_native_transport_via_unix_socket (runner disallows Unix sockets)"
+        ]
+      }
+    },
+    "android35": {
+      "url": "https://github.com/michaelrolphone-cmyk/BiomeRTE/actions/runs/52431771613/job/162192791932",
+      "addedTestsPassed": 40,
+      "architecture": "x86_64",
+      "nativeReadbackMedianMs": 982.84,
+      "application": "org.biomerte.probe",
+      "writes": [
+        {
+          "field": "Comment",
+          "target": "type",
+          "ms": 1455.58,
+          "editorVerified": true,
+          "editorId": "38561c0328a2453eafc4bce0f9416e43",
+          "editorOperationId": "d7e1b38b61fd48d1924c1b6ab1d57881",
+          "editorTextDigest": "6e451f00ec3e9c5efca68f80875595ca8b77ace4c194b9ec06f58842f6ba91be"
+        },
+        {
+          "field": "Search",
+          "target": "type",
+          "ms": 1043.44,
+          "editorVerified": true,
+          "editorId": "a50c4543702148698f64525d45164aa3",
+          "editorOperationId": "8b768840b67c4e159557c36e41ff8802",
+          "editorTextDigest": "68fd1440d78f9bb8e50c5da00c2146b99c4eb28c417bb087938ba457ab8113f9"
+        },
+        {
+          "field": "Reply",
+          "target": "type",
+          "ms": 932.38,
+          "editorVerified": true,
+          "editorId": "03acfb6f563949eb8300cc7689feb8c3",
+          "editorOperationId": "06a15b9342e944adb1dae1c0a0fd7a63",
+          "editorTextDigest": "27c8e0392a621c6a691610539aeb8ffb5ff13b926651217dc67347141b268c04"
+        },
+        {
+          "field": "Note",
+          "target": "replace",
+          "ms": 1054.69,
+          "editorVerified": true,
+          "editorId": "d9722b79b0744ee1a277e2be627654ea",
+          "editorOperationId": "55f3f96d6fc34106a9d4500092032cbb",
+          "editorTextDigest": "a54195abd9a63aab964bc1024aa190223864d300031db2730f71acc0d85bb7c6"
+        },
+        {
+          "field": "Note",
+          "target": "replace",
+          "ms": 678.58,
+          "editorVerified": true,
+          "editorId": "d9722b79b0744ee1a277e2be627654ea",
+          "editorOperationId": "5b369bed2aa74c79876518861376e1f7",
+          "editorTextDigest": "c205ddd581cea66ec8391eec35b331ccfff9591f9015f2bd553b39e46742f195"
+        },
+        {
+          "field": "Initials",
+          "target": "type",
+          "ms": 681.09,
+          "editorVerified": true,
+          "editorId": "d9888fbe5b684edeb713dce927ffcc73",
+          "editorOperationId": "7084a3e964a74c398f9ab5c8d17630b0",
+          "editorTextDigest": "5036a548a7f85a0ebb83bae49cd6778f62b8ef9f5e9cb451873a5a9e9a958145"
+        },
+        {
+          "field": "Reply",
+          "target": "replace",
+          "ms": 982.84,
+          "editorVerified": true,
+          "editorId": "38fa506d4c2b44ff809915fa01d18a17",
+          "editorOperationId": "8a8a1f550d7547bf91a7df921f6a78c5",
+          "editorTextDigest": "cfdafe666d8a256a2e12a268b7cab3485e7099a0f8eea6c222c267b90bb911b0"
+        }
+      ],
+      "rejected": [
+        "focus-changed",
+        "duplicate-Comment",
+        "duplicate-Search",
+        "duplicate-Reply",
+        "duplicate-Note",
+        "duplicate-Note",
+        "constraint",
+        "constraint",
+        "duplicate-Initials",
+        "duplicate-Reply"
+      ],
+      "observedEdits": 7,
+      "cycle": {
+        "models": "scripted decisions",
+        "operation": "8a8a1f550d7547bf91a7df921f6a78c5",
+        "status": "inserted",
+        "sameGoal": true,
+        "nextDecision": "none",
+        "selectionMs": 5.83,
+        "authorMs": 38.52,
+        "totalMs": 1541.01
+      }
+    },
+    "earlierRuns": [
+      {
+        "id": 52429746790,
+        "outcome": "failed after two verified edits, delayed readback"
+      },
+      {
+        "id": 52430481054,
+        "outcome": "passed six native cases after passive readback fix"
+      },
+      {
+        "id": 52431255333,
+        "outcome": "initial focus not established before first edit"
+      }
+    ],
+    "installedSourceCheck": "pending runner reconciliation",
+    "liveSenseNova": null,
+    "liveQuinn": null,
+    "liveModelLatency": null,
+    "liveRefusalRate": null,
+    "deployed": false
+  },
+  "runtimeFiles": {
+    "android/RoomCapture.java": {
+      "gitBlob": "d2a8aa4aa71249521090a00b204a1f2c19421768",
+      "sha256": "173f6449e834ddd6c91bfae726574ae60d57b17e58a52cd4ec08ff4ddbc2194e",
+      "referenceGitBlob": "b877c412860f799b21114e8d43464c8bd6b72135"
+    },
+    "android/bridge.py": {
+      "gitBlob": "169a2db432a9b541c7b6f8321893b103d24a810d",
+      "sha256": "b36b2f5ed858dd644fc846deaa9556aca03e19413c67767864880ce99aaa1502",
+      "referenceGitBlob": "7897ffbb99c6b715068a1ccb86364592278256c7"
+    },
+    "android/handset.py": {
+      "gitBlob": "5074271c5d6a3ff8e8be1500468b2db750977d64",
+      "sha256": "6b792da18ab92119e61d1a60cfb70e0b1f2b5a248d97e2e86b20634ea08b46d5",
+      "referenceGitBlob": "c06b9df7ab69e5ca5ca0afe33c5b8e6752342a21"
+    },
+    "android/interaction_proof.py": {
+      "gitBlob": "52042f3533c090edf68330fcbb24eb4837f97cec",
+      "sha256": "775fec0d145b0cf14c43d8402d58dcb5ae743d82728669fb878005f9aa813a85",
+      "referenceGitBlob": "8d9edd933ec152cd444ff76737a435a05ed4c297"
+    },
+    "android/live_capture.py": {
+      "gitBlob": "8bb168e04503d77d6226ff0638c18f91b383abbf",
+      "sha256": "d8e991e874894a40d8380dbfa7645d2207ba7d109713f91343e8d4a9ea7ffb8f",
+      "referenceGitBlob": "eef55b0a91a7d84f5343dfea298172dd14aeb0d0"
+    },
+    "android/text_input.py": {
+      "gitBlob": "ce55524d548d1bbde70f6fca047d1d231bb68e60",
+      "sha256": "48746003f65e3b2a322ccc02b6638f509d44007f01c11c0d42701757a1752f6e",
+      "referenceGitBlob": "e25c9a6e016bca1b3b462295860257370c915c63"
+    },
+    "brain.py": {
+      "gitBlob": "30964e73b6ec0fc8b3ab4402eeae87aea056a562",
+      "sha256": "cf2d506fc7975b0eb2d2ddef8a48db3b75387e5b0fda2a842539acc704b382a9",
+      "referenceGitBlob": "035bc503a29b68039effb4780d999699de053ce7"
+    },
+    "model_log.py": {
+      "gitBlob": "ff294db7692c0ecce94a682b20261f2d6f326636",
+      "sha256": "fcffbd2811ea3359b8b655348eab53010cb6baaf2aed8dd3c18b4bf6525c4d8b",
+      "referenceGitBlob": "ff294db7692c0ecce94a682b20261f2d6f326636"
+    },
+    "phone_control.py": {
+      "gitBlob": "0576f2401949ad4245aebdf08098ec5dd689b78f",
+      "sha256": "a91971b7a0a98e79620523fed33f96135cd8f59b6ef4933b668e002fb208ee1b",
+      "referenceGitBlob": "b0d35e8a6f0111cb0cd1fedfa62e2c823fe15360"
+    },
+    "quinn_config.py": {
+      "gitBlob": "61d41a2197760e36e6c7b1b784b6bec91a52bcda",
+      "sha256": "e9e5963f1227192a1e03e7a2026f09af349b9f5da128880786c19e8c23c00216",
+      "referenceGitBlob": "61d41a2197760e36e6c7b1b784b6bec91a52bcda"
+    },
+    "quinn_local.py": {
+      "gitBlob": "4ed55aa48e86d8bfe3c705899bfdeb205d080806",
+      "sha256": "ed3c973ce7fcb0335e007ed0fa199dbb07cdc2db87a9d0a98c15f73886cd2419",
+      "referenceGitBlob": "4ed55aa48e86d8bfe3c705899bfdeb205d080806"
+    },
+    "remote_sensenova.py": {
+      "gitBlob": "d41dbe62bf95749626676183492b78de26db337e",
+      "sha256": "f15e1d3c50be1f9a27f339d9443993ee032de8c09173c6f19d2dc0b9588a8c54",
+      "referenceGitBlob": "2d5d67a0cdf0772e0e2960c0d7c449861de1bca2"
+    },
+    "resident_action_evidence.py": {
+      "gitBlob": "aa37d0c1ee3fda21022f59e493d3d4b3f0b9125d",
+      "sha256": "64ad7917000f984f0f3cb717bf80f4003de3773b046785eafa883d7047ad148b",
+      "referenceGitBlob": "d9d6e326677df3f14a2d382d223b89facaa40aa3"
+    },
+    "resident_atlas.py": {
+      "gitBlob": "46f4c0a1347706afe2cda0d9fed2bbae9e4a9fc1",
+      "sha256": "e0bfb4f702f4cd543dbc16126ef4b400ebe8cfc973d23ebf95af06f8bc5efebc",
+      "referenceGitBlob": "46f4c0a1347706afe2cda0d9fed2bbae9e4a9fc1"
+    },
+    "resident_experience.py": {
+      "gitBlob": "b3c5e805044e39326da0adfbd1f90fa2a4986e10",
+      "sha256": "ef49a5d3c17143cbc6e2eb4b1fb4dcf5b3828cd855176bda01343e590a590896",
+      "referenceGitBlob": "b3c5e805044e39326da0adfbd1f90fa2a4986e10"
+    },
+    "resident_field.py": {
+      "gitBlob": "7b83f48ed11d035c0152380a375759c0cf896db9",
+      "sha256": "30d1bcb3b999f90458c58f0a9969afe2c99b221d8dd04fb09354930b40e83dc6",
+      "referenceGitBlob": null
+    },
+    "resident_field_author.py": {
+      "gitBlob": "ebeb6cfe7eb7ecb49b21a27cad88d36b44b368ce",
+      "sha256": "8ef6ba55cd78dc6eb16fb8b15767797b9778014ae7aaa9c927027c9262c1f6b1",
+      "referenceGitBlob": null
+    },
+    "resident_grounding.py": {
+      "gitBlob": "f0d5ee7b42a2300f2b13cbaf54b688f72c92d807",
+      "sha256": "02b717738f7c0b167f770cc66200dd3f9c7b419af36fd42fb1441aac8433ec85",
+      "referenceGitBlob": null
+    },
+    "resident_interface.py": {
+      "gitBlob": "3277a55976b1be8faaf0cb0577674e82093e526f",
+      "sha256": "3a370c785af45a9529a7f47701033a21b29c6170447c3ba13a55b99538c6848e",
+      "referenceGitBlob": "3277a55976b1be8faaf0cb0577674e82093e526f"
+    },
+    "resident_motor_feedback.py": {
+      "gitBlob": "608df3df44cf19e0c527a34da4bd02a7f36824d0",
+      "sha256": "0cf5a40c55208b69c019cdc5d387e4b533e38ef79289cd8ba2c61e826c4e35a5",
+      "referenceGitBlob": "608df3df44cf19e0c527a34da4bd02a7f36824d0"
+    },
+    "resident_nova.py": {
+      "gitBlob": "e99a78f1dd170780f55b76000bb7194e60fb5097",
+      "sha256": "13db0a41b7cb84d5d2ca4245aa05079e1267ff4c30d36edc6e560af59aa4bee1",
+      "referenceGitBlob": "721966babd64897a7034e87d4a50f5f3c47f03db"
+    },
+    "resident_phone.py": {
+      "gitBlob": "dac832b9aa92c72ec854058e63e436d5255e17b6",
+      "sha256": "a547afa296d26fc40cae39a6f54669694fe3a57c606e8c8528fffd3015c6ee0e",
+      "referenceGitBlob": "dac832b9aa92c72ec854058e63e436d5255e17b6"
+    },
+    "resident_priority.py": {
+      "gitBlob": "01b8d4afaf31e5a6a723d782f4c3da6b8b1a63ff",
+      "sha256": "c84a76c58cd7714deb4c23d9d3f6d152e1c6e6d4313408d72212e132e822d406",
+      "referenceGitBlob": "01b8d4afaf31e5a6a723d782f4c3da6b8b1a63ff"
+    },
+    "resident_progress.py": {
+      "gitBlob": "be87cda91207c2ef4d516078e0ee0b293343233f",
+      "sha256": "cfdbd017fe81b6cbf3d4cd6d13794c201557744d71204aee12304b0c3befd60e",
+      "referenceGitBlob": "be87cda91207c2ef4d516078e0ee0b293343233f"
+    },
+    "resident_reset.py": {
+      "gitBlob": "33af66e73cc42240058c3324938c977c69fea964",
+      "sha256": "23c51da7080998d313a67283cea7ea8d778e8583d9ca52003a82fc544c26a230",
+      "referenceGitBlob": "be5018012d1595102db240c267a7099a590d9d73"
+    },
+    "resident_sleep.py": {
+      "gitBlob": "aeae2d887dbb1af8218ab89cc77f23d988944198",
+      "sha256": "bcb5a06fa93374f03fd42935d62172819afc6a4d0d268c481864670c70aaa3cd",
+      "referenceGitBlob": "aeae2d887dbb1af8218ab89cc77f23d988944198"
+    },
+    "resident_spatial.py": {
+      "gitBlob": "e98aa6a5f265c680173489d1af3efab20843fab0",
+      "sha256": "f945d9782f39192d83d17ce555281b5d49350edf2a40093f997a95788bf4007e",
+      "referenceGitBlob": "e98aa6a5f265c680173489d1af3efab20843fab0"
+    },
+    "resident_working_memory.py": {
+      "gitBlob": "589ebd33f6a5eac35a80f12ddcf978b390399ea4",
+      "sha256": "c2c06aa42a3e06fc5794955695ad6df5dc7b8a89009b8d2af0de203b3b8c220e",
+      "referenceGitBlob": "589ebd33f6a5eac35a80f12ddcf978b390399ea4"
+    },
+    "sensenova_android.py": {
+      "gitBlob": "63deeb1c02ebbc217d3e317b7c284ddae00b211f",
+      "sha256": "ca25a2e02b9ff5f47402550f157c550b2df014049fbdcb21b6e623b0a2b08ac0",
+      "referenceGitBlob": "c256aff9b9a9e30aaa5a36fbea7f42d2dd54b9eb"
+    },
+    "sensenova_provider.py": {
+      "gitBlob": "ccee7a398d247a116a32249bd5fbe1b77d158aac",
+      "sha256": "b87a309e4b972ab06491aba45f0b14199cfa695a32ce8a327a4d36464b824ab6",
+      "referenceGitBlob": "bf33a9402edb42d91af19416f5d80eafd304f9e5"
+    },
+    "server.py": {
+      "gitBlob": "7d608fdd3bbb090cd9dc4724bb5305960d2bf428",
+      "sha256": "0aabbd473825916c78221ea2c7a53ebdc3bc0f7c1e62b37fe55d7dcb55f61017",
+      "referenceGitBlob": "89b5208fca179b3785b34e46cbe4be81a3935009"
+    },
+    "thought_budget.py": {
+      "gitBlob": "6037977c8e463f15bb258b1854cabec620b5c350",
+      "sha256": "4a21fe02430707aee83164d79639733e8fa7a1a7bb98ddc373e3f57d8ebba72f",
+      "referenceGitBlob": "6037977c8e463f15bb258b1854cabec620b5c350"
+    },
+    "world.py": {
+      "gitBlob": "f358f9c0d1a814f9252b6fc76211f8ba1eb9f905",
+      "sha256": "a6f87cb6c3a49a920735494d85e92c8420111d0e94ad93bfa49be1c8a9b69c47",
+      "referenceGitBlob": "55fe3d662c13e2bd75aa30123fce1c9bf6ecac35"
+    }
+  }
+}

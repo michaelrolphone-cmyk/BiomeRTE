@@ -1,0 +1,299 @@
+{
+  "format": "managed-runtime-load/1",
+  "observed_at": "2026-12-01T04:53:23.079Z",
+  "environment": "production",
+  "controller_app_commit": "bd712cf4eb8d4c9fbcb7d40f943ef554c0e992ad",
+  "service_daemon_commit": null,
+  "checkpoint_helper_commit": null,
+  "heroku_gateway_commit": null,
+  "mode": "natural production, Pi connection during burst unverified",
+  "route": "ChatGPT Work Mode connected MCP → site; concurrent tool transport scheduling included in elapsed_ms",
+  "clock": "client wall time",
+  "read_clients": 20,
+  "read_setup": [
+    {
+      "label": "robot.ahrs.status",
+      "operation": "cap.submit",
+      "request_id": "perf-s0-1796100753661-setup-0",
+      "start_ms": 1796100753661,
+      "elapsed_ms": 37826,
+      "status": 503,
+      "dependency": "authority_rpc",
+      "reason": "reply_timeout",
+      "error_code": "INVALID_ARGUMENT"
+    },
+    {
+      "label": "robot.vision.status",
+      "operation": "cap.submit",
+      "request_id": "perf-s0-1796100753661-setup-1",
+      "start_ms": 1796100753662,
+      "elapsed_ms": 16997,
+      "status": 503,
+      "dependency": "checkpoint_transport",
+      "reason": "unavailable",
+      "error_code": "INVALID_ARGUMENT"
+    }
+  ],
+  "read_mix": "system.info, cap.resource.status(spider), system.discovery(operations page size 1), cap.status(original vision action), cap.status(original AHRS action), four each",
+  "statuses": {
+    "200": 14,
+    "404": 3,
+    "503": 3
+  },
+  "quantile": "nearest rank",
+  "all_ms": {
+    "p50": 56371,
+    "p95": 120667
+  },
+  "successful_ms": {
+    "p50": 55171,
+    "p95": 119728
+  },
+  "samples": [
+    {
+      "label": "system.info",
+      "operation": "system.info",
+      "request_id": "perf-s0-1796100753661-read-0",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 81111,
+      "status": 503,
+      "dependency": "authority_rpc",
+      "reason": "reply_timeout",
+      "error_code": "INVALID_ARGUMENT"
+    },
+    {
+      "label": "cap.resource.status",
+      "operation": "cap.resource.status",
+      "request_id": "perf-s0-1796100753661-read-1",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 55171,
+      "status": 200
+    },
+    {
+      "label": "system.discovery",
+      "operation": "system.discovery",
+      "request_id": "perf-s0-1796100753661-read-2",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 118360,
+      "status": 200
+    },
+    {
+      "label": "cap.status:robot.vision.status",
+      "operation": "cap.status",
+      "request_id": "perf-s0-1796100753661-read-3",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 60475,
+      "status": 200,
+      "provider_action_state": "succeeded",
+      "provider_result_returned": true
+    },
+    {
+      "label": "cap.status:robot.ahrs.status",
+      "operation": "cap.status",
+      "request_id": "perf-s0-1796100753661-read-4",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 121991,
+      "status": 404,
+      "dependency": "controller_runtime",
+      "reason": "upstream_response",
+      "error_code": "INVALID_ARGUMENT",
+      "provider_action_state": null,
+      "provider_result_returned": false
+    },
+    {
+      "label": "system.info",
+      "operation": "system.info",
+      "request_id": "perf-s0-1796100753661-read-5",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 17170,
+      "status": 200
+    },
+    {
+      "label": "cap.resource.status",
+      "operation": "cap.resource.status",
+      "request_id": "perf-s0-1796100753661-read-6",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 56371,
+      "status": 200
+    },
+    {
+      "label": "system.discovery",
+      "operation": "system.discovery",
+      "request_id": "perf-s0-1796100753661-read-7",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 54308,
+      "status": 200
+    },
+    {
+      "label": "cap.status:robot.vision.status",
+      "operation": "cap.status",
+      "request_id": "perf-s0-1796100753661-read-8",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 119728,
+      "status": 200,
+      "provider_action_state": "succeeded",
+      "provider_result_returned": true
+    },
+    {
+      "label": "cap.status:robot.ahrs.status",
+      "operation": "cap.status",
+      "request_id": "perf-s0-1796100753661-read-9",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 30124,
+      "status": 404,
+      "dependency": "controller_runtime",
+      "reason": "upstream_response",
+      "error_code": "INVALID_ARGUMENT",
+      "provider_action_state": null,
+      "provider_result_returned": false
+    },
+    {
+      "label": "system.info",
+      "operation": "system.info",
+      "request_id": "perf-s0-1796100753661-read-10",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 53458,
+      "status": 200
+    },
+    {
+      "label": "cap.resource.status",
+      "operation": "cap.resource.status",
+      "request_id": "perf-s0-1796100753661-read-11",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 31006,
+      "status": 200
+    },
+    {
+      "label": "system.discovery",
+      "operation": "system.discovery",
+      "request_id": "perf-s0-1796100753661-read-12",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 16027,
+      "status": 200
+    },
+    {
+      "label": "cap.status:robot.vision.status",
+      "operation": "cap.status",
+      "request_id": "perf-s0-1796100753661-read-13",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 103471,
+      "status": 200,
+      "provider_action_state": "succeeded",
+      "provider_result_returned": true
+    },
+    {
+      "label": "cap.status:robot.ahrs.status",
+      "operation": "cap.status",
+      "request_id": "perf-s0-1796100753661-read-14",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 120667,
+      "status": 404,
+      "dependency": "controller_runtime",
+      "reason": "upstream_response",
+      "error_code": "INVALID_ARGUMENT",
+      "provider_action_state": null,
+      "provider_result_returned": false
+    },
+    {
+      "label": "system.info",
+      "operation": "system.info",
+      "request_id": "perf-s0-1796100753661-read-15",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 48516,
+      "status": 503,
+      "dependency": "checkpoint_transport",
+      "reason": "unavailable",
+      "error_code": "INVALID_ARGUMENT"
+    },
+    {
+      "label": "cap.resource.status",
+      "operation": "cap.resource.status",
+      "request_id": "perf-s0-1796100753661-read-16",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 29193,
+      "status": 200
+    },
+    {
+      "label": "system.discovery",
+      "operation": "system.discovery",
+      "request_id": "perf-s0-1796100753661-read-17",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 57470,
+      "status": 200
+    },
+    {
+      "label": "cap.status:robot.vision.status",
+      "operation": "cap.status",
+      "request_id": "perf-s0-1796100753661-read-18",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 59006,
+      "status": 200,
+      "provider_action_state": "succeeded",
+      "provider_result_returned": true
+    },
+    {
+      "label": "cap.status:robot.ahrs.status",
+      "operation": "cap.status",
+      "request_id": "perf-s0-1796100753661-read-19",
+      "start_ms": 1796100803079,
+      "elapsed_ms": 101663,
+      "status": 503,
+      "dependency": "authority_rpc",
+      "reason": "reply_timeout",
+      "error_code": "INVALID_ARGUMENT",
+      "provider_action_state": null,
+      "provider_result_returned": false
+    }
+  ],
+  "internal_metrics": null,
+  "limitations": [
+    "No authenticated per-process metrics on this release.",
+    "The live mix reads cached/submitted action results. The original vision status submission returned 503 but its result was observed under the same operation ID.",
+    "The AHRS setup submission returned 503 and its action was not observed. Do not interpret the 404s as read availability failures.",
+    "Four distinct known-idle disposable resources were not identified on the live deployment. Reservation bursts and fault injection run on loopback replicas."
+  ],
+  "bands": {
+    "cap.resource.status": {
+      "count": 4,
+      "statuses": {
+        "200": 4
+      },
+      "p50_ms": 31006,
+      "p95_ms": 56371
+    },
+    "cap.status:robot.ahrs.status": {
+      "count": 4,
+      "statuses": {
+        "404": 3,
+        "503": 1
+      },
+      "p50_ms": 101663,
+      "p95_ms": 121991
+    },
+    "cap.status:robot.vision.status": {
+      "count": 4,
+      "statuses": {
+        "200": 4
+      },
+      "p50_ms": 60475,
+      "p95_ms": 119728
+    },
+    "system.discovery": {
+      "count": 4,
+      "statuses": {
+        "200": 4
+      },
+      "p50_ms": 54308,
+      "p95_ms": 118360
+    },
+    "system.info": {
+      "count": 4,
+      "statuses": {
+        "503": 2,
+        "200": 2
+      },
+      "p50_ms": 48516,
+      "p95_ms": 81111
+    }
+  }
+}

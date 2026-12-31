@@ -1,0 +1,42 @@
+{
+  "format": "pi-controller-cold-restore-profile/1",
+  "observed_at": "2026-12-01T07:10:53.875916+00:00",
+  "filesystem_free_bytes": 662368256,
+  "site_db_bytes": 317423616,
+  "db_sidecars": {},
+  "retained_sequence": 47775,
+  "root_digest": "087b048cce393d71fc88aa6eae7751afdb152fd8ef173b608ef250d4916e9123",
+  "source": "retained 47775",
+  "root_shards": 4217,
+  "root_bytes": 202643860,
+  "root_blocks": 4565,
+  "journal_mode": "wal",
+  "canonical_table_triggers": 14,
+  "table_counts": {
+    "records": 75852,
+    "record_lifecycle": 75852,
+    "record_lookup_dirty": 0,
+    "controller_checkpoint_dirty": 3363
+  },
+  "sample": {
+    "seed": 47775,
+    "shards": 111,
+    "rows": 2124,
+    "bytes": 5491935,
+    "row_equal": 2124,
+    "read_hash_seconds": 0.36425674699421506,
+    "parse_check_canonical_seconds": 0.8256519889400806,
+    "second_canonical_seconds": 0.6147439120541094,
+    "sqlite_compare_seconds": 0.327064111144864
+  },
+  "elapsed_seconds": 2.7532139740069397,
+  "method": "Read-only SQLite URI; 15 CPU-second ceiling; idle Pi standby; deterministic sample of whole shards, skipping shards larger than 1.5 MB; no database copy or writes. Sample found equal rows after the failed preparation; it does not establish equality at start.",
+  "production_prepare": "No new prepare receipt during 240s window. Checkpoint reaffirmation observed before SQL restore. 86% CPU during restore; site SQLite was observed writing.",
+  "extrapolation": {
+    "formula": "whole root bytes / sampled bytes, multiplied by sampled wall time; sampled shard+row distribution may differ from the whole root",
+    "read_and_hash_s": 13.44,
+    "parse_and_verify_canonical_s": 30.47,
+    "second_canonical_s": 22.68,
+    "read_only_row_compare_s": 12.07
+  }
+}

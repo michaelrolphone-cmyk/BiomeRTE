@@ -1,0 +1,136 @@
+{
+  "format": "managed-service-bulkheads/1",
+  "companion_commit": "2a817ebb81c8ad29e1aea7c5d1e9252a6cdfd108",
+  "samples_per_service_per_condition": 1200,
+  "rounds": 6,
+  "methodology": "Loopback HTTP to three grant-bound reverse WebSockets, echo handlers, one warmed probe at a time, alternating solo and loaded order. Vision replies held until all healthy probes complete. No provider execution or physical device latency.",
+  "admitted_vision_calls_during_timing": 384,
+  "vision_rpc_limit": 64,
+  "metrics": {
+    "relay6ch": {
+      "solo_p95_ms": 0.4468,
+      "loaded_p95_ms": 0.4859,
+      "loaded_change_percent": 8.76,
+      "status_counts": {
+        "solo": {
+          "200": 1200
+        },
+        "loaded": {
+          "200": 1200
+        }
+      },
+      "errors": 0
+    },
+    "site-controller": {
+      "solo_p95_ms": 0.4965,
+      "loaded_p95_ms": 0.4866,
+      "loaded_change_percent": -1.99,
+      "status_counts": {
+        "solo": {
+          "200": 1200
+        },
+        "loaded": {
+          "200": 1200
+        }
+      },
+      "errors": 0
+    }
+  },
+  "capacity_probes": {
+    "vision": {
+      "pending_at_probe": 64,
+      "statuses": {
+        "vision": 429,
+        "relay6ch": 200,
+        "site-controller": 200
+      },
+      "successful_replies_after_release": 64
+    },
+    "relay6ch": {
+      "pending_at_probe": 32,
+      "statuses": {
+        "vision": 200,
+        "relay6ch": 429,
+        "site-controller": 200
+      },
+      "successful_replies_after_release": 32
+    },
+    "site-controller": {
+      "pending_at_probe": 32,
+      "statuses": {
+        "vision": 200,
+        "relay6ch": 200,
+        "site-controller": 429
+      },
+      "successful_replies_after_release": 32
+    }
+  },
+  "confirmation": {
+    "format": "managed-service-bulkheads/1",
+    "companion_commit": "2a817ebb81c8ad29e1aea7c5d1e9252a6cdfd108",
+    "samples_per_service_per_condition": 5000,
+    "rounds": 10,
+    "methodology": "Loopback HTTP to three grant-bound reverse WebSockets, echo handlers, one warmed probe at a time, alternating solo and loaded order. Vision replies held until all healthy probes complete. No provider execution or physical device latency.",
+    "admitted_vision_calls_during_timing": 640,
+    "vision_rpc_limit": 64,
+    "metrics": {
+      "relay6ch": {
+        "solo_p95_ms": 0.4934,
+        "loaded_p95_ms": 0.4723,
+        "loaded_change_percent": -4.28,
+        "status_counts": {
+          "solo": {
+            "200": 5000
+          },
+          "loaded": {
+            "200": 5000
+          }
+        },
+        "errors": 0
+      },
+      "site-controller": {
+        "solo_p95_ms": 0.4697,
+        "loaded_p95_ms": 0.4667,
+        "loaded_change_percent": -0.65,
+        "status_counts": {
+          "solo": {
+            "200": 5000
+          },
+          "loaded": {
+            "200": 5000
+          }
+        },
+        "errors": 0
+      }
+    },
+    "capacity_probes": {
+      "vision": {
+        "pending_at_probe": 64,
+        "statuses": {
+          "vision": 429,
+          "relay6ch": 200,
+          "site-controller": 200
+        },
+        "successful_replies_after_release": 64
+      },
+      "relay6ch": {
+        "pending_at_probe": 32,
+        "statuses": {
+          "vision": 200,
+          "relay6ch": 429,
+          "site-controller": 200
+        },
+        "successful_replies_after_release": 32
+      },
+      "site-controller": {
+        "pending_at_probe": 32,
+        "statuses": {
+          "vision": 200,
+          "relay6ch": 200,
+          "site-controller": 429
+        },
+        "successful_replies_after_release": 32
+      }
+    }
+  }
+}

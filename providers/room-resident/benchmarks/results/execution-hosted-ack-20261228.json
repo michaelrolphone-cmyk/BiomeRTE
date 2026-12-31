@@ -1,0 +1,58 @@
+{
+  "base_commit": "46e9097cc01705572f7b9e7f4ef4001ac4fecc0e",
+  "command": "python3 -B -u -m benchmarks.execution_replay --arms local --workloads idle --seconds 30 --drain-timeout 120 --progress",
+  "isolated": true,
+  "measurements": {
+    "accepted_sim_s": 0.0,
+    "accepted_steps": 0,
+    "actual_canvas_display_ms": null,
+    "attempted_steps": 0,
+    "body_tactile_last_sequence": 1,
+    "body_tactile_retained_samples": 46,
+    "busy": true,
+    "camera_control_to_changed_received_jpeg_ms": 324.47,
+    "control_ack_ms": 12.97,
+    "distinct_payloads": 1,
+    "drain_limitation": "no consistent handoff boundary",
+    "first_frame_ms": 47276.12,
+    "first_jpeg_bytes": 186448,
+    "first_pose_age_ms": 12255.1,
+    "first_presentation_process": true,
+    "handoff": false,
+    "load_average_before": [
+      9.9507,
+      9.1904,
+      9.7305
+    ],
+    "physical_sequence_end": 1,
+    "physical_sequence_start": 1,
+    "presentation_process_frames": 1,
+    "source": "Mac M2 CPU physics / Metal WebGL",
+    "startup_ms": 9217.54,
+    "successful_hand_effect": null,
+    "time_to_first_ms": 56493.66,
+    "wall_s": 30.0308
+  },
+  "neutral": {
+    "ack_s": 0.371,
+    "hosted_chrome_child_ready_s": 0.367,
+    "js_pass": 16,
+    "next_solve_s": 0.373,
+    "pose_delivered_s": 0.371,
+    "python_pass": 26,
+    "python_skipped": 6
+  },
+  "origin": {
+    "format": "f64le-v1",
+    "quilt_sequence": 177299,
+    "scene_sha256": "805de2c8cc942cb750e131b618c102700dd6c0d70a5c4257d8cbf92cc9b138d6"
+  },
+  "production_changed": false,
+  "rental_created": false,
+  "runtime_source_sha256": "2e739ab0903e7fad848195cb944cab16eead4b3d0bb6f0d57dd3a9f0313c5894",
+  "scope": "Independent hosted camera publication and actual received payload only. Not sustained physical progression, sensory/tactile update, successful contact or migration qualification.",
+  "tested_runtime_files": {
+    "web/app.js": "4000d03d7486ecd0037fe1d64a063905328695ef736f60048a91baa5a4f85d45",
+    "web/observer_scene.js": "39d6dc5cb6fbd995fc805fb88cef02c22a8db11d9fdcbfacfd04fbd05938e596"
+  }
+}

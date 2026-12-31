@@ -1,0 +1,49 @@
+{
+  "format": "pi-shape-cold-restore/1",
+  "environment": "isolated synthetic checkpoint",
+  "shards": 4217,
+  "rows": 75852,
+  "bytes": 202643860,
+  "blocks": 4565,
+  "samples": {
+    "reference": [
+      {
+        "stage": "empty",
+        "elapsed_s": 4.705,
+        "blocks_read": 4565
+      },
+      {
+        "stage": "identical",
+        "elapsed_s": 2.785,
+        "blocks_read": 4565
+      },
+      {
+        "stage": "single_local_edit",
+        "elapsed_s": 2.691,
+        "blocks_read": 4565
+      }
+    ],
+    "candidate": [
+      {
+        "stage": "empty",
+        "elapsed_s": 4.031,
+        "blocks_read": 4565
+      },
+      {
+        "stage": "identical",
+        "elapsed_s": 1.035,
+        "blocks_read": 4565
+      },
+      {
+        "stage": "single_local_edit",
+        "elapsed_s": 1.085,
+        "blocks_read": 4565
+      }
+    ],
+    "legacy_upgrade": {
+      "stage": "populated_without_baseline",
+      "elapsed_s": 2.329,
+      "blocks_read": 4565
+    }
+  }
+}

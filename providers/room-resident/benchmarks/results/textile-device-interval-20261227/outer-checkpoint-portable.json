@@ -1,0 +1,35 @@
+{
+  "scope": "two rejected stiff grips, release, changed inverse mass and ordered contact restore",
+  "unresolvedJ": [
+    6.128353019579463e-05,
+    6.128353019579463e-05
+  ],
+  "acceptedSeconds": 0.016666666666666666,
+  "forceN": 0.0014808931067553648,
+  "slipM": 4.936310355853898e-07,
+  "stats": {
+    "protocol": "variational-v2",
+    "device": "portable",
+    "precision": "binary64",
+    "uploads": 3,
+    "attempts": 174,
+    "deviceIntervals": 0,
+    "portableIntervals": 4,
+    "rollbacks": 86,
+    "fallbacks": 0,
+    "faults": 0,
+    "checkpointRebases": 0,
+    "provisionalSubsteps": 84,
+    "linkCount": 171,
+    "callBytes": 120744,
+    "replyBytes": 437944,
+    "peakBufferBytes": 192792,
+    "kernelMs": 15.493169999999997,
+    "boundaryMs": 42.99391899999978,
+    "setupMs": 5.05154200000004,
+    "contextSwitches": 1,
+    "deviceOuterSaves": 172,
+    "residentContexts": 1,
+    "deviceOuterRestores": 2
+  }
+}

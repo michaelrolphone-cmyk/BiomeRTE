@@ -1,0 +1,28 @@
+{
+  "source": "03b1601dd7ca2cca92ec9a9829cbba9a1663ca89",
+  "scope": "Guarded neutral stepCloth comparisons on the existing rental. Ordered JavaScript CPU then supervised CUDA. Excludes enrollment, moving-body contact, renderer and WAN. No concurrent primary request-latency measurement.",
+  "receipt_sha256": "b95661acd65d5e43514f0fcb3e0020df915adfc450c9d28be0fe27318c83eae8",
+  "gpu": "NVIDIA GeForce RTX 2080 Ti",
+  "compute_capability": "7.5",
+  "nvcc": "12.8.93",
+  "flags": "-arch=sm_75 -O3 --fmad=false -std=c++17 -x cu",
+  "total_mib": 22528,
+  "primary": "SenseNova",
+  "cleanup": true,
+  "trial_limits": {
+    "cuda_address_bytes": 8589934592,
+    "cuda_host_bytes": 536870912,
+    "cuda_device_bytes": 335544320,
+    "primary_gpu_reserve_bytes": 17179869184,
+    "node_address_bytes": 4294967296,
+    "solver_buffer_bytes": 134217728
+  },
+  "units": "Memory fields in peak, free_before, free_after, primary_after and primary_vram_bytes in bytes. util is the sampled device percentage. Short activity can fall between utilization samples. CPU times are from the Node process only.",
+  "fixtures": "100 x 100 neutral grid, 20,000 physical faces per case. Unmodified benchmarks/device-interval.mjs via grid=100 under the same protected qualification budgets.",
+  "source_guard": "benchmarks/device_interval_guard.py",
+  "primary_initial_bytes": 5502926848,
+  "free_initial_bytes": 17563648000,
+  "cleanup_details": "cleanup True unchanged True free 17563648000 primary bytes 5502926848",
+  "trials": [],
+  "blocked": "Protected GPU headroom unavailable: 17397972992 free, 17515413504 needed, helper 0"
+}

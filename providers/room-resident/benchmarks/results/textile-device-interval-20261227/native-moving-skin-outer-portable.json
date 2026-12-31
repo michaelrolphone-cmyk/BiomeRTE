@@ -1,0 +1,387 @@
+{
+  "scope": "Actual bidirectional moving skin contact, signed closed body and unsigned equivalent, through stepCloth",
+  "device": {
+    "protocol": "variational-v2",
+    "device": "portable",
+    "precision": "binary64",
+    "uploads": 6,
+    "attempts": 10788,
+    "deviceIntervals": 0,
+    "portableIntervals": 6,
+    "rollbacks": 7822,
+    "fallbacks": 0,
+    "faults": 0,
+    "checkpointRebases": 4,
+    "provisionalSubsteps": 2942,
+    "linkCount": 0,
+    "callBytes": 5069384,
+    "replyBytes": 26820792,
+    "peakBufferBytes": 183232,
+    "kernelMs": 1157.9946799999973,
+    "boundaryMs": 2063.604996000035,
+    "setupMs": 2.9587919999989936,
+    "contextSwitches": 1,
+    "skinTopologyUploads": 2086,
+    "skinNumericUpdates": 3560,
+    "skinResidentReuses": 5132,
+    "skinSharedReuses": 0,
+    "nativeOuterAttempts": 14,
+    "nativeOuterSweeps": 180,
+    "nativeOuterProposals": 6,
+    "residentContexts": 1,
+    "nativeOuterRejected": 8,
+    "nativeOuterOrderingFallbacks": 8,
+    "deviceOuterSaves": 5638,
+    "deviceOuterRestores": 2
+  },
+  "results": [
+    {
+      "signed": false,
+      "aligned": false,
+      "subdivided": false,
+      "error": {
+        "p": 4.08006961549745e-14,
+        "prev": 4.057865155004947e-14,
+        "history": 9.597078109969091e-16,
+        "force": 0,
+        "workBoundJ": 0,
+        "capsuleWorkJ": 0,
+        "unresolvedJ": 2.6800162155795465e-17,
+        "substeps": 0,
+        "membraneJ": 3.108106336249625e-18,
+        "bendingJ": 6.724164434333363e-18,
+        "kineticJ": 2.5890955121301503e-22,
+        "gravityJ": 2.6454533008646308e-17,
+        "totalJ": 1.6479873021779667e-17
+      },
+      "dispatch": [
+        {
+          "native": 1,
+          "attempts": 1,
+          "fallback": 0,
+          "outer": {
+            "trials": 1,
+            "sweeps": 6,
+            "acceptedSubsteps": 1
+          },
+          "faults": 0
+        },
+        {
+          "native": 0,
+          "attempts": 2636,
+          "fallback": 0,
+          "outer": null,
+          "faults": 0
+        },
+        {
+          "native": 0,
+          "attempts": 2752,
+          "fallback": 0,
+          "outer": null,
+          "faults": 0
+        }
+      ],
+      "control": [
+        {
+          "work": 3.6880011149064156e-7,
+          "force": 0.0009219986895211769,
+          "nodes": {
+            "moving-native-skin": [
+              7,
+              12,
+              13
+            ]
+          },
+          "substeps": 1,
+          "unresolvedJ": 0
+        },
+        {
+          "work": 0,
+          "force": 0,
+          "nodes": {},
+          "substeps": 563,
+          "unresolvedJ": 5.6347264266395064e-9
+        },
+        {
+          "work": 0,
+          "force": 0,
+          "nodes": {},
+          "substeps": 656,
+          "unresolvedJ": 6.681270965053666e-9
+        }
+      ]
+    },
+    {
+      "signed": true,
+      "aligned": false,
+      "subdivided": false,
+      "error": {
+        "p": 4.08006961549745e-14,
+        "prev": 4.057865155004947e-14,
+        "history": 9.597078109969091e-16,
+        "force": 0,
+        "workBoundJ": 0,
+        "capsuleWorkJ": 0,
+        "unresolvedJ": 2.6800162155795465e-17,
+        "substeps": 0,
+        "membraneJ": 3.108106336249625e-18,
+        "bendingJ": 6.724164434333363e-18,
+        "kineticJ": 2.5890955121301503e-22,
+        "gravityJ": 2.6454533008646308e-17,
+        "totalJ": 1.6479873021779667e-17
+      },
+      "dispatch": [
+        {
+          "native": 1,
+          "attempts": 1,
+          "fallback": 0,
+          "outer": {
+            "trials": 1,
+            "sweeps": 6,
+            "acceptedSubsteps": 1
+          },
+          "faults": 0
+        },
+        {
+          "native": 0,
+          "attempts": 2636,
+          "fallback": 0,
+          "outer": null,
+          "faults": 0
+        },
+        {
+          "native": 0,
+          "attempts": 2752,
+          "fallback": 0,
+          "outer": null,
+          "faults": 0
+        }
+      ],
+      "control": [
+        {
+          "work": 3.6880011149064156e-7,
+          "force": 0.0009219986895211769,
+          "nodes": {
+            "moving-native-skin": [
+              7,
+              12,
+              13
+            ]
+          },
+          "substeps": 1,
+          "unresolvedJ": 0
+        },
+        {
+          "work": 0,
+          "force": 0,
+          "nodes": {},
+          "substeps": 563,
+          "unresolvedJ": 5.6347264266395064e-9
+        },
+        {
+          "work": 0,
+          "force": 0,
+          "nodes": {},
+          "substeps": 656,
+          "unresolvedJ": 6.681270965053666e-9
+        }
+      ]
+    },
+    {
+      "signed": false,
+      "aligned": true,
+      "subdivided": false,
+      "error": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "force": 0,
+        "workBoundJ": 0,
+        "capsuleWorkJ": 0,
+        "unresolvedJ": 0,
+        "substeps": 0,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0
+      },
+      "dispatch": [
+        {
+          "native": 1,
+          "attempts": 1,
+          "fallback": 0,
+          "outer": {
+            "trials": 1,
+            "sweeps": 6,
+            "acceptedSubsteps": 1
+          },
+          "faults": 0
+        }
+      ],
+      "control": [
+        {
+          "work": 1.3279813089358097e-7,
+          "force": 0.00033199384454731673,
+          "nodes": {
+            "moving-native-skin": [
+              12,
+              11,
+              17,
+              6
+            ]
+          },
+          "substeps": 1,
+          "unresolvedJ": 0
+        }
+      ]
+    },
+    {
+      "signed": true,
+      "aligned": true,
+      "subdivided": false,
+      "error": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "force": 0,
+        "workBoundJ": 0,
+        "capsuleWorkJ": 0,
+        "unresolvedJ": 0,
+        "substeps": 0,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0
+      },
+      "dispatch": [
+        {
+          "native": 1,
+          "attempts": 1,
+          "fallback": 0,
+          "outer": {
+            "trials": 1,
+            "sweeps": 6,
+            "acceptedSubsteps": 1
+          },
+          "faults": 0
+        }
+      ],
+      "control": [
+        {
+          "work": 1.3279813089358097e-7,
+          "force": 0.00033199384454731673,
+          "nodes": {
+            "moving-native-skin": [
+              12,
+              11,
+              17,
+              6
+            ]
+          },
+          "substeps": 1,
+          "unresolvedJ": 0
+        }
+      ]
+    },
+    {
+      "signed": false,
+      "aligned": true,
+      "subdivided": true,
+      "error": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "force": 0,
+        "workBoundJ": 0,
+        "capsuleWorkJ": 0,
+        "unresolvedJ": 0,
+        "substeps": 0,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0
+      },
+      "dispatch": [
+        {
+          "native": 1,
+          "attempts": 4,
+          "fallback": 0,
+          "outer": {
+            "trials": 4,
+            "sweeps": 24,
+            "acceptedSubsteps": 4
+          },
+          "faults": 0
+        }
+      ],
+      "control": [
+        {
+          "work": 3.327728082252758e-7,
+          "force": 0.0008319315460334259,
+          "nodes": {
+            "moving-native-skin": [
+              12,
+              11,
+              6,
+              17
+            ]
+          },
+          "substeps": 4,
+          "unresolvedJ": 0
+        }
+      ]
+    },
+    {
+      "signed": true,
+      "aligned": true,
+      "subdivided": true,
+      "error": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "force": 0,
+        "workBoundJ": 0,
+        "capsuleWorkJ": 0,
+        "unresolvedJ": 0,
+        "substeps": 0,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0
+      },
+      "dispatch": [
+        {
+          "native": 1,
+          "attempts": 4,
+          "fallback": 0,
+          "outer": {
+            "trials": 4,
+            "sweeps": 24,
+            "acceptedSubsteps": 4
+          },
+          "faults": 0
+        }
+      ],
+      "control": [
+        {
+          "work": 3.327728082200638e-7,
+          "force": 0.0008319315460203695,
+          "nodes": {
+            "moving-native-skin": [
+              12,
+              11,
+              6,
+              17
+            ]
+          },
+          "substeps": 4,
+          "unresolvedJ": 0
+        }
+      ]
+    }
+  ]
+}

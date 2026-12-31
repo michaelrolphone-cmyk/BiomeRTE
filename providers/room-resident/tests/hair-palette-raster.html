@@ -1,0 +1,60 @@
+<!doctype html><meta charset=utf-8>
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module">
+import * as T from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {buildBody} from '/web/body.js';
+import palette from '/web/hair_pigment.json' with {type:'json'};
+const report=x=>fetch('/result',{method:'POST',body:JSON.stringify(x)});
+try{
+const pack=await new Response((await fetch('/model/portrait.gz')).body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+const header=new DataView(pack),m=12+header.getUint32(0,true),p=m+header.getUint32(4,true);
+const script=URL.createObjectURL(new Blob([pack.slice(p)],{type:'text/javascript'}));
+const kit=await import(script);const renderer=new T.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
+renderer.setSize(256,256,false);renderer.setPixelRatio(1);renderer.setClearColor(0x000000);
+document.body.appendChild(renderer.domElement);
+const gallery={...palette.materials};const state=await (await fetch('/state.json')).json();
+async function shot(calibrated){
+  if(!calibrated)for(const k of Object.keys(palette.materials))delete palette.materials[k];
+  else Object.assign(palette.materials,gallery);
+  const scene=new T.Scene();scene.background=new T.Color(0x000000);
+  const body=buildBody(scene),gltf=await new GLTFLoader().parseAsync(pack.slice(12,m),'');
+  await body.loadPortrait(gltf,pack.slice(m,p),kit);
+  const sky=new T.HemisphereLight(0xffeee0,0x988476,1.59),key=new T.DirectionalLight(0xfff0df,2.07),fill=new T.DirectionalLight(0xffeee0,.52);
+  key.name='window';key.position.set(-3,4,2);fill.position.set(2,2,2);scene.add(sky,key,fill);
+  body.update(state,state.clock);scene.updateMatrixWorld(true);body.update(state,state.clock+.05);
+  // Actual installed hair, with only a neutral display of that material.
+  // The rest of the private cast is hidden; no image leaves this browser.
+  const hair=[],grooms=[];let crown=0;
+  scene.traverse(o=>{
+    if(!o.isMesh)return;
+    const isHair=/^Hair(Common|Loose|Braid)$/.test(o.name)||o.name==='Crown detail'||/^Silk fibres · Hair/.test(o.name);
+    o.visible=isHair&&!o.name.includes('HairBraid');
+    if(isHair&&o.geometry?.attributes.pigment24){grooms.push(o);}
+    else if(isHair){hair.push(o);if(o.name==='Crown detail')crown++}
+  });
+  const boxes=new T.Box3();scene.updateMatrixWorld(true);
+  for(const o of hair)if(o.visible)boxes.union(new T.Box3().setFromObject(o));
+  const center=boxes.getCenter(new T.Vector3()),size=boxes.getSize(new T.Vector3());
+  if(!Number.isFinite(center.x)||size.length()<.01)throw Error('No actual hair geometry');
+  const cam=new T.PerspectiveCamera(40,1,.001,10000);
+  cam.position.copy(center).add(new T.Vector3(0,.1*size.y,Math.max(size.x,size.y)*2));cam.lookAt(center);
+  scene.updateMatrixWorld(true);renderer.render(scene,cam);
+  const gl=renderer.getContext(),pixels=new Uint8Array(256*256*4);gl.readPixels(0,0,256,256,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+  const values=[[],[],[]];let clip=0;
+  for(let i=0;i<pixels.length;i+=4){if(Math.max(pixels[i],pixels[i+1],pixels[i+2])>4){
+    for(let j=0;j<3;j++){values[j].push(pixels[i+j]);if(pixels[i+j]===255)clip++}
+  }}
+  const stats=[.1,.5,.9].map(q=>values.map(v=>{v.sort((a,b)=>a-b);return v[Math.floor(q*(v.length-1))]}));
+  const count=hair.filter(o=>o.geometry.attributes.roomHairPigment).length;
+  const dense=grooms.filter(o=>o.material.uniforms.roomHairPigmentDensity).length;
+  if(calibrated&&(count<4||crown<1||dense<1))throw Error('Missing actual calibrated source parts '+JSON.stringify({count,crown,dense,meshes:hair.map(o=>o.name)}));
+  if(!calibrated&&count)throw Error('Baseline unexpectedly calibrated');
+  return {stats,count,crown,dense,pixels:values[0].length,clip:clip/(values[0].length*3)};
+}
+const before=await shot(false),after=await shot(true);
+if(!before.pixels||!after.pixels||after.stats[1][0]<=before.stats[1][0]||after.stats[1][1]<=before.stats[1][1])throw Error('Actual shader did not lighten the hair');
+if(after.clip>.005)throw Error('Source palette clips visible strand highlights');
+await report({ok:true,before,after});
+}catch(e){await report({ok:false,error:String(e.stack||e)})}
+</script>

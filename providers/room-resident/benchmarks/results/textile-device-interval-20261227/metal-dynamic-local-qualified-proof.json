@@ -1,0 +1,126 @@
+{
+  "result": {
+    "accepted": 1,
+    "rejected": 1,
+    "callbacks": 2,
+    "geometryError": 0,
+    "historyError": 1.0587911840678754e-22,
+    "previousError": 0,
+    "audit": {
+      "body": 0,
+      "self": 0,
+      "between": 0,
+      "examples": {
+        "body": [],
+        "self": [],
+        "between": []
+      },
+      "degenerateSkin": 0
+    },
+    "signed": {
+      "count": 2,
+      "maxM": 1.1553760119096222e-08
+    },
+    "referenceSigned": {
+      "count": 2,
+      "maxM": 1.1553760119096222e-08
+    },
+    "cloth": {
+      "count": 0,
+      "maxM": 0
+    },
+    "referenceCloth": {
+      "count": 0,
+      "maxM": 0
+    },
+    "nativeWallMs": 775.2183340000001,
+    "cpuWallMs": 21.385874999999942,
+    "acceptedSeconds": 0.004166666666666667,
+    "force": 0.0008319315460203695,
+    "events": [
+      {
+        "mode": "local-device",
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "metal",
+          "protocol": "variational-v2",
+          "attempts": 4,
+          "metalFullIntervals": 1,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 1,
+          "nativeOuterSweeps": 24,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 1,
+          "nativeCrossClockCandidates": 0
+        },
+        "seq": 1
+      }
+    ]
+  },
+  "service": [
+    {
+      "kind": "local-physical-propose",
+      "mode": "local-physical-candidate",
+      "accepted": null,
+      "reason": null,
+      "bytes": 10032,
+      "assetSha256": "756b1dbc04d1be5bb9a5701c053ccef26885690297d870e0544d12429c744de9",
+      "acceptedSeconds": 0.004166666666666667
+    },
+    {
+      "kind": "local-physical-finish",
+      "mode": "local-physical-finished",
+      "accepted": false,
+      "reason": null,
+      "bytes": 367,
+      "assetSha256": null,
+      "acceptedSeconds": null
+    },
+    {
+      "kind": "local-physical-close",
+      "mode": "closed",
+      "accepted": null,
+      "reason": null,
+      "bytes": 80,
+      "assetSha256": null,
+      "acceptedSeconds": null
+    },
+    {
+      "kind": "local-physical-propose",
+      "mode": "local-physical-candidate",
+      "accepted": null,
+      "reason": null,
+      "bytes": 10032,
+      "assetSha256": "756b1dbc04d1be5bb9a5701c053ccef26885690297d870e0544d12429c744de9",
+      "acceptedSeconds": 0.004166666666666667
+    },
+    {
+      "kind": "local-physical-finish",
+      "mode": "local-physical-finished",
+      "accepted": true,
+      "reason": null,
+      "bytes": 366,
+      "assetSha256": null,
+      "acceptedSeconds": null
+    },
+    {
+      "kind": "local-physical-close",
+      "mode": "closed",
+      "accepted": null,
+      "reason": null,
+      "bytes": 80,
+      "assetSha256": null,
+      "acceptedSeconds": null
+    }
+  ],
+  "helpersRetired": true,
+  "metalBinarySHA256": "3a05b3372483cfee4f86d5d4007ce04645600d6b97576fbbf1e362fa806aca56",
+  "nativeChannel": true,
+  "measuredPeakRSSBytes": 26951680,
+  "bufferReservationBytes": 536870912,
+  "hostReservationBytes": 1073741824
+}

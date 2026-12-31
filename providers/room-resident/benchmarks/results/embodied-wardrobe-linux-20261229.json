@@ -1,0 +1,137 @@
+{
+  "scope": "Isolated Room HTTP, real browser JS wardrobe fallback, 24 checked 48x16 jersey intervals per run. Independent pending right quilt grip. Synthetic paired handset and accepted scene. No live Android device or model.",
+  "browser": "Chromium 143.0.7499.0",
+  "medianMs": {
+    "post": 1.92,
+    "postAndRead": 3.88,
+    "phoneDispatch": 402.0,
+    "phoneAck": 2.74,
+    "phoneWithAck": 404.77
+  },
+  "controlsDuringWork": 7,
+  "runs": [
+    {
+      "mode": "wardrobe",
+      "eventsMs": {
+        "published": 0.0,
+        "childReady": 361.38,
+        "delivered": 365.83,
+        "ack": 366.96,
+        "entered": 368.5,
+        "firstChecked": 458.29,
+        "exited": 1186.94
+      },
+      "controls": [
+        {
+          "control": "yaw",
+          "decodedMs": 66.77,
+          "duringBlock": true
+        },
+        {
+          "control": "pitch",
+          "decodedMs": 121.04,
+          "duringBlock": true
+        },
+        {
+          "control": "zoom",
+          "decodedMs": 56.15,
+          "duringBlock": true
+        }
+      ],
+      "distinctDecodedFrames": 3,
+      "acceptedPoses": 1,
+      "newPhysicalReceipts": 0,
+      "httpMs": {
+        "post": 3.04,
+        "postAndRead": 4.25,
+        "phoneDispatch": 406.06,
+        "phoneAck": 2.74,
+        "phoneWithAck": 408.8
+      },
+      "graspUnresolved": true,
+      "handsetCommands": 1
+    },
+    {
+      "mode": "wardrobe",
+      "eventsMs": {
+        "published": 0.0,
+        "childReady": 357.5,
+        "delivered": 361.22,
+        "ack": 362.22,
+        "entered": 363.36,
+        "firstChecked": 440.75,
+        "exited": 1053.28
+      },
+      "controls": [
+        {
+          "control": "yaw",
+          "decodedMs": 80.95,
+          "duringBlock": true
+        },
+        {
+          "control": "pitch",
+          "decodedMs": 60.74,
+          "duringBlock": true
+        },
+        {
+          "control": "zoom",
+          "decodedMs": 70.32,
+          "duringBlock": false
+        }
+      ],
+      "distinctDecodedFrames": 3,
+      "acceptedPoses": 1,
+      "newPhysicalReceipts": 0,
+      "httpMs": {
+        "post": 1.66,
+        "postAndRead": 3.88,
+        "phoneDispatch": 402.0,
+        "phoneAck": 2.15,
+        "phoneWithAck": 404.15
+      },
+      "graspUnresolved": true,
+      "handsetCommands": 1
+    },
+    {
+      "mode": "wardrobe",
+      "eventsMs": {
+        "published": 0.0,
+        "childReady": 362.4,
+        "delivered": 367.17,
+        "ack": 368.42,
+        "entered": 369.65,
+        "firstChecked": 450.55,
+        "exited": 1030.94
+      },
+      "controls": [
+        {
+          "control": "yaw",
+          "decodedMs": 52.84,
+          "duringBlock": true
+        },
+        {
+          "control": "pitch",
+          "decodedMs": 71.21,
+          "duringBlock": true
+        },
+        {
+          "control": "zoom",
+          "decodedMs": 60.59,
+          "duringBlock": false
+        }
+      ],
+      "distinctDecodedFrames": 3,
+      "acceptedPoses": 1,
+      "newPhysicalReceipts": 0,
+      "httpMs": {
+        "post": 1.92,
+        "postAndRead": 2.64,
+        "phoneDispatch": 401.65,
+        "phoneAck": 3.12,
+        "phoneWithAck": 404.77
+      },
+      "graspUnresolved": true,
+      "handsetCommands": 1
+    }
+  ]
+}

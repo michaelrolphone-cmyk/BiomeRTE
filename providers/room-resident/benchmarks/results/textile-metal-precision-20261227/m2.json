@@ -1,0 +1,65 @@
+{
+  "scope": "Synthetic variational patches only, two intervals per patch. No contact, enrolled or timing claim.",
+  "sourceSha256": "e559e178ab8435036e1c9bacd29809a77e8194141fb07ec5a6e5b2b05ddb5cdb",
+  "patchCount": 144,
+  "intervalCount": 288,
+  "system": "Darwin",
+  "arch": "arm64",
+  "metalDevice": "Apple M2",
+  "cpuFloat32": {
+    "maxPositionM": 0.000004075344277154613,
+    "maxHistory": 0.000019558987303018235,
+    "maxEnergyJ": 3.6005941211891823e-7,
+    "maxTension": 0.00016154255347489155,
+    "linePathDifferences": 137,
+    "passesShellParity": false
+  },
+  "cpuFloatPair": {
+    "maxPositionM": 5.4503068724898185e-11,
+    "maxHistory": 1.6524047408150722e-10,
+    "maxEnergyJ": 2.65149013856103e-13,
+    "maxTension": 3.5033975720466515e-11,
+    "linePathDifferences": 70,
+    "passesShellParity": false
+  },
+  "cpuCompensated": {
+    "maxPositionM": 1.234568003383174e-13,
+    "maxHistory": 1.1925816237323694e-12,
+    "maxEnergyJ": 2.8923044514961305e-14,
+    "maxTension": 9.00657326496912e-12,
+    "linePathDifferences": 71,
+    "passesShellParity": false
+  },
+  "metalFloat32": {
+    "maxPositionM": 0.000004075344277154613,
+    "maxHistory": 0.00003189808009409871,
+    "maxEnergyJ": 3.4702089607430153e-7,
+    "maxTension": 0.0001223093831279609,
+    "linePathDifferences": 135,
+    "passesShellParity": false
+  },
+  "metalFloatPair": {
+    "maxPositionM": 5.4503068724898185e-11,
+    "maxHistory": 1.652722264600115e-10,
+    "maxEnergyJ": 2.6539881403664367e-13,
+    "maxTension": 3.4959368733211704e-11,
+    "linePathDifferences": 70,
+    "passesShellParity": false
+  },
+  "metalCompensated": {
+    "maxPositionM": 1.234568003383174e-13,
+    "maxHistory": 1.1925816237323694e-12,
+    "maxEnergyJ": 2.8923044514961305e-14,
+    "maxTension": 9.00657326496912e-12,
+    "linePathDifferences": 72,
+    "passesShellParity": false
+  },
+  "revision": "b00694b3436ec53cee729408b691705c2e74c886",
+  "os": "macOS 26.5 (25F71)",
+  "python": "3.11.7",
+  "scriptSha256": "ab5ceb6aeccbdd2a8c59086b8297dce57444f74fcc5be131b9e860c97d0688d2",
+  "presetsSha256": "afcbc8a231f6ff47cd903226c595afbb0a4ff6ef4000879a2fef0671fc3dae56",
+  "operation": "metal362-1438b56b-01-profile",
+  "exitCode": 0,
+  "compilerWarning": "fastMathEnabled deprecated since macOS 15.0, use mathMode"
+}

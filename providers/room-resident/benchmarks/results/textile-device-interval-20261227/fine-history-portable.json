@@ -1,0 +1,32 @@
+{
+  "scope": "Physical reduced sewn chart with actual dense fine constitutive law and postcondition rollback",
+  "coarseFaces": 96,
+  "denseFaces": 256,
+  "substeps": 2,
+  "unresolved": 0,
+  "error": 0,
+  "device": {
+    "protocol": "variational-v2",
+    "device": "portable",
+    "precision": "binary64",
+    "uploads": 1,
+    "attempts": 4,
+    "deviceIntervals": 0,
+    "portableIntervals": 1,
+    "rollbacks": 1,
+    "fallbacks": 0,
+    "faults": 0,
+    "checkpointRebases": 0,
+    "provisionalSubsteps": 2,
+    "linkCount": 0,
+    "callBytes": 84920,
+    "replyBytes": 38248,
+    "peakBufferBytes": 519060,
+    "kernelMs": 6.25125,
+    "boundaryMs": 12.440957999999966,
+    "setupMs": 1.9049170000000117,
+    "fineTrials": 4,
+    "fineTopologyUploads": 1,
+    "fineReadbacks": 2
+  }
+}

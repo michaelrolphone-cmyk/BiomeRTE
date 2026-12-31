@@ -1,0 +1,309 @@
+diff --git a/src/SparkFun_BNO08x_Arduino_Library.cpp b/src/SparkFun_BNO08x_Arduino_Library.cpp
+index 3a5c6ad..df65678 100644
+--- a/src/SparkFun_BNO08x_Arduino_Library.cpp
++++ b/src/SparkFun_BNO08x_Arduino_Library.cpp
+@@ -143,7 +143,7 @@ boolean BNO08x::beginSPI(uint8_t user_CSPin, uint8_t user_INTPin, uint8_t user_R
+ 
+ 	digitalWrite(_cs, HIGH); //Deselect BNO08x
+ 
+-	_spiPort->begin(); //Turn on SPI hardware
++	// The rear worker already started SPI with the harness pin assignments.
+ 
+ 	_HAL.open = spihal_open;
+ 	_HAL.close = spihal_close;
+@@ -1076,13 +1076,36 @@ bool BNO08x::saveCalibration()
+  *   @param sensor_id Optional unique ID for the sensor set
+  *   @returns True if chip identified and initialized
+  */
++static uint8_t rearSpiReply[SH2_HAL_MAX_TRANSFER_IN];
++static unsigned rearSpiReplySize;
++static uint32_t rearSpiReplyTime;
++static int32_t rearSpiDiagnostic[11];
++
++extern "C" int sh2_openRearSpi(sh2_Hal_t *, sh2_EventCallback_t *, void *, int32_t *);
++
++bool rearBnoSpiPending() { return rearSpiReplySize != 0; }
++
++extern "C" int rearBnoSpiCanServiceTxRetry(const sh2_Hal_t *hal) {
++  // A physical SPI read would clear INT by asserting CS. Reserve that
++  // transaction for the waiting write and only drain a buffered duplex reply.
++  return hal->read != spihal_read || rearBnoSpiPending();
++}
++
++void rearBnoSpiDiagnostics(int32_t *out) {
++  memcpy(out, rearSpiDiagnostic, sizeof(rearSpiDiagnostic));
++}
++
+ bool BNO08x::_init(int32_t sensor_id) {
+   int status;
+ 
+-  hardwareReset();
++  if (_HAL.open != spihal_open) hardwareReset();
+ 
++  // The rear worker owns the SPI reset and has already observed INT low.
+   // Open SH2 interface (also registers non-sensor event handler.)
+-  status = sh2_open(&_HAL, hal_callback, NULL);
++  status = _HAL.open == spihal_open
++    ? sh2_openRearSpi(&_HAL, hal_callback, NULL, &rearSpiDiagnostic[10])
++    : sh2_open(&_HAL, hal_callback, NULL);
++  rearSpiDiagnostic[0] = status;
+   if (status != SH2_OK) {
+     return false;
+   }
+@@ -1090,6 +1113,7 @@ bool BNO08x::_init(int32_t sensor_id) {
+   // Check connection partially by getting the product id's
+   memset(&prodIds, 0, sizeof(prodIds));
+   status = sh2_getProdIds(&prodIds);
++  rearSpiDiagnostic[1] = status;
+   if (status != SH2_OK) {
+     return false;
+   }
+@@ -1159,7 +1183,7 @@ bool BNO08x::enableReport(sh2_SensorId_t sensorId, uint32_t interval_us,
+ 
+   config.reportInterval_us = interval_us;
+ 
+-  if(_int_pin != -1) {
++  if(_HAL.open != spihal_open && _int_pin != -1) {
+ 	if (!hal_wait_for_int()) {
+       return 0;
+   	}
+@@ -1493,11 +1517,11 @@ size_t maxBufferSize() { return _maxBufferSize; }
+ *****************************************/
+ 
+ static int spihal_open(sh2_Hal_t *self) {
+-  // Serial.println("SPI HAL open");
+-
+-  hal_wait_for_int();
+-
+-  return 0;
++  memset(rearSpiDiagnostic, 0, sizeof(rearSpiDiagnostic));
++  rearSpiDiagnostic[1] = -9999; // Product-ID request has not run.
++  rearSpiDiagnostic[10] = -9999; // Startup rotation-vector request has not run.
++  rearSpiReplySize = 0;
++  return 0; // The application owns reset and attention detection.
+ }
+ 
+ static bool hal_wait_for_int(void) {
+@@ -1514,60 +1538,82 @@ static bool hal_wait_for_int(void) {
+ }
+ 
+ static void spihal_close(sh2_Hal_t *self) {
+-  // Serial.println("SPI HAL close");
++  rearSpiReplySize = 0;
+ }
+ 
+ static int spihal_read(sh2_Hal_t *self, uint8_t *pBuffer, unsigned len,
+                        uint32_t *t_us) {
+-  // Serial.println("SPI HAL read");
+-
+-  uint16_t packet_size = 0;
+-
+-  if (!hal_wait_for_int()) {
+-    return 0;
+-  }
+-
+-  if (!spi_read(pBuffer, 4, 0x00)) {
+-    return 0;
++  *t_us = micros();
++  if (rearSpiReplySize != 0) {
++    const unsigned size = rearSpiReplySize;
++    rearSpiReplySize = 0;
++    if (size > len) return 0;
++    memcpy(pBuffer, rearSpiReply, size);
++    *t_us = rearSpiReplyTime;
++    return size;
+   }
+-
+-  // Determine amount to read
+-  packet_size = (uint16_t)pBuffer[0] | (uint16_t)pBuffer[1] << 8;
+-  // Unset the "continue" bit
+-  packet_size &= ~0x8000;
+-
+-  /*
+-  Serial.print("Read SHTP header. ");
+-  Serial.print("Packet size: ");
+-  Serial.print(packet_size);
+-  Serial.print(" & buffer size: ");
+-  Serial.println(len);
+-  */
+-
+-  if (packet_size > len) {
++  if (len < 4 || digitalRead(_int_pin)) {
++    delay(1);
+     return 0;
+   }
+ 
+-  if (!hal_wait_for_int()) {
+-    return 0;
++  // INT can deassert as soon as CS goes low. Keep CS asserted from header
++  // through payload, as in CEVA's SH2 SPI reference transport.
++  memset(pBuffer, 0, 4);
++  _spiPort->beginTransaction(SPISettings(_spiPortSpeed, MSBFIRST, SPI_MODE3));
++  digitalWrite(_cs, LOW);
++  _spiPort->transfer(pBuffer, 4);
++  const unsigned size = (pBuffer[0] | (unsigned(pBuffer[1]) << 8)) & 0x7fff;
++  if (rearSpiDiagnostic[2] == 0) {
++    uint32_t header;
++    memcpy(&header, pBuffer, sizeof(header));
++    rearSpiDiagnostic[8] = static_cast<int32_t>(header);
++    rearSpiDiagnostic[9] = -1;
+   }
+-
+-  if (!spi_read(pBuffer, packet_size, 0x00)) {
+-    return 0;
++  ++rearSpiDiagnostic[2]; // Receive transactions that saw INT low.
++  rearSpiDiagnostic[3] = size;
++  if (size > 4 && size <= len) {
++    memset(pBuffer + 4, 0, size - 4);
++    _spiPort->transfer(pBuffer + 4, size - 4);
++    if (rearSpiDiagnostic[4] == 0) rearSpiDiagnostic[9] = pBuffer[4];
+   }
+-
+-  return packet_size;
++  digitalWrite(_cs, HIGH);
++  _spiPort->endTransaction();
++  if (size > 4 && size <= len) ++rearSpiDiagnostic[4];
++  return size > 4 && size <= len ? int(size) : 0;
+ }
+ 
+ static int spihal_write(sh2_Hal_t *self, uint8_t *pBuffer, unsigned len) {
+   // Serial.print("SPI HAL write packet size: ");
+   // Serial.println(len);
+ 
+-  if (!hal_wait_for_int()) {
+-    return 0;
++  if (len < 4 || len > sizeof(rearSpiReply)) return -1;
++  if (rearSpiReplySize != 0) return 0; // Service the buffered receive before the next write.
++  if (digitalRead(_int_pin)) {
++    ++rearSpiDiagnostic[5];
++    delay(1);
++    return 0; // SHTP retries with a deadline. Only the worker may reset the chip.
+   }
+ 
+-  spi_write(pBuffer, len);
++  // SPI is full duplex. Preserve the packet shifted in while sending SH2
++  // commands, including a reply whose body is longer than the command.
++  memcpy(rearSpiReply, pBuffer, len);
++  rearSpiReplyTime = micros();
++  _spiPort->beginTransaction(SPISettings(_spiPortSpeed, MSBFIRST, SPI_MODE3));
++  digitalWrite(_cs, LOW);
++  _spiPort->transfer(rearSpiReply, 4);
++  const unsigned received = (rearSpiReply[0] | (unsigned(rearSpiReply[1]) << 8)) & 0x7fff;
++  const bool valid = received > 4 && received <= sizeof(rearSpiReply);
++  const unsigned clocks = valid && received > len ? received : len;
++  if (clocks > len) memset(rearSpiReply + len, 0, clocks - len);
++  if (clocks > 4) _spiPort->transfer(rearSpiReply + 4, clocks - 4);
++  digitalWrite(_cs, HIGH);
++  _spiPort->endTransaction();
++  ++rearSpiDiagnostic[6];
++  if (valid) {
++    ++rearSpiDiagnostic[7];
++    rearSpiReplySize = received;
++  }
+ 
+   return len;
+ }
+diff --git a/src/sh2.c b/src/sh2.c
+index d2f00f0..ea45a6d 100644
+--- a/src/sh2.c
++++ b/src/sh2.c
+@@ -491,8 +491,7 @@ static int opProcess(sh2_t *pSh2, const sh2_Op_t *pOp)
+     
+     // While op not complete and not timed out.
+     while ((pSh2->pOp != 0) &&
+-           ((pOp->timeout_us == 0) ||
+-            ((now_us-start_us) < pOp->timeout_us))) {
++           ((now_us-start_us) < (pOp->timeout_us ? pOp->timeout_us : 2000000U))) {
+         // Service SHTP to poll the device.
+         shtp_service(pSh2->pShtp);
+ 
+@@ -1698,8 +1697,8 @@ static void shtpEventCallback(void *cookie, shtp_Event_t shtpEvent) {
+  * @param  eventCookie Will be passed to eventCallback.
+  * @return SH2_OK (0), on success.  Negative value from sh2_err.h on error.
+  */
+-int sh2_open(sh2_Hal_t *pHal,
+-             sh2_EventCallback_t *eventCallback, void *eventCookie)
++int sh2_openRearSpi(sh2_Hal_t *pHal, sh2_EventCallback_t *eventCallback,
++                   void *eventCookie, int32_t *startupStatus)
+ {
+     sh2_t *pSh2 = &_sh2;
+     
+@@ -1745,17 +1744,34 @@ int sh2_open(sh2_Hal_t *pHal,
+     // The client can't talk to the sensor hub until that happens.
+     uint32_t start_us = pSh2->pHal->getTimeUs(pSh2->pHal);
+     uint32_t now_us = start_us;
++    bool startupSent = false;
+     while (((now_us - start_us) < ADVERT_TIMEOUT_US) &&
+            (!pSh2->resetComplete))
+     {
+         shtp_service(pSh2->pShtp);
++        if (startupStatus && !startupSent && pSh2->controlChan != 0xFF) {
++            // The advertisement established the control channel. Use the next
++            // startup assertion for the command and receive its frame in duplex.
++            sh2_SensorConfig_t config = {0};
++            config.reportInterval_us = 50000;
++            *startupStatus = sh2_setSensorConfig(SH2_ROTATION_VECTOR, &config);
++            if (*startupStatus != SH2_OK) return *startupStatus;
++            startupSent = true;
++            shtp_service(pSh2->pShtp);
++        }
+         now_us = pSh2->pHal->getTimeUs(pSh2->pHal);
+     }
+-    
+-    // No errors.
++
++    if (startupStatus && (!pSh2->resetComplete || !startupSent)) return SH2_ERR_TIMEOUT;
+     return SH2_OK;
+ }
+ 
++int sh2_open(sh2_Hal_t *pHal,
++             sh2_EventCallback_t *eventCallback, void *eventCookie)
++{
++    return sh2_openRearSpi(pHal, eventCallback, eventCookie, 0);
++}
++
+ /**
+  * @brief Close a session with a sensor hub.
+  *
+@@ -1766,7 +1782,7 @@ void sh2_close(void)
+ {
+     sh2_t *pSh2 = &_sh2;
+     
+-    shtp_close(pSh2->pShtp);
++    if (pSh2->pShtp != 0) shtp_close(pSh2->pShtp);
+ 
+     // Clear everything in sh2 structure.
+     memset(pSh2, 0, sizeof(sh2_t));
+diff --git a/src/shtp.c b/src/shtp.c
+index 503b5eb..e9309cf 100644
+--- a/src/shtp.c
++++ b/src/shtp.c
+@@ -25,6 +25,8 @@
+ 
+ #include <string.h>
+ 
++int rearBnoSpiCanServiceTxRetry(const sh2_Hal_t *hal);
++
+ // ------------------------------------------------------------------------
+ // Private types
+ 
+@@ -305,13 +307,16 @@ static int txProcess(shtp_t *pShtp, uint8_t chan, const uint8_t* pData, uint32_t
+         remaining -= transferLen;
+         cursor += transferLen;
+ 
+-        // Transmit (try repeatedly while HAL write returns 0)
++        // Rear optional sensor: a failed peer must not hold this worker forever.
++        uint32_t writeStartUs = pShtp->pHal->getTimeUs(pShtp->pHal);
+         status = pShtp->pHal->write(pShtp->pHal, pShtp->outTransfer, lenField);
+-        while (status == 0)
++        while (status == 0 &&
++               (uint32_t)(pShtp->pHal->getTimeUs(pShtp->pHal)-writeStartUs) < 2000000U)
+         {
+-            shtp_service(pShtp);
++            if (rearBnoSpiCanServiceTxRetry(pShtp->pHal)) shtp_service(pShtp);
+             status = pShtp->pHal->write(pShtp->pHal, pShtp->outTransfer, lenField);
+         }
++        if (status == 0) status = SH2_ERR_TIMEOUT;
+         
+         if (status < 0)
+         {

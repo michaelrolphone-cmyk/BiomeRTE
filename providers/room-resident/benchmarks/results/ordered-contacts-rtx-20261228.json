@@ -1,0 +1,4637 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "case": "0",
+      "packetSha256": "ba3bfaaf6a078aa5e34d619e48cbd3e3e640123a69576a7e98500bc70e3e8d42",
+      "fixtureSha256": "3d990ffeb1830c1cf4731d9dc844cf6082546e2bce12a1c008e22c55611ac050",
+      "acceptedSeconds": 0.004166666666666667,
+      "cudaStateAndSensoryExact": true,
+      "cpu": {
+        "binary": "d1cecf7cb305b1c44d2f5ed4aec136fb917aa09d6c8e3c36591966b44c2971cb",
+        "wallMs": 8266.4055,
+        "nodeWallMs": 15175.494790892117,
+        "attempts": 2,
+        "updateMs": 10021.404875000002,
+        "errors": {
+          "positionErrorM": 0,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 0,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 0
+        },
+        "handleCount": 0,
+        "nodeMemberships": 0,
+        "computeMs": 5734.538958,
+        "packetDecodeMs": 859.775125,
+        "assetSerializationMs": 115.33570800000007,
+        "sessionInitMs": 3085.666375,
+        "independentVerificationMs": 1598.6595830000006,
+        "commitMs": 156.33979200000067
+      },
+      "baseline": {
+        "binary": "be4b5997819d45565b3ee9472a5f28628f1539de5e51fdab4ab09f8f6b7217dd",
+        "wallMs": 3176.230706,
+        "nodeWallMs": 8683.778359001735,
+        "attempts": 2,
+        "updateMs": 4331.787944,
+        "errors": {
+          "positionErrorM": 0,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 0,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 0
+        },
+        "handleCount": 0,
+        "nodeMemberships": 0,
+        "computeMs": 2288.900516999999,
+        "packetDecodeMs": 660.54936,
+        "assetSerializationMs": 660.2195949999999,
+        "sessionInitMs": 2339.183664,
+        "independentVerificationMs": 1126.2337049999996,
+        "commitMs": 29.32353300000068,
+        "nativeSourceSha256": "1974618555d7cf9f97f3a36b75cea823bf674cff649e8dea95a3b22bffa27b2a",
+        "driver": "595.91.07",
+        "phases": [
+          {
+            "phase": "setup",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 39.187071800231934,
+            "hostInclusiveMs": 39.239837
+          },
+          {
+            "phase": "prepare",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 188.22681188583374,
+            "hostInclusiveMs": 188.314625
+          },
+          {
+            "phase": "upload",
+            "calls": 49,
+            "bytes": 57364744,
+            "deviceMs": 12.276607974432409,
+            "hostInclusiveMs": 12.591944999999999
+          },
+          {
+            "phase": "download",
+            "calls": 28,
+            "bytes": 2315956,
+            "deviceMs": 1.4269760232418776,
+            "hostInclusiveMs": 6.2499720000000005
+          },
+          {
+            "phase": "deviceCopy",
+            "calls": 42,
+            "bytes": 9726464,
+            "deviceMs": 0.6730879968963563,
+            "hostInclusiveMs": 0.699521
+          },
+          {
+            "phase": "predictAdmission",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.5336000025272369,
+            "hostInclusiveMs": 0.420625
+          },
+          {
+            "phase": "constitutiveDescent",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 27.228415548801422,
+            "hostInclusiveMs": 0.22949899999999995
+          },
+          {
+            "phase": "bvhRefit",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 0.9618560001254082,
+            "hostInclusiveMs": 1.4150440000000002
+          },
+          {
+            "phase": "selfPairs",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 9.624575972557068,
+            "hostInclusiveMs": 0.437817
+          },
+          {
+            "phase": "crossPairs",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "skinBVH",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.0034559443593025,
+            "hostInclusiveMs": 2.0543080000000002
+          },
+          {
+            "phase": "skinPairs",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 602.7407264709473,
+            "hostInclusiveMs": 0.5900929999999999
+          },
+          {
+            "phase": "capsules",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 11.546143919229507,
+            "hostInclusiveMs": 1.076628
+          },
+          {
+            "phase": "attachments",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 4.338336066575721,
+            "hostInclusiveMs": 0.260318
+          },
+          {
+            "phase": "rigidFloor",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.055680000921711326,
+            "hostInclusiveMs": 0.15194800000000003
+          },
+          {
+            "phase": "fineHistory",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 8.319967985153198,
+            "hostInclusiveMs": 0.158028
+          },
+          {
+            "phase": "historyVelocity",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.1223360002040863,
+            "hostInclusiveMs": 0.129099
+          },
+          {
+            "phase": "finalEnergy",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 2.8425599932670593,
+            "hostInclusiveMs": 0.051089
+          },
+          {
+            "phase": "outerWork",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.6702080219984055,
+            "hostInclusiveMs": 0.679193
+          },
+          {
+            "phase": "acceptedReadback",
+            "calls": 6,
+            "bytes": 0,
+            "deviceMs": 311.3254845738411,
+            "hostInclusiveMs": 311.2832319999999
+          },
+          {
+            "phase": "capsuleBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 10.456063985824585,
+            "hostInclusiveMs": 0.44666400000000006
+          },
+          {
+            "phase": "capsuleSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.35417599882930517,
+            "hostInclusiveMs": 0.137508
+          },
+          {
+            "phase": "capsuleApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.05222399975173175,
+            "hostInclusiveMs": 0.128168
+          },
+          {
+            "phase": "capsuleReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.5616319924592972,
+            "hostInclusiveMs": 0.14292000000000005
+          }
+        ],
+        "peak": {
+          "util": 37,
+          "vram": 478150656,
+          "node_rss": 1032949760,
+          "cuda_rss": 155549696,
+          "cuda_vm": 5420212224,
+          "samples": 24
+        },
+        "trialWallMs": 9545.673767992412,
+        "kernelMs": 671.89990234375,
+        "boundaryMs": 2012.7746959999995,
+        "setupMs": 319.98684799999955,
+        "peakBufferBytes": 280628284,
+        "callBytes": 54617940,
+        "replyBytes": 2247632,
+        "cooperativeDescent": [
+          {
+            "phase": "gradientGather",
+            "clockCycles": 2370729,
+            "fraction": 0.05209834866494972
+          },
+          {
+            "phase": "initialEnergyReduction",
+            "clockCycles": 22442670,
+            "fraction": 0.4931926199208797
+          },
+          {
+            "phase": "linePropose",
+            "clockCycles": 45009,
+            "fraction": 0.0009891027506985074
+          },
+          {
+            "phase": "lineFaceHinge",
+            "clockCycles": 1056502,
+            "fraction": 0.023217335073395868
+          },
+          {
+            "phase": "lineEnergyReduction",
+            "clockCycles": 19589968,
+            "fraction": 0.4305025935900762
+          }
+        ],
+        "capsuleSchedule": {
+          "workspaceSweeps": 12,
+          "candidateRows": 0,
+          "maxLevels": 0,
+          "overflowSweeps": 0,
+          "serialSweeps": 0
+        }
+      },
+      "candidate": {
+        "binary": "a4c7b71d8c7ade81382e88b963d005d2f3d07869fd42f7bf7258da310b872671",
+        "wallMs": 3724.275958,
+        "nodeWallMs": 8589.26739700837,
+        "attempts": 2,
+        "updateMs": 4583.065928000002,
+        "errors": {
+          "positionErrorM": 0,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 0,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 0
+        },
+        "handleCount": 0,
+        "nodeMemberships": 0,
+        "computeMs": 1984.5473509999993,
+        "packetDecodeMs": 751.813964,
+        "assetSerializationMs": 564.67407,
+        "sessionInitMs": 2054.0441929999997,
+        "independentVerificationMs": 809.8574870000011,
+        "commitMs": 48.9324830000005,
+        "nativeSourceSha256": "e4cefc490a9b99a5d1c3e63002231e36d65d29b5cd63c96f9ae52c3af360d692",
+        "driver": "595.91.07",
+        "phases": [
+          {
+            "phase": "setup",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 36.126912117004395,
+            "hostInclusiveMs": 36.222774
+          },
+          {
+            "phase": "prepare",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 161.94626760482788,
+            "hostInclusiveMs": 162.025607
+          },
+          {
+            "phase": "upload",
+            "calls": 49,
+            "bytes": 57364744,
+            "deviceMs": 12.948000136762857,
+            "hostInclusiveMs": 13.359611000000005
+          },
+          {
+            "phase": "download",
+            "calls": 28,
+            "bytes": 2315956,
+            "deviceMs": 1.535904004238546,
+            "hostInclusiveMs": 1.9493630000000002
+          },
+          {
+            "phase": "deviceCopy",
+            "calls": 42,
+            "bytes": 9726464,
+            "deviceMs": 0.6164159993641078,
+            "hostInclusiveMs": 0.655339
+          },
+          {
+            "phase": "predictAdmission",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.46428799629211426,
+            "hostInclusiveMs": 0.382815
+          },
+          {
+            "phase": "constitutiveDescent",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.425440013408661,
+            "hostInclusiveMs": 0.25610299999999997
+          },
+          {
+            "phase": "bvhRefit",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1.0332160219550133,
+            "hostInclusiveMs": 1.358046
+          },
+          {
+            "phase": "selfPairs",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 10.659584045410156,
+            "hostInclusiveMs": 0.497016
+          },
+          {
+            "phase": "crossPairs",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "skinBVH",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.3659839667379856,
+            "hostInclusiveMs": 1.0730419999999998
+          },
+          {
+            "phase": "skinPairs",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 471.0157747268677,
+            "hostInclusiveMs": 1.011624
+          },
+          {
+            "phase": "capsules",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 12.553663939237595,
+            "hostInclusiveMs": 1.019524
+          },
+          {
+            "phase": "attachments",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.24016000085975975,
+            "hostInclusiveMs": 0.23931400000000003
+          },
+          {
+            "phase": "rigidFloor",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.056383999064564705,
+            "hostInclusiveMs": 0.139722
+          },
+          {
+            "phase": "fineHistory",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.08681599795818329,
+            "hostInclusiveMs": 0.130451
+          },
+          {
+            "phase": "historyVelocity",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.12985600158572197,
+            "hostInclusiveMs": 0.12435199999999999
+          },
+          {
+            "phase": "finalEnergy",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 1.1657919883728027,
+            "hostInclusiveMs": 0.068341
+          },
+          {
+            "phase": "outerWork",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.3905920013785362,
+            "hostInclusiveMs": 0.423777
+          },
+          {
+            "phase": "acceptedReadback",
+            "calls": 6,
+            "bytes": 0,
+            "deviceMs": 296.92533072829247,
+            "hostInclusiveMs": 296.90539500000006
+          },
+          {
+            "phase": "capsuleBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 11.393504053354263,
+            "hostInclusiveMs": 0.43179599999999996
+          },
+          {
+            "phase": "capsuleSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.3795200027525425,
+            "hostInclusiveMs": 0.13928100000000002
+          },
+          {
+            "phase": "capsuleApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.053024000488221645,
+            "hostInclusiveMs": 0.122202
+          },
+          {
+            "phase": "capsuleReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.6070720022544265,
+            "hostInclusiveMs": 0.135822
+          },
+          {
+            "phase": "skinBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 4.900031954050064,
+            "hostInclusiveMs": 0.260965
+          },
+          {
+            "phase": "skinSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 1.1101760007441044,
+            "hostInclusiveMs": 0.291633
+          },
+          {
+            "phase": "skinApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 460.18838596343994,
+            "hostInclusiveMs": 0.133731
+          },
+          {
+            "phase": "skinReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 4.704255945980549,
+            "hostInclusiveMs": 0.12662299999999999
+          },
+          {
+            "phase": "selfBroadPhase",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 10.566080033779144,
+            "hostInclusiveMs": 0.268874
+          },
+          {
+            "phase": "selfProjection",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 0.039456000085920095,
+            "hostInclusiveMs": 0.08957000000000001
+          },
+          {
+            "phase": "crossBroadPhase",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "crossProjection",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          }
+        ],
+        "peak": {
+          "util": 40,
+          "vram": 478150656,
+          "node_rss": 1046622208,
+          "cuda_rss": 156995584,
+          "cuda_vm": 5423374336,
+          "samples": 24
+        },
+        "trialWallMs": 9437.81539799238,
+        "kernelMs": 502.8053512573242,
+        "boundaryMs": 1692.3268350000008,
+        "setupMs": 319.8224390000005,
+        "peakBufferBytes": 280628284,
+        "callBytes": 54617940,
+        "replyBytes": 2247968,
+        "cooperativeDescent": [
+          {
+            "phase": "gradientGather",
+            "clockCycles": 2058735,
+            "fraction": 0.617365157770746
+          },
+          {
+            "phase": "initialEnergyReduction",
+            "clockCycles": 144819,
+            "fraction": 0.04342773828744431
+          },
+          {
+            "phase": "linePropose",
+            "clockCycles": 36308,
+            "fraction": 0.010887896765897624
+          },
+          {
+            "phase": "lineFaceHinge",
+            "clockCycles": 901850,
+            "fraction": 0.27044314471534575
+          },
+          {
+            "phase": "lineEnergyReduction",
+            "clockCycles": 193000,
+            "fraction": 0.05787606246056631
+          }
+        ],
+        "capsuleSchedule": {
+          "workspaceSweeps": 12,
+          "candidateRows": 0,
+          "maxLevels": 0,
+          "overflowSweeps": 0,
+          "serialSweeps": 0
+        },
+        "contactSchedule": {
+          "self": {
+            "workspaceSweeps": 8,
+            "candidateRows": 0,
+            "windows": 0,
+            "serialSweeps": 0
+          },
+          "cross": {
+            "workspaceSweeps": 0,
+            "candidateRows": 0,
+            "windows": 0,
+            "serialSweeps": 0
+          },
+          "skin": {
+            "workspaceSweeps": 12,
+            "candidateRows": 395082,
+            "windows": 12,
+            "serialSweeps": 0
+          },
+          "orderedDecisions": {
+            "start": 0,
+            "trial": 0
+          }
+        }
+      },
+      "wallSpeedupVsCpu": 2.2196006937249626,
+      "wallSpeedupVsCuda": 0.8528451548219026,
+      "updateSpeedupVsCpu": 2.1866159100559197,
+      "updateSpeedupVsCuda": 0.9451725137827862
+    },
+    {
+      "case": "1",
+      "packetSha256": "72379b231da25d3364dd2861bea923f91a46199675d9fc6be02bd916bcda8065",
+      "fixtureSha256": "3d990ffeb1830c1cf4731d9dc844cf6082546e2bce12a1c008e22c55611ac050",
+      "acceptedSeconds": 0.004166666666666667,
+      "cudaStateAndSensoryExact": true,
+      "cpu": {
+        "binary": "d1cecf7cb305b1c44d2f5ed4aec136fb917aa09d6c8e3c36591966b44c2971cb",
+        "wallMs": 7739.865833,
+        "nodeWallMs": 12546.129833091982,
+        "attempts": 2,
+        "updateMs": 8856.095249,
+        "errors": {
+          "positionErrorM": 0,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 0,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 0
+        },
+        "handleCount": 0,
+        "nodeMemberships": 0,
+        "computeMs": 5023.471667,
+        "packetDecodeMs": 293.527417,
+        "assetSerializationMs": 129.110542,
+        "sessionInitMs": 2580.520708,
+        "independentVerificationMs": 1068.342208,
+        "commitMs": 47.8872080000001
+      },
+      "baseline": {
+        "binary": "be4b5997819d45565b3ee9472a5f28628f1539de5e51fdab4ab09f8f6b7217dd",
+        "wallMs": 4181.756792,
+        "nodeWallMs": 9592.829875007737,
+        "attempts": 2,
+        "updateMs": 5189.291422999999,
+        "errors": {
+          "positionErrorM": 0,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 0,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 0
+        },
+        "handleCount": 0,
+        "nodeMemberships": 0,
+        "computeMs": 3237.4825949999995,
+        "packetDecodeMs": 694.433206,
+        "assetSerializationMs": 656.9354390000001,
+        "sessionInitMs": 2447.241913,
+        "independentVerificationMs": 988.4058109999987,
+        "commitMs": 19.128819999999905,
+        "nativeSourceSha256": "1974618555d7cf9f97f3a36b75cea823bf674cff649e8dea95a3b22bffa27b2a",
+        "driver": "595.91.07",
+        "phases": [
+          {
+            "phase": "setup",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 62.644001960754395,
+            "hostInclusiveMs": 62.807586
+          },
+          {
+            "phase": "prepare",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 199.68687963485718,
+            "hostInclusiveMs": 199.73926999999998
+          },
+          {
+            "phase": "upload",
+            "calls": 44,
+            "bytes": 61601884,
+            "deviceMs": 13.549311989918351,
+            "hostInclusiveMs": 13.899417
+          },
+          {
+            "phase": "download",
+            "calls": 25,
+            "bytes": 2666492,
+            "deviceMs": 2.1282240003347397,
+            "hostInclusiveMs": 10.412643999999997
+          },
+          {
+            "phase": "deviceCopy",
+            "calls": 36,
+            "bytes": 8296448,
+            "deviceMs": 0.667871993035078,
+            "hostInclusiveMs": 0.7397199999999998
+          },
+          {
+            "phase": "predictAdmission",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.7885439991950989,
+            "hostInclusiveMs": 0.52571
+          },
+          {
+            "phase": "constitutiveDescent",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 47.45859271287918,
+            "hostInclusiveMs": 0.27797
+          },
+          {
+            "phase": "bvhRefit",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1.6361919865012169,
+            "hostInclusiveMs": 0.99849
+          },
+          {
+            "phase": "selfPairs",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 777.4230454564095,
+            "hostInclusiveMs": 0.38403
+          },
+          {
+            "phase": "crossPairs",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "skinBVH",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.683647960424423,
+            "hostInclusiveMs": 1.8460509999999999
+          },
+          {
+            "phase": "skinPairs",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 594.5859565734863,
+            "hostInclusiveMs": 0.6783009999999999
+          },
+          {
+            "phase": "capsules",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 19.098207890987396,
+            "hostInclusiveMs": 1.0844509999999998
+          },
+          {
+            "phase": "attachments",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 4.067679932632018,
+            "hostInclusiveMs": 0.1665
+          },
+          {
+            "phase": "rigidFloor",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.05926400003954768,
+            "hostInclusiveMs": 0.15418
+          },
+          {
+            "phase": "fineHistory",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 1.8122239572694525,
+            "hostInclusiveMs": 0.16038
+          },
+          {
+            "phase": "historyVelocity",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.1990080028772354,
+            "hostInclusiveMs": 0.16202
+          },
+          {
+            "phase": "finalEnergy",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 5.232896029949188,
+            "hostInclusiveMs": 0.06447
+          },
+          {
+            "phase": "outerWork",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.7182079926133156,
+            "hostInclusiveMs": 0.728371
+          },
+          {
+            "phase": "acceptedReadback",
+            "calls": 6,
+            "bytes": 0,
+            "deviceMs": 26.855807960033417,
+            "hostInclusiveMs": 26.834542
+          },
+          {
+            "phase": "capsuleBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 17.965375870466232,
+            "hostInclusiveMs": 0.4919010000000001
+          },
+          {
+            "phase": "capsuleSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.5546240098774433,
+            "hostInclusiveMs": 0.13462000000000002
+          },
+          {
+            "phase": "capsuleApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.04892799933440983,
+            "hostInclusiveMs": 0.11390999999999998
+          },
+          {
+            "phase": "capsuleReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.4148799944669008,
+            "hostInclusiveMs": 0.15039999999999998
+          }
+        ],
+        "peak": {
+          "util": 93,
+          "vram": 650117120,
+          "node_rss": 933621760,
+          "cuda_rss": 155783168,
+          "cuda_vm": 5627076608,
+          "samples": 26
+        },
+        "trialWallMs": 10511.109838000266,
+        "kernelMs": 1456.810287475586,
+        "boundaryMs": 2934.9998379999997,
+        "setupMs": 649.65762,
+        "peakBufferBytes": 427229444,
+        "callBytes": 58921736,
+        "replyBytes": 2563524,
+        "cooperativeDescent": [
+          {
+            "phase": "gradientGather",
+            "clockCycles": 4396645,
+            "fraction": 0.05078184952426836
+          },
+          {
+            "phase": "initialEnergyReduction",
+            "clockCycles": 42753233,
+            "fraction": 0.4938056733900473
+          },
+          {
+            "phase": "linePropose",
+            "clockCycles": 55662,
+            "fraction": 0.0006429036932069398
+          },
+          {
+            "phase": "lineFaceHinge",
+            "clockCycles": 1817434,
+            "fraction": 0.0209916106277148
+          },
+          {
+            "phase": "lineEnergyReduction",
+            "clockCycles": 37556090,
+            "fraction": 0.4337779627647626
+          }
+        ],
+        "capsuleSchedule": {
+          "workspaceSweeps": 12,
+          "candidateRows": 0,
+          "maxLevels": 0,
+          "overflowSweeps": 0,
+          "serialSweeps": 0
+        }
+      },
+      "candidate": {
+        "binary": "a4c7b71d8c7ade81382e88b963d005d2f3d07869fd42f7bf7258da310b872671",
+        "wallMs": 4227.589610999999,
+        "nodeWallMs": 7693.090146000031,
+        "attempts": 2,
+        "updateMs": 4473.976084000001,
+        "errors": {
+          "positionErrorM": 0,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 0,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 0
+        },
+        "handleCount": 0,
+        "nodeMemberships": 0,
+        "computeMs": 3002.7704770000005,
+        "packetDecodeMs": 642.171002,
+        "assetSerializationMs": 499.75936000000013,
+        "sessionInitMs": 1542.46939,
+        "independentVerificationMs": 231.86260100000072,
+        "commitMs": 14.523872000000665,
+        "nativeSourceSha256": "e4cefc490a9b99a5d1c3e63002231e36d65d29b5cd63c96f9ae52c3af360d692",
+        "driver": "595.91.07",
+        "phases": [
+          {
+            "phase": "setup",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 79.60096168518066,
+            "hostInclusiveMs": 79.669196
+          },
+          {
+            "phase": "prepare",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 181.13971424102783,
+            "hostInclusiveMs": 181.173349
+          },
+          {
+            "phase": "upload",
+            "calls": 44,
+            "bytes": 61601884,
+            "deviceMs": 12.088864062912762,
+            "hostInclusiveMs": 12.326652000000001
+          },
+          {
+            "phase": "download",
+            "calls": 25,
+            "bytes": 2666492,
+            "deviceMs": 1.405919968150556,
+            "hostInclusiveMs": 1.91784
+          },
+          {
+            "phase": "deviceCopy",
+            "calls": 36,
+            "bytes": 8296448,
+            "deviceMs": 0.4122559982351959,
+            "hostInclusiveMs": 0.45312199999999986
+          },
+          {
+            "phase": "predictAdmission",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.527007982134819,
+            "hostInclusiveMs": 0.358856
+          },
+          {
+            "phase": "constitutiveDescent",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.996928036212921,
+            "hostInclusiveMs": 0.382495
+          },
+          {
+            "phase": "bvhRefit",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1.6496639996767044,
+            "hostInclusiveMs": 1.2792400000000002
+          },
+          {
+            "phase": "selfPairs",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1050.311200082302,
+            "hostInclusiveMs": 0.4611970000000001
+          },
+          {
+            "phase": "crossPairs",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "skinBVH",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.442880053073168,
+            "hostInclusiveMs": 1.028565
+          },
+          {
+            "phase": "skinPairs",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 350.98636627197266,
+            "hostInclusiveMs": 0.8530420000000001
+          },
+          {
+            "phase": "capsules",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 19.02527940273285,
+            "hostInclusiveMs": 0.8888699999999999
+          },
+          {
+            "phase": "attachments",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.21494399849325418,
+            "hostInclusiveMs": 0.218583
+          },
+          {
+            "phase": "rigidFloor",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.05935999983921647,
+            "hostInclusiveMs": 0.12451200000000001
+          },
+          {
+            "phase": "fineHistory",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.0437759991036728,
+            "hostInclusiveMs": 0.098541
+          },
+          {
+            "phase": "historyVelocity",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.20518400147557259,
+            "hostInclusiveMs": 0.092911
+          },
+          {
+            "phase": "finalEnergy",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 2.1177919507026672,
+            "hostInclusiveMs": 0.056070999999999996
+          },
+          {
+            "phase": "outerWork",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.3640640154480934,
+            "hostInclusiveMs": 0.396946
+          },
+          {
+            "phase": "acceptedReadback",
+            "calls": 6,
+            "bytes": 0,
+            "deviceMs": 285.0548520684242,
+            "hostInclusiveMs": 285.013737
+          },
+          {
+            "phase": "capsuleBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 17.898239940404892,
+            "hostInclusiveMs": 0.370364
+          },
+          {
+            "phase": "capsuleSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.5540480073541403,
+            "hostInclusiveMs": 0.111644
+          },
+          {
+            "phase": "capsuleApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.04988799965940416,
+            "hostInclusiveMs": 0.10425999999999999
+          },
+          {
+            "phase": "capsuleReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.4112320030108094,
+            "hostInclusiveMs": 0.12352
+          },
+          {
+            "phase": "skinBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.210815981030464,
+            "hostInclusiveMs": 0.22770200000000002
+          },
+          {
+            "phase": "skinSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.5751999989151955,
+            "hostInclusiveMs": 0.242524
+          },
+          {
+            "phase": "skinApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 342.4177875518799,
+            "hostInclusiveMs": 0.10035200000000001
+          },
+          {
+            "phase": "skinReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 4.671904020011425,
+            "hostInclusiveMs": 0.11020300000000001
+          },
+          {
+            "phase": "selfBroadPhase",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 14.253344058990479,
+            "hostInclusiveMs": 0.246254
+          },
+          {
+            "phase": "selfProjection",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1036.0075523573905,
+            "hostInclusiveMs": 0.093733
+          },
+          {
+            "phase": "crossBroadPhase",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "crossProjection",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          }
+        ],
+        "peak": {
+          "util": 100,
+          "vram": 650117120,
+          "node_rss": 958758912,
+          "cuda_rss": 157388800,
+          "cuda_vm": 5630238720,
+          "samples": 20
+        },
+        "trialWallMs": 8517.973002002691,
+        "kernelMs": 1432.3727951049805,
+        "boundaryMs": 2645.0949459999993,
+        "setupMs": 484.7507099999998,
+        "peakBufferBytes": 427229444,
+        "callBytes": 58921736,
+        "replyBytes": 2563860,
+        "cooperativeDescent": [
+          {
+            "phase": "gradientGather",
+            "clockCycles": 4224859,
+            "fraction": 0.6426223578593588
+          },
+          {
+            "phase": "initialEnergyReduction",
+            "clockCycles": 162961,
+            "fraction": 0.024787189835002534
+          },
+          {
+            "phase": "linePropose",
+            "clockCycles": 48083,
+            "fraction": 0.0073136667597549524
+          },
+          {
+            "phase": "lineFaceHinge",
+            "clockCycles": 1787431,
+            "fraction": 0.27187726826644665
+          },
+          {
+            "phase": "lineEnergyReduction",
+            "clockCycles": 351070,
+            "fraction": 0.05339951727943704
+          }
+        ],
+        "capsuleSchedule": {
+          "workspaceSweeps": 12,
+          "candidateRows": 0,
+          "maxLevels": 0,
+          "overflowSweeps": 0,
+          "serialSweeps": 0
+        },
+        "contactSchedule": {
+          "self": {
+            "workspaceSweeps": 8,
+            "candidateRows": 609416,
+            "windows": 6,
+            "serialSweeps": 0
+          },
+          "cross": {
+            "workspaceSweeps": 0,
+            "candidateRows": 0,
+            "windows": 0,
+            "serialSweeps": 0
+          },
+          "skin": {
+            "workspaceSweeps": 12,
+            "candidateRows": 425420,
+            "windows": 12,
+            "serialSweeps": 0
+          },
+          "orderedDecisions": {
+            "start": 0,
+            "trial": 0
+          }
+        }
+      },
+      "wallSpeedupVsCpu": 1.8307987636409206,
+      "wallSpeedupVsCuda": 0.9891586404506378,
+      "updateSpeedupVsCpu": 1.9794686164442175,
+      "updateSpeedupVsCuda": 1.1598835857791316
+    },
+    {
+      "case": "2",
+      "packetSha256": "ea045ce84e8c05c152c300dc4088a678194f9cd075c8fee95c81cc591f341a5b",
+      "fixtureSha256": "3d990ffeb1830c1cf4731d9dc844cf6082546e2bce12a1c008e22c55611ac050",
+      "acceptedSeconds": 0.004166666666666667,
+      "cudaStateAndSensoryExact": true,
+      "cpu": {
+        "binary": "d1cecf7cb305b1c44d2f5ed4aec136fb917aa09d6c8e3c36591966b44c2971cb",
+        "wallMs": 5859.296833,
+        "nodeWallMs": 9889.477042015642,
+        "attempts": 2,
+        "updateMs": 7127.959208,
+        "errors": {
+          "positionErrorM": 0,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 2.168404344971009e-19,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 2.117582368135751e-22
+        },
+        "handleCount": 3,
+        "nodeMemberships": 11,
+        "computeMs": 4361.297083,
+        "packetDecodeMs": 368.64229200000005,
+        "assetSerializationMs": 83.45904199999995,
+        "sessionInitMs": 1676.657291,
+        "independentVerificationMs": 1200.2595000000001,
+        "commitMs": 68.40287499999977
+      },
+      "baseline": {
+        "binary": "be4b5997819d45565b3ee9472a5f28628f1539de5e51fdab4ab09f8f6b7217dd",
+        "wallMs": 4453.325888,
+        "nodeWallMs": 9205.340831002104,
+        "attempts": 2,
+        "updateMs": 5263.553056999999,
+        "errors": {
+          "positionErrorM": 0,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 2.168404344971009e-19,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 2.117582368135751e-22
+        },
+        "handleCount": 3,
+        "nodeMemberships": 11,
+        "computeMs": 2997.362978,
+        "packetDecodeMs": 598.108222,
+        "assetSerializationMs": 502.8530269999999,
+        "sessionInitMs": 2259.051247,
+        "independentVerificationMs": 784.3202599999995,
+        "commitMs": 25.90690899999936,
+        "nativeSourceSha256": "1974618555d7cf9f97f3a36b75cea823bf674cff649e8dea95a3b22bffa27b2a",
+        "driver": "595.91.07",
+        "phases": [
+          {
+            "phase": "setup",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 72.15798759460449,
+            "hostInclusiveMs": 72.223338
+          },
+          {
+            "phase": "prepare",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 236.7624306678772,
+            "hostInclusiveMs": 236.816102
+          },
+          {
+            "phase": "upload",
+            "calls": 44,
+            "bytes": 61584444,
+            "deviceMs": 16.636192028410733,
+            "hostInclusiveMs": 16.94495
+          },
+          {
+            "phase": "download",
+            "calls": 27,
+            "bytes": 2592332,
+            "deviceMs": 1.476095961406827,
+            "hostInclusiveMs": 13.169567000000002
+          },
+          {
+            "phase": "deviceCopy",
+            "calls": 36,
+            "bytes": 8279488,
+            "deviceMs": 0.4569599973037839,
+            "hostInclusiveMs": 0.549743
+          },
+          {
+            "phase": "predictAdmission",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.6034560054540634,
+            "hostInclusiveMs": 0.37332
+          },
+          {
+            "phase": "constitutiveDescent",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 47.05891168117523,
+            "hostInclusiveMs": 0.22336400000000003
+          },
+          {
+            "phase": "bvhRefit",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1.6402240097522736,
+            "hostInclusiveMs": 0.9816640000000001
+          },
+          {
+            "phase": "selfPairs",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 785.7732644081116,
+            "hostInclusiveMs": 0.320759
+          },
+          {
+            "phase": "crossPairs",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "skinBVH",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.7088320180773735,
+            "hostInclusiveMs": 1.5350119999999998
+          },
+          {
+            "phase": "skinPairs",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 635.9254703521729,
+            "hostInclusiveMs": 0.49055599999999994
+          },
+          {
+            "phase": "capsules",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 7.091904014348984,
+            "hostInclusiveMs": 0.829274
+          },
+          {
+            "phase": "attachments",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 4.025727999396622,
+            "hostInclusiveMs": 0.163066
+          },
+          {
+            "phase": "rigidFloor",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.061375999357551336,
+            "hostInclusiveMs": 0.120077
+          },
+          {
+            "phase": "fineHistory",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 2.2319359412649646,
+            "hostInclusiveMs": 0.105115
+          },
+          {
+            "phase": "historyVelocity",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.20419199764728546,
+            "hostInclusiveMs": 0.119506
+          },
+          {
+            "phase": "finalEnergy",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 5.371039807796478,
+            "hostInclusiveMs": 0.044132000000000005
+          },
+          {
+            "phase": "outerWork",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.7364480271935463,
+            "hostInclusiveMs": 0.7484299999999999
+          },
+          {
+            "phase": "acceptedReadback",
+            "calls": 6,
+            "bytes": 0,
+            "deviceMs": 22.62159988284111,
+            "hostInclusiveMs": 22.622543
+          },
+          {
+            "phase": "capsuleBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.9728000126779079,
+            "hostInclusiveMs": 0.363028
+          },
+          {
+            "phase": "capsuleSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.920767977833748,
+            "hostInclusiveMs": 0.106586
+          },
+          {
+            "phase": "capsuleApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.2350719906389713,
+            "hostInclusiveMs": 0.08664399999999998
+          },
+          {
+            "phase": "capsuleReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.8428479949943721,
+            "hostInclusiveMs": 0.110067
+          }
+        ],
+        "peak": {
+          "util": 98,
+          "vram": 650117120,
+          "node_rss": 963756032,
+          "cuda_rss": 155824128,
+          "cuda_vm": 5626949632,
+          "samples": 25
+        },
+        "trialWallMs": 10050.801728008082,
+        "kernelMs": 1494.4703521728516,
+        "boundaryMs": 2805.567622,
+        "setupMs": 570.6556519999999,
+        "peakBufferBytes": 426796900,
+        "callBytes": 58904296,
+        "replyBytes": 2414060,
+        "cooperativeDescent": [
+          {
+            "phase": "gradientGather",
+            "clockCycles": 4548954,
+            "fraction": 0.05240096652826482
+          },
+          {
+            "phase": "initialEnergyReduction",
+            "clockCycles": 42772830,
+            "fraction": 0.4927149479087195
+          },
+          {
+            "phase": "linePropose",
+            "clockCycles": 54876,
+            "fraction": 0.0006321355281247206
+          },
+          {
+            "phase": "lineFaceHinge",
+            "clockCycles": 1842143,
+            "fraction": 0.021220279141815315
+          },
+          {
+            "phase": "lineEnergyReduction",
+            "clockCycles": 37591695,
+            "fraction": 0.43303167089307565
+          }
+        ],
+        "capsuleSchedule": {
+          "workspaceSweeps": 12,
+          "candidateRows": 3174,
+          "maxLevels": 57,
+          "overflowSweeps": 0,
+          "serialSweeps": 0
+        }
+      },
+      "candidate": {
+        "binary": "a4c7b71d8c7ade81382e88b963d005d2f3d07869fd42f7bf7258da310b872671",
+        "wallMs": 4361.243446,
+        "nodeWallMs": 9036.226572003216,
+        "attempts": 2,
+        "updateMs": 5286.537527,
+        "errors": {
+          "positionErrorM": 0,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 2.168404344971009e-19,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 2.117582368135751e-22
+        },
+        "handleCount": 3,
+        "nodeMemberships": 11,
+        "computeMs": 2957.3949270000003,
+        "packetDecodeMs": 722.7272499999999,
+        "assetSerializationMs": 530.364536,
+        "sessionInitMs": 1744.4467000000002,
+        "independentVerificationMs": 903.1041359999999,
+        "commitMs": 22.18994500000008,
+        "nativeSourceSha256": "e4cefc490a9b99a5d1c3e63002231e36d65d29b5cd63c96f9ae52c3af360d692",
+        "driver": "595.91.07",
+        "phases": [
+          {
+            "phase": "setup",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 55.65795373916626,
+            "hostInclusiveMs": 55.730665
+          },
+          {
+            "phase": "prepare",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 214.40502166748047,
+            "hostInclusiveMs": 214.451997
+          },
+          {
+            "phase": "upload",
+            "calls": 44,
+            "bytes": 61584444,
+            "deviceMs": 12.639199821278453,
+            "hostInclusiveMs": 12.943002000000002
+          },
+          {
+            "phase": "download",
+            "calls": 27,
+            "bytes": 2592332,
+            "deviceMs": 1.546143988147378,
+            "hostInclusiveMs": 2.2316459999999996
+          },
+          {
+            "phase": "deviceCopy",
+            "calls": 36,
+            "bytes": 8279488,
+            "deviceMs": 0.44847999745979905,
+            "hostInclusiveMs": 0.48319800000000007
+          },
+          {
+            "phase": "predictAdmission",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.6654079854488373,
+            "hostInclusiveMs": 0.376145
+          },
+          {
+            "phase": "constitutiveDescent",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.8452799767255783,
+            "hostInclusiveMs": 0.19676300000000005
+          },
+          {
+            "phase": "bvhRefit",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1.6967359855771065,
+            "hostInclusiveMs": 0.7587020000000001
+          },
+          {
+            "phase": "selfPairs",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1157.424736380577,
+            "hostInclusiveMs": 0.324905
+          },
+          {
+            "phase": "crossPairs",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "skinBVH",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.4855359755456448,
+            "hostInclusiveMs": 0.8069129999999999
+          },
+          {
+            "phase": "skinPairs",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 419.30150604248047,
+            "hostInclusiveMs": 0.7685500000000002
+          },
+          {
+            "phase": "capsules",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 7.106911942362785,
+            "hostInclusiveMs": 0.756912
+          },
+          {
+            "phase": "attachments",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.27641599741764367,
+            "hostInclusiveMs": 0.11022199999999999
+          },
+          {
+            "phase": "rigidFloor",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.08409600099548697,
+            "hostInclusiveMs": 0.12136
+          },
+          {
+            "phase": "fineHistory",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.046496000373736024,
+            "hostInclusiveMs": 0.118032
+          },
+          {
+            "phase": "historyVelocity",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.20550399273633957,
+            "hostInclusiveMs": 0.111732
+          },
+          {
+            "phase": "finalEnergy",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 2.117983967065811,
+            "hostInclusiveMs": 0.070301
+          },
+          {
+            "phase": "outerWork",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.6498559787869453,
+            "hostInclusiveMs": 0.6835610000000001
+          },
+          {
+            "phase": "acceptedReadback",
+            "calls": 6,
+            "bytes": 0,
+            "deviceMs": 11.407519929111004,
+            "hostInclusiveMs": 11.406555999999998
+          },
+          {
+            "phase": "capsuleBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.9763840064406395,
+            "hostInclusiveMs": 0.32846700000000006
+          },
+          {
+            "phase": "capsuleSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.92083197273314,
+            "hostInclusiveMs": 0.096402
+          },
+          {
+            "phase": "capsuleApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.252960010431707,
+            "hostInclusiveMs": 0.08058199999999999
+          },
+          {
+            "phase": "capsuleReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.8468480119481683,
+            "hostInclusiveMs": 0.108081
+          },
+          {
+            "phase": "skinBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.2264320105314255,
+            "hostInclusiveMs": 0.21821299999999996
+          },
+          {
+            "phase": "skinSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.6257920004427433,
+            "hostInclusiveMs": 0.222204
+          },
+          {
+            "phase": "skinApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 410.2986545562744,
+            "hostInclusiveMs": 0.078993
+          },
+          {
+            "phase": "skinReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 5.035935938358307,
+            "hostInclusiveMs": 0.09710000000000002
+          },
+          {
+            "phase": "selfBroadPhase",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 16.08400011062622,
+            "hostInclusiveMs": 0.19444299999999998
+          },
+          {
+            "phase": "selfProjection",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1141.287996350322,
+            "hostInclusiveMs": 0.05435999999999999
+          },
+          {
+            "phase": "crossBroadPhase",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "crossProjection",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          }
+        ],
+        "peak": {
+          "util": 100,
+          "vram": 650117120,
+          "node_rss": 972132352,
+          "cuda_rss": 157593600,
+          "cuda_vm": 5630107648,
+          "samples": 24
+        },
+        "trialWallMs": 9942.471135000233,
+        "kernelMs": 1596.0684127807617,
+        "boundaryMs": 2744.656147,
+        "setupMs": 510.2992730000001,
+        "peakBufferBytes": 426796900,
+        "callBytes": 58904296,
+        "replyBytes": 2414396,
+        "cooperativeDescent": [
+          {
+            "phase": "gradientGather",
+            "clockCycles": 3987127,
+            "fraction": 0.633733747480325
+          },
+          {
+            "phase": "initialEnergyReduction",
+            "clockCycles": 162691,
+            "fraction": 0.025858914730160727
+          },
+          {
+            "phase": "linePropose",
+            "clockCycles": 46458,
+            "fraction": 0.007384265021014113
+          },
+          {
+            "phase": "lineFaceHinge",
+            "clockCycles": 1790396,
+            "fraction": 0.28457442327615445
+          },
+          {
+            "phase": "lineEnergyReduction",
+            "clockCycles": 304814,
+            "fraction": 0.04844864949234569
+          }
+        ],
+        "capsuleSchedule": {
+          "workspaceSweeps": 12,
+          "candidateRows": 3174,
+          "maxLevels": 57,
+          "overflowSweeps": 0,
+          "serialSweeps": 0
+        },
+        "contactSchedule": {
+          "self": {
+            "workspaceSweeps": 8,
+            "candidateRows": 612252,
+            "windows": 6,
+            "serialSweeps": 0
+          },
+          "cross": {
+            "workspaceSweeps": 0,
+            "candidateRows": 0,
+            "windows": 0,
+            "serialSweeps": 0
+          },
+          "skin": {
+            "workspaceSweeps": 12,
+            "candidateRows": 456133,
+            "windows": 12,
+            "serialSweeps": 0
+          },
+          "orderedDecisions": {
+            "start": 0,
+            "trial": 0
+          }
+        }
+      },
+      "wallSpeedupVsCpu": 1.3434922644306795,
+      "wallSpeedupVsCuda": 1.0211138046156205,
+      "updateSpeedupVsCpu": 1.3483228240781955,
+      "updateSpeedupVsCuda": 0.9956522639094847
+    },
+    {
+      "case": "3",
+      "packetSha256": "fc3f493585359716b62c21c378cdc8f36103ffc1810a93de29035eef45c68a38",
+      "fixtureSha256": "3d990ffeb1830c1cf4731d9dc844cf6082546e2bce12a1c008e22c55611ac050",
+      "acceptedSeconds": 0.004166666666666667,
+      "cudaStateAndSensoryExact": true,
+      "cpu": {
+        "binary": "d1cecf7cb305b1c44d2f5ed4aec136fb917aa09d6c8e3c36591966b44c2971cb",
+        "wallMs": 7409.616083000001,
+        "nodeWallMs": 12958.252166979946,
+        "attempts": 2,
+        "updateMs": 10032.902417000001,
+        "errors": {
+          "positionErrorM": 6.776263578034403e-21,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 0,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 4.235164736271502e-22
+        },
+        "handleCount": 3,
+        "nodeMemberships": 116,
+        "computeMs": 4134.870916,
+        "packetDecodeMs": 269.704708,
+        "assetSerializationMs": 94.79645800000003,
+        "sessionInitMs": 1771.9712909999998,
+        "independentVerificationMs": 2540.555375,
+        "commitMs": 82.73095900000044
+      },
+      "baseline": {
+        "binary": "be4b5997819d45565b3ee9472a5f28628f1539de5e51fdab4ab09f8f6b7217dd",
+        "wallMs": 4374.7174669999995,
+        "nodeWallMs": 8997.046229997068,
+        "attempts": 2,
+        "updateMs": 5438.857612000001,
+        "errors": {
+          "positionErrorM": 6.776263578034403e-21,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 0,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 4.235164736271502e-22
+        },
+        "handleCount": 3,
+        "nodeMemberships": 116,
+        "computeMs": 3411.0312850000005,
+        "packetDecodeMs": 688.867622,
+        "assetSerializationMs": 582.040162,
+        "sessionInitMs": 1722.808015,
+        "independentVerificationMs": 1047.2683120000002,
+        "commitMs": 16.87183300000106,
+        "nativeSourceSha256": "1974618555d7cf9f97f3a36b75cea823bf674cff649e8dea95a3b22bffa27b2a",
+        "driver": "595.91.07",
+        "phases": [
+          {
+            "phase": "setup",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 59.81436777114868,
+            "hostInclusiveMs": 59.864663
+          },
+          {
+            "phase": "prepare",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 196.60215139389038,
+            "hostInclusiveMs": 196.680206
+          },
+          {
+            "phase": "upload",
+            "calls": 44,
+            "bytes": 61584444,
+            "deviceMs": 12.795839918777347,
+            "hostInclusiveMs": 13.221297999999997
+          },
+          {
+            "phase": "download",
+            "calls": 27,
+            "bytes": 2594012,
+            "deviceMs": 1.7122239954769611,
+            "hostInclusiveMs": 13.396218000000001
+          },
+          {
+            "phase": "deviceCopy",
+            "calls": 36,
+            "bytes": 8279488,
+            "deviceMs": 0.5772160035558045,
+            "hostInclusiveMs": 0.6084360000000001
+          },
+          {
+            "phase": "predictAdmission",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.6377599984407425,
+            "hostInclusiveMs": 0.441967
+          },
+          {
+            "phase": "constitutiveDescent",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 46.992127895355225,
+            "hostInclusiveMs": 0.198396
+          },
+          {
+            "phase": "bvhRefit",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1.6433280035853386,
+            "hostInclusiveMs": 1.545381
+          },
+          {
+            "phase": "selfPairs",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 797.8109644055367,
+            "hostInclusiveMs": 0.44988799999999995
+          },
+          {
+            "phase": "crossPairs",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "skinBVH",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.7092159762978554,
+            "hostInclusiveMs": 2.11056
+          },
+          {
+            "phase": "skinPairs",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 738.2877082824707,
+            "hostInclusiveMs": 0.590604
+          },
+          {
+            "phase": "capsules",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 7.353983938694,
+            "hostInclusiveMs": 1.0827829999999998
+          },
+          {
+            "phase": "attachments",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 4.025983984116465,
+            "hostInclusiveMs": 0.23829999999999998
+          },
+          {
+            "phase": "rigidFloor",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.06099199969321489,
+            "hostInclusiveMs": 0.14842699999999998
+          },
+          {
+            "phase": "fineHistory",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 2.231200054695364,
+            "hostInclusiveMs": 0.121464
+          },
+          {
+            "phase": "historyVelocity",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.20476799830794334,
+            "hostInclusiveMs": 0.125935
+          },
+          {
+            "phase": "finalEnergy",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 5.374656140804291,
+            "hostInclusiveMs": 0.050943
+          },
+          {
+            "phase": "outerWork",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.9641280174255371,
+            "hostInclusiveMs": 0.973196
+          },
+          {
+            "phase": "acceptedReadback",
+            "calls": 6,
+            "bytes": 0,
+            "deviceMs": 358.41503208875656,
+            "hostInclusiveMs": 358.38671400000004
+          },
+          {
+            "phase": "capsuleBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.9705600067973137,
+            "hostInclusiveMs": 0.458717
+          },
+          {
+            "phase": "capsuleSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.9448959678411484,
+            "hostInclusiveMs": 0.13849299999999998
+          },
+          {
+            "phase": "capsuleApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.463456045370549,
+            "hostInclusiveMs": 0.124636
+          },
+          {
+            "phase": "capsuleReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.8506559995003045,
+            "hostInclusiveMs": 0.140586
+          }
+        ],
+        "peak": {
+          "util": 100,
+          "vram": 650117120,
+          "node_rss": 945922048,
+          "cuda_rss": 154402816,
+          "cuda_vm": 5626949632,
+          "samples": 24
+        },
+        "trialWallMs": 9834.097901999485,
+        "kernelMs": 1609.1024475097656,
+        "boundaryMs": 3034.9375700000005,
+        "setupMs": 546.8632880000005,
+        "peakBufferBytes": 426798580,
+        "callBytes": 58904296,
+        "replyBytes": 2415740,
+        "cooperativeDescent": [
+          {
+            "phase": "gradientGather",
+            "clockCycles": 4501129,
+            "fraction": 0.051861530157266474
+          },
+          {
+            "phase": "initialEnergyReduction",
+            "clockCycles": 42776681,
+            "fraction": 0.4928683740699873
+          },
+          {
+            "phase": "linePropose",
+            "clockCycles": 55514,
+            "fraction": 0.0006396264104295814
+          },
+          {
+            "phase": "lineFaceHinge",
+            "clockCycles": 1861908,
+            "fraction": 0.02145270617484096
+          },
+          {
+            "phase": "lineEnergyReduction",
+            "clockCycles": 37596056,
+            "fraction": 0.4331777631874757
+          }
+        ],
+        "capsuleSchedule": {
+          "workspaceSweeps": 12,
+          "candidateRows": 3210,
+          "maxLevels": 57,
+          "overflowSweeps": 0,
+          "serialSweeps": 0
+        }
+      },
+      "candidate": {
+        "binary": "a4c7b71d8c7ade81382e88b963d005d2f3d07869fd42f7bf7258da310b872671",
+        "wallMs": 5556.341723,
+        "nodeWallMs": 10269.163561999449,
+        "attempts": 2,
+        "updateMs": 6283.696766999999,
+        "errors": {
+          "positionErrorM": 6.776263578034403e-21,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 0,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 4.235164736271502e-22
+        },
+        "handleCount": 3,
+        "nodeMemberships": 116,
+        "computeMs": 3765.2777039999996,
+        "packetDecodeMs": 742.6366290000001,
+        "assetSerializationMs": 567.2159540000001,
+        "sessionInitMs": 1914.339111,
+        "independentVerificationMs": 707.2770810000002,
+        "commitMs": 20.077962999999727,
+        "nativeSourceSha256": "e4cefc490a9b99a5d1c3e63002231e36d65d29b5cd63c96f9ae52c3af360d692",
+        "driver": "595.91.07",
+        "phases": [
+          {
+            "phase": "setup",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 51.92079973220825,
+            "hostInclusiveMs": 52.007200000000005
+          },
+          {
+            "phase": "prepare",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 215.91562175750732,
+            "hostInclusiveMs": 215.961897
+          },
+          {
+            "phase": "upload",
+            "calls": 44,
+            "bytes": 61584444,
+            "deviceMs": 15.537919941358268,
+            "hostInclusiveMs": 15.899700000000001
+          },
+          {
+            "phase": "download",
+            "calls": 27,
+            "bytes": 2594012,
+            "deviceMs": 4.010175883769989,
+            "hostInclusiveMs": 4.712102
+          },
+          {
+            "phase": "deviceCopy",
+            "calls": 36,
+            "bytes": 8279488,
+            "deviceMs": 0.4843839965760708,
+            "hostInclusiveMs": 0.5109389999999999
+          },
+          {
+            "phase": "predictAdmission",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.6941439807415009,
+            "hostInclusiveMs": 0.444326
+          },
+          {
+            "phase": "constitutiveDescent",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.843103989958763,
+            "hostInclusiveMs": 0.22508199999999998
+          },
+          {
+            "phase": "bvhRefit",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1.7260159999132156,
+            "hostInclusiveMs": 1.0788470000000001
+          },
+          {
+            "phase": "selfPairs",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1076.1748007535934,
+            "hostInclusiveMs": 0.43974500000000005
+          },
+          {
+            "phase": "crossPairs",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "skinBVH",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.5175360180437565,
+            "hostInclusiveMs": 0.987204
+          },
+          {
+            "phase": "skinPairs",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 470.60595893859863,
+            "hostInclusiveMs": 0.9737549999999999
+          },
+          {
+            "phase": "capsules",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 7.652864046394825,
+            "hostInclusiveMs": 0.983296
+          },
+          {
+            "phase": "attachments",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.2934080013073981,
+            "hostInclusiveMs": 0.231044
+          },
+          {
+            "phase": "rigidFloor",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.1064960015937686,
+            "hostInclusiveMs": 0.14328400000000002
+          },
+          {
+            "phase": "fineHistory",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.05225600115954876,
+            "hostInclusiveMs": 0.12312100000000001
+          },
+          {
+            "phase": "historyVelocity",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.21321600675582886,
+            "hostInclusiveMs": 0.135372
+          },
+          {
+            "phase": "finalEnergy",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 2.156479984521866,
+            "hostInclusiveMs": 0.090121
+          },
+          {
+            "phase": "outerWork",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.4335999861359596,
+            "hostInclusiveMs": 0.442547
+          },
+          {
+            "phase": "acceptedReadback",
+            "calls": 6,
+            "bytes": 0,
+            "deviceMs": 395.21427769958973,
+            "hostInclusiveMs": 395.184538
+          },
+          {
+            "phase": "capsuleBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 1.0073599852621555,
+            "hostInclusiveMs": 0.42020700000000005
+          },
+          {
+            "phase": "capsuleSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.022656036540866,
+            "hostInclusiveMs": 0.13075300000000004
+          },
+          {
+            "phase": "capsuleApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.5586880166083574,
+            "hostInclusiveMs": 0.111482
+          },
+          {
+            "phase": "capsuleReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.895776008721441,
+            "hostInclusiveMs": 0.129321
+          },
+          {
+            "phase": "skinBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.358976036310196,
+            "hostInclusiveMs": 0.25813200000000003
+          },
+          {
+            "phase": "skinSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.6711679957807064,
+            "hostInclusiveMs": 0.2906039999999999
+          },
+          {
+            "phase": "skinApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 460.4676876068115,
+            "hostInclusiveMs": 0.11418400000000001
+          },
+          {
+            "phase": "skinReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 5.9433600306510925,
+            "hostInclusiveMs": 0.126803
+          },
+          {
+            "phase": "selfBroadPhase",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 18.1458557844162,
+            "hostInclusiveMs": 0.243424
+          },
+          {
+            "phase": "selfProjection",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1057.9555240781046,
+            "hostInclusiveMs": 0.08313
+          },
+          {
+            "phase": "crossBroadPhase",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "crossProjection",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          }
+        ],
+        "peak": {
+          "util": 86,
+          "vram": 650117120,
+          "node_rss": 947154944,
+          "cuda_rss": 159309824,
+          "cuda_vm": 5630107648,
+          "samples": 26
+        },
+        "trialWallMs": 11252.77061399538,
+        "kernelMs": 1566.9415130615234,
+        "boundaryMs": 3289.166993,
+        "setupMs": 731.9680130000002,
+        "peakBufferBytes": 426798580,
+        "callBytes": 58904296,
+        "replyBytes": 2416076,
+        "cooperativeDescent": [
+          {
+            "phase": "gradientGather",
+            "clockCycles": 3882422,
+            "fraction": 0.6323005306219568
+          },
+          {
+            "phase": "initialEnergyReduction",
+            "clockCycles": 162223,
+            "fraction": 0.02642002568991359
+          },
+          {
+            "phase": "linePropose",
+            "clockCycles": 46193,
+            "fraction": 0.007523102437349688
+          },
+          {
+            "phase": "lineFaceHinge",
+            "clockCycles": 1690065,
+            "fraction": 0.27524802720713964
+          },
+          {
+            "phase": "lineEnergyReduction",
+            "clockCycles": 359250,
+            "fraction": 0.05850831404364028
+          }
+        ],
+        "capsuleSchedule": {
+          "workspaceSweeps": 12,
+          "candidateRows": 3210,
+          "maxLevels": 57,
+          "overflowSweeps": 0,
+          "serialSweeps": 0
+        },
+        "contactSchedule": {
+          "self": {
+            "workspaceSweeps": 8,
+            "candidateRows": 613030,
+            "windows": 6,
+            "serialSweeps": 0
+          },
+          "cross": {
+            "workspaceSweeps": 0,
+            "candidateRows": 0,
+            "windows": 0,
+            "serialSweeps": 0
+          },
+          "skin": {
+            "workspaceSweeps": 12,
+            "candidateRows": 516912,
+            "windows": 12,
+            "serialSweeps": 0
+          },
+          "orderedDecisions": {
+            "start": 0,
+            "trial": 0
+          }
+        }
+      },
+      "wallSpeedupVsCpu": 1.3335421851986768,
+      "wallSpeedupVsCuda": 0.7873377277879134,
+      "updateSpeedupVsCpu": 1.5966560432530181,
+      "updateSpeedupVsCuda": 0.8655506167266332
+    },
+    {
+      "case": "4",
+      "packetSha256": "0d39a5f7fa27298bd3a5e1f4f0ce89e2ed7c5b3f1255b5af5c88227c8851aa89",
+      "fixtureSha256": "3d990ffeb1830c1cf4731d9dc844cf6082546e2bce12a1c008e22c55611ac050",
+      "acceptedSeconds": 0.004166666666666667,
+      "cudaStateAndSensoryExact": true,
+      "cpu": {
+        "binary": "d1cecf7cb305b1c44d2f5ed4aec136fb917aa09d6c8e3c36591966b44c2971cb",
+        "wallMs": 5252.147542000001,
+        "nodeWallMs": 9147.128125070594,
+        "attempts": 2,
+        "updateMs": 5666.126624999999,
+        "errors": {
+          "positionErrorM": 0,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 0,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 0
+        },
+        "handleCount": 0,
+        "nodeMemberships": 268,
+        "computeMs": 3775.7742080000003,
+        "packetDecodeMs": 508.25112499999994,
+        "assetSerializationMs": 92.3080829999999,
+        "sessionInitMs": 2120.6297919999997,
+        "independentVerificationMs": 386.8497499999994,
+        "commitMs": 27.12933299999895
+      },
+      "baseline": {
+        "binary": "be4b5997819d45565b3ee9472a5f28628f1539de5e51fdab4ab09f8f6b7217dd",
+        "wallMs": 4049.401,
+        "nodeWallMs": 8788.629001006484,
+        "attempts": 2,
+        "updateMs": 4722.382364000001,
+        "errors": {
+          "positionErrorM": 0,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 0,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 0
+        },
+        "handleCount": 0,
+        "nodeMemberships": 268,
+        "computeMs": 3298.4809109999997,
+        "packetDecodeMs": 730.573651,
+        "assetSerializationMs": 520.530342,
+        "sessionInitMs": 2220.188586,
+        "independentVerificationMs": 656.9241060000004,
+        "commitMs": 16.05725800000073,
+        "nativeSourceSha256": "1974618555d7cf9f97f3a36b75cea823bf674cff649e8dea95a3b22bffa27b2a",
+        "driver": "595.91.07",
+        "phases": [
+          {
+            "phase": "setup",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 61.689024448394775,
+            "hostInclusiveMs": 61.830586
+          },
+          {
+            "phase": "prepare",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 229.94569945335388,
+            "hostInclusiveMs": 229.990056
+          },
+          {
+            "phase": "upload",
+            "calls": 44,
+            "bytes": 61583964,
+            "deviceMs": 12.370656106621027,
+            "hostInclusiveMs": 12.699893999999995
+          },
+          {
+            "phase": "download",
+            "calls": 27,
+            "bytes": 2595964,
+            "deviceMs": 1.6324160136282444,
+            "hostInclusiveMs": 13.257394
+          },
+          {
+            "phase": "deviceCopy",
+            "calls": 36,
+            "bytes": 8278528,
+            "deviceMs": 0.47001599660143256,
+            "hostInclusiveMs": 0.491254
+          },
+          {
+            "phase": "predictAdmission",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.5886399894952774,
+            "hostInclusiveMs": 0.353461
+          },
+          {
+            "phase": "constitutiveDescent",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 46.92342394590378,
+            "hostInclusiveMs": 0.15166500000000002
+          },
+          {
+            "phase": "bvhRefit",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1.61507198959589,
+            "hostInclusiveMs": 0.9447329999999999
+          },
+          {
+            "phase": "selfPairs",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 804.8988381922245,
+            "hostInclusiveMs": 0.316252
+          },
+          {
+            "phase": "crossPairs",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "skinBVH",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.6803520023822784,
+            "hostInclusiveMs": 1.5154950000000003
+          },
+          {
+            "phase": "skinPairs",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 823.8169860839844,
+            "hostInclusiveMs": 0.49679900000000005
+          },
+          {
+            "phase": "capsules",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 6.9233280792832375,
+            "hostInclusiveMs": 0.8805230000000001
+          },
+          {
+            "phase": "attachments",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 4.018495996715501,
+            "hostInclusiveMs": 0.14719399999999996
+          },
+          {
+            "phase": "rigidFloor",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.05856000003404915,
+            "hostInclusiveMs": 0.120695
+          },
+          {
+            "phase": "fineHistory",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 1.5892479782924056,
+            "hostInclusiveMs": 0.112283
+          },
+          {
+            "phase": "historyVelocity",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.19408000260591507,
+            "hostInclusiveMs": 0.112594
+          },
+          {
+            "phase": "finalEnergy",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 5.199135899543762,
+            "hostInclusiveMs": 0.045831
+          },
+          {
+            "phase": "outerWork",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.9848000034689903,
+            "hostInclusiveMs": 0.997755
+          },
+          {
+            "phase": "acceptedReadback",
+            "calls": 6,
+            "bytes": 0,
+            "deviceMs": 164.0029812157154,
+            "hostInclusiveMs": 163.973802
+          },
+          {
+            "phase": "capsuleBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.972384000197053,
+            "hostInclusiveMs": 0.3629649999999999
+          },
+          {
+            "phase": "capsuleSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.9061120031401515,
+            "hostInclusiveMs": 0.13231300000000001
+          },
+          {
+            "phase": "capsuleApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.082015954423696,
+            "hostInclusiveMs": 0.09124000000000002
+          },
+          {
+            "phase": "capsuleReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.8341760048642755,
+            "hostInclusiveMs": 0.113508
+          }
+        ],
+        "peak": {
+          "util": 87,
+          "vram": 650117120,
+          "node_rss": 934678528,
+          "cuda_rss": 156782592,
+          "cuda_vm": 5626949632,
+          "samples": 24
+        },
+        "trialWallMs": 9625.628447000054,
+        "kernelMs": 1700.2882843017578,
+        "boundaryMs": 2946.850155,
+        "setupMs": 524.524273,
+        "peakBufferBytes": 426800052,
+        "callBytes": 58903816,
+        "replyBytes": 2418148,
+        "cooperativeDescent": [
+          {
+            "phase": "gradientGather",
+            "clockCycles": 4477106,
+            "fraction": 0.05162379988316947
+          },
+          {
+            "phase": "initialEnergyReduction",
+            "clockCycles": 42774354,
+            "fraction": 0.4932147443075615
+          },
+          {
+            "phase": "linePropose",
+            "clockCycles": 55984,
+            "fraction": 0.0006455301287616061
+          },
+          {
+            "phase": "lineFaceHinge",
+            "clockCycles": 1850035,
+            "fraction": 0.021332047223554553
+          },
+          {
+            "phase": "lineEnergyReduction",
+            "clockCycles": 37568140,
+            "fraction": 0.43318387845695283
+          }
+        ],
+        "capsuleSchedule": {
+          "workspaceSweeps": 12,
+          "candidateRows": 3168,
+          "maxLevels": 58,
+          "overflowSweeps": 0,
+          "serialSweeps": 0
+        }
+      },
+      "candidate": {
+        "binary": "a4c7b71d8c7ade81382e88b963d005d2f3d07869fd42f7bf7258da310b872671",
+        "wallMs": 6858.332221,
+        "nodeWallMs": 12351.09199899307,
+        "attempts": 2,
+        "updateMs": 7750.452442999999,
+        "errors": {
+          "positionErrorM": 0,
+          "previousErrorM": 0,
+          "historyError": 0,
+          "fineHistoryError": 0,
+          "forceErrorN": 0,
+          "handleForceErrorN": 0,
+          "handleSlipErrorM": 0,
+          "workErrorJ": 0
+        },
+        "handleCount": 0,
+        "nodeMemberships": 268,
+        "computeMs": 5074.093563,
+        "packetDecodeMs": 728.733566,
+        "assetSerializationMs": 596.6662239999999,
+        "sessionInitMs": 2552.0916240000006,
+        "independentVerificationMs": 421.1348170000001,
+        "commitMs": 470.98540499999945,
+        "nativeSourceSha256": "e4cefc490a9b99a5d1c3e63002231e36d65d29b5cd63c96f9ae52c3af360d692",
+        "driver": "595.91.07",
+        "phases": [
+          {
+            "phase": "setup",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 82.03891468048096,
+            "hostInclusiveMs": 82.14079100000001
+          },
+          {
+            "phase": "prepare",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 309.0472688674927,
+            "hostInclusiveMs": 309.17218
+          },
+          {
+            "phase": "upload",
+            "calls": 44,
+            "bytes": 61583964,
+            "deviceMs": 27.651807655580342,
+            "hostInclusiveMs": 28.235383000000002
+          },
+          {
+            "phase": "download",
+            "calls": 27,
+            "bytes": 2595964,
+            "deviceMs": 3.613664038479328,
+            "hostInclusiveMs": 4.406205999999999
+          },
+          {
+            "phase": "deviceCopy",
+            "calls": 36,
+            "bytes": 8278528,
+            "deviceMs": 0.8963520051911473,
+            "hostInclusiveMs": 0.8260209999999999
+          },
+          {
+            "phase": "predictAdmission",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 1.342496007680893,
+            "hostInclusiveMs": 1.040455
+          },
+          {
+            "phase": "constitutiveDescent",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.925983965396881,
+            "hostInclusiveMs": 0.34290400000000004
+          },
+          {
+            "phase": "bvhRefit",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1.7396799996495247,
+            "hostInclusiveMs": 1.014316
+          },
+          {
+            "phase": "selfPairs",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1046.907343029976,
+            "hostInclusiveMs": 0.709532
+          },
+          {
+            "phase": "crossPairs",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "skinBVH",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.6792320273816586,
+            "hostInclusiveMs": 1.252058
+          },
+          {
+            "phase": "skinPairs",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 565.5344886779785,
+            "hostInclusiveMs": 1.7324060000000001
+          },
+          {
+            "phase": "capsules",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 7.832160092890263,
+            "hostInclusiveMs": 1.6703949999999999
+          },
+          {
+            "phase": "attachments",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.24800000130198896,
+            "hostInclusiveMs": 0.21603300000000003
+          },
+          {
+            "phase": "rigidFloor",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.19894399587064981,
+            "hostInclusiveMs": 0.30606500000000003
+          },
+          {
+            "phase": "fineHistory",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.05792000005021691,
+            "hostInclusiveMs": 0.22594399999999998
+          },
+          {
+            "phase": "historyVelocity",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.22063999623060226,
+            "hostInclusiveMs": 0.260283
+          },
+          {
+            "phase": "finalEnergy",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 2.1460799872875214,
+            "hostInclusiveMs": 0.171803
+          },
+          {
+            "phase": "outerWork",
+            "calls": 2,
+            "bytes": 0,
+            "deviceMs": 0.5309120118618011,
+            "hostInclusiveMs": 0.529157
+          },
+          {
+            "phase": "acceptedReadback",
+            "calls": 6,
+            "bytes": 0,
+            "deviceMs": 19.829440519213676,
+            "hostInclusiveMs": 19.897001
+          },
+          {
+            "phase": "capsuleBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 1.289087999612093,
+            "hostInclusiveMs": 0.7635810000000002
+          },
+          {
+            "phase": "capsuleSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.0957120191305876,
+            "hostInclusiveMs": 0.22315399999999996
+          },
+          {
+            "phase": "capsuleApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 2.159104023128748,
+            "hostInclusiveMs": 0.15378
+          },
+          {
+            "phase": "capsuleReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.9596160044893622,
+            "hostInclusiveMs": 0.26063500000000006
+          },
+          {
+            "phase": "skinBroadPhase",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 3.468192011117935,
+            "hostInclusiveMs": 0.5213369999999999
+          },
+          {
+            "phase": "skinSchedule",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 0.7909760028123856,
+            "hostInclusiveMs": 0.5437780000000001
+          },
+          {
+            "phase": "skinApply",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 554.4725666046143,
+            "hostInclusiveMs": 0.19272600000000004
+          },
+          {
+            "phase": "skinReduction",
+            "calls": 12,
+            "bytes": 0,
+            "deviceMs": 6.462016001343727,
+            "hostInclusiveMs": 0.24243300000000007
+          },
+          {
+            "phase": "selfBroadPhase",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 17.370399832725525,
+            "hostInclusiveMs": 0.49285600000000007
+          },
+          {
+            "phase": "selfProjection",
+            "calls": 8,
+            "bytes": 0,
+            "deviceMs": 1029.3758014542982,
+            "hostInclusiveMs": 0.08564100000000001
+          },
+          {
+            "phase": "crossBroadPhase",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          },
+          {
+            "phase": "crossProjection",
+            "calls": 0,
+            "bytes": 0,
+            "deviceMs": 0,
+            "hostInclusiveMs": 0
+          }
+        ],
+        "peak": {
+          "util": 77,
+          "vram": 650117120,
+          "node_rss": 960401408,
+          "cuda_rss": 157544448,
+          "cuda_vm": 5630107648,
+          "samples": 31
+        },
+        "trialWallMs": 13270.870945998468,
+        "kernelMs": 1633.97314453125,
+        "boundaryMs": 4587.281035999999,
+        "setupMs": 1063.8039130000006,
+        "peakBufferBytes": 426800052,
+        "callBytes": 58903816,
+        "replyBytes": 2418484,
+        "cooperativeDescent": [
+          {
+            "phase": "gradientGather",
+            "clockCycles": 4158212,
+            "fraction": 0.6380522445772927
+          },
+          {
+            "phase": "initialEnergyReduction",
+            "clockCycles": 164106,
+            "fraction": 0.02518106379583369
+          },
+          {
+            "phase": "linePropose",
+            "clockCycles": 47194,
+            "fraction": 0.007241631169979009
+          },
+          {
+            "phase": "lineFaceHinge",
+            "clockCycles": 1788508,
+            "fraction": 0.2744356333550201
+          },
+          {
+            "phase": "lineEnergyReduction",
+            "clockCycles": 359020,
+            "fraction": 0.05508942710187447
+          }
+        ],
+        "capsuleSchedule": {
+          "workspaceSweeps": 12,
+          "candidateRows": 3168,
+          "maxLevels": 58,
+          "overflowSweeps": 0,
+          "serialSweeps": 0
+        },
+        "contactSchedule": {
+          "self": {
+            "workspaceSweeps": 8,
+            "candidateRows": 613314,
+            "windows": 6,
+            "serialSweeps": 0
+          },
+          "cross": {
+            "workspaceSweeps": 0,
+            "candidateRows": 0,
+            "windows": 0,
+            "serialSweeps": 0
+          },
+          "skin": {
+            "workspaceSweeps": 12,
+            "candidateRows": 559025,
+            "windows": 12,
+            "serialSweeps": 0
+          },
+          "orderedDecisions": {
+            "start": 0,
+            "trial": 0
+          }
+        }
+      },
+      "wallSpeedupVsCpu": 0.7658053551150655,
+      "wallSpeedupVsCuda": 0.5904352354936758,
+      "updateSpeedupVsCpu": 0.7310704331999989,
+      "updateSpeedupVsCuda": 0.6093040888555004
+    }
+  ],
+  "source": {
+    "hostAndCandidate": "cedb7b711c8fa4b8a282903e2ddde0567adacd58",
+    "nativeBaseline": "946ca63a86dc6e1e8a7cf7e7b7bcdabc2c5890e8",
+    "benchmarkPrimaryDemandGuard": "b1b431a8f8f879497f5e5151a830289fad42d5ff"
+  },
+  "persistentWarm": {
+    "cpu": {
+      "sessionInitMs": 1015.3584579999999,
+      "rows": [
+        {
+          "frame": 2,
+          "seq": 1,
+          "acceptedSeconds": 0.004166666666666667,
+          "stateSha256": "075aecff24215119c36ff398fefb0951745d730b3e374d3cd12696969105bd5c",
+          "sensorySha256": "dd0fc22093118cf7d92f1177b70d1141ccf45cd74aaf85e5b2820496dfbc3d46",
+          "computeMs": 2051.6755000000003,
+          "proposalMs": 2534.394333,
+          "verifyMs": 1936.986833,
+          "settleMs": 98.13925000000017,
+          "inputMs": 17.66220800000019,
+          "updateMs": 4587.182624000001,
+          "inputBytes": 9523074,
+          "checkpointWireBytes": 0,
+          "parity": {
+            "positionErrorM": 0,
+            "previousErrorM": 0,
+            "historyError": 0,
+            "fineHistoryError": 0,
+            "forceErrorN": 2.168404344971009e-19,
+            "handleForceErrorN": 0,
+            "handleSlipErrorM": 0,
+            "workErrorJ": 2.117582368135751e-22
+          },
+          "numerical": {
+            "device": "portable",
+            "attempts": 2,
+            "deviceIntervals": 0,
+            "portableIntervals": 1,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterSweeps": 12
+          }
+        },
+        {
+          "frame": 3,
+          "seq": 2,
+          "acceptedSeconds": 0.004166666666666667,
+          "stateSha256": "231f38b3f3e3203772da50105741d6d5cb70aaf72d3f97368d6734dfe56e6649",
+          "sensorySha256": "4a76b8f5780bfc8fc54c316172b6afdf4476ad3754eeac7401f69ae29b479e27",
+          "computeMs": 1159.6557910000001,
+          "proposalMs": 1287.374749999999,
+          "verifyMs": 157.13366700000006,
+          "settleMs": 15.030875000000378,
+          "inputMs": 21.263458999999784,
+          "updateMs": 1480.8027509999993,
+          "inputBytes": 2022,
+          "checkpointWireBytes": 0,
+          "parity": {
+            "positionErrorM": 6.776263578034403e-21,
+            "previousErrorM": 0,
+            "historyError": 0,
+            "fineHistoryError": 0,
+            "forceErrorN": 0,
+            "handleForceErrorN": 0,
+            "handleSlipErrorM": 0,
+            "workErrorJ": 4.235164736271502e-22
+          },
+          "numerical": {
+            "device": "portable",
+            "attempts": 2,
+            "deviceIntervals": 0,
+            "portableIntervals": 1,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterSweeps": 12
+          }
+        },
+        {
+          "frame": 4,
+          "seq": 3,
+          "acceptedSeconds": 0.004166666666666667,
+          "stateSha256": "ea34598c157e99047c5cd05c1999ecc67d716cee0fbadb0c0c9dc40a8cd0977f",
+          "sensorySha256": "06a02d0f849b104dad44eb7d15f99f168dc75450dbb077650fb4f1070d0a9082",
+          "computeMs": 860.5749169999999,
+          "proposalMs": 980.8041670000002,
+          "verifyMs": 132.00391599999966,
+          "settleMs": 17.39087499999914,
+          "inputMs": 14.542999999999665,
+          "updateMs": 1144.7419579999987,
+          "inputBytes": 1501,
+          "checkpointWireBytes": 0,
+          "parity": {
+            "positionErrorM": 0,
+            "previousErrorM": 6.776263578034403e-21,
+            "historyError": 0,
+            "fineHistoryError": 0,
+            "forceErrorN": 0,
+            "handleForceErrorN": 0,
+            "handleSlipErrorM": 0,
+            "workErrorJ": 0
+          },
+          "numerical": {
+            "device": "portable",
+            "attempts": 2,
+            "deviceIntervals": 0,
+            "portableIntervals": 1,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterSweeps": 12
+          }
+        }
+      ]
+    },
+    "baseline": {
+      "sessionInitMs": 2383.2115810000005,
+      "rows": [
+        {
+          "frame": 2,
+          "seq": 1,
+          "acceptedSeconds": 0.004166666666666667,
+          "stateSha256": "075aecff24215119c36ff398fefb0951745d730b3e374d3cd12696969105bd5c",
+          "sensorySha256": "dd0fc22093118cf7d92f1177b70d1141ccf45cd74aaf85e5b2820496dfbc3d46",
+          "computeMs": 3707.4339439999994,
+          "proposalMs": 4577.141844999999,
+          "verifyMs": 852.1710650000005,
+          "settleMs": 23.577424999999494,
+          "inputMs": 90.03433899999982,
+          "updateMs": 5542.924673999999,
+          "inputBytes": 9523074,
+          "checkpointWireBytes": 0,
+          "parity": {
+            "positionErrorM": 0,
+            "previousErrorM": 0,
+            "historyError": 0,
+            "fineHistoryError": 0,
+            "forceErrorN": 2.168404344971009e-19,
+            "handleForceErrorN": 0,
+            "handleSlipErrorM": 0,
+            "workErrorJ": 2.117582368135751e-22
+          },
+          "nativeBoundary": {
+            "uploads": 2,
+            "setupMs": 750.0173790000008,
+            "kernelMs": 1503.253646850586,
+            "boundaryMs": 2994.617418,
+            "callBytes": 58904368,
+            "replyBytes": 2414484,
+            "checkpointRebases": 0
+          },
+          "phases": [
+            {
+              "phase": "setup",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 62.2379846572876,
+              "hostInclusiveMs": 62.341162000000004
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 262.95211911201477,
+              "hostInclusiveMs": 262.99195
+            },
+            {
+              "phase": "upload",
+              "calls": 44,
+              "bytes": 61584444,
+              "deviceMs": 27.61952018365264,
+              "hostInclusiveMs": 28.07804
+            },
+            {
+              "phase": "download",
+              "calls": 27,
+              "bytes": 2592332,
+              "deviceMs": 1.919775997288525,
+              "hostInclusiveMs": 13.780293
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 36,
+              "bytes": 8279488,
+              "deviceMs": 0.4784960001707077,
+              "hostInclusiveMs": 0.512719
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.6802560091018677,
+              "hostInclusiveMs": 0.450257
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 47.30124747753143,
+              "hostInclusiveMs": 0.20449300000000004
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.6445120126008987,
+              "hostInclusiveMs": 0.977082
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 790.906199991703,
+              "hostInclusiveMs": 0.424437
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.712863974273205,
+              "hostInclusiveMs": 1.6086660000000002
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 639.0185947418213,
+              "hostInclusiveMs": 0.7182279999999999
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 7.205503933131695,
+              "hostInclusiveMs": 0.9639949999999999
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.066144008887932,
+              "hostInclusiveMs": 0.19740299999999994
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.06716799968853593,
+              "hostInclusiveMs": 0.157281
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.2269439541269094,
+              "hostInclusiveMs": 0.157654
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.2059519961476326,
+              "hostInclusiveMs": 0.177722
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 5.404831826686859,
+              "hostInclusiveMs": 0.058161
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.7142719775438309,
+              "hostInclusiveMs": 0.72588
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 29.914399951696396,
+              "hostInclusiveMs": 29.894946
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.9910080097615719,
+              "hostInclusiveMs": 0.42888400000000004
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.946560012176633,
+              "hostInclusiveMs": 0.12150200000000003
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.2583680003881454,
+              "hostInclusiveMs": 0.103613
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.8553919978439808,
+              "hostInclusiveMs": 0.12785100000000002
+            }
+          ],
+          "numerical": {
+            "device": "cuda",
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterSweeps": 12
+          }
+        },
+        {
+          "frame": 3,
+          "seq": 2,
+          "acceptedSeconds": 0.004166666666666667,
+          "stateSha256": "231f38b3f3e3203772da50105741d6d5cb70aaf72d3f97368d6734dfe56e6649",
+          "sensorySha256": "4a76b8f5780bfc8fc54c316172b6afdf4476ad3754eeac7401f69ae29b479e27",
+          "computeMs": 1940.4785339999999,
+          "proposalMs": 2160.87263,
+          "verifyMs": 806.7050170000002,
+          "settleMs": 19.86753099999987,
+          "inputMs": 49.60517599999912,
+          "updateMs": 3037.050353999999,
+          "inputBytes": 2022,
+          "checkpointWireBytes": 0,
+          "parity": {
+            "positionErrorM": 6.776263578034403e-21,
+            "previousErrorM": 0,
+            "historyError": 0,
+            "fineHistoryError": 0,
+            "forceErrorN": 0,
+            "handleForceErrorN": 0,
+            "handleSlipErrorM": 0,
+            "workErrorJ": 4.235164736271502e-22
+          },
+          "nativeBoundary": {
+            "uploads": 0,
+            "setupMs": 0,
+            "kernelMs": 1599.9132843017578,
+            "boundaryMs": 1734.268446,
+            "callBytes": 217380,
+            "replyBytes": 2416036,
+            "checkpointRebases": 0
+          },
+          "phases": [
+            {
+              "phase": "setup",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.4535359889268875,
+              "hostInclusiveMs": 0.533638
+            },
+            {
+              "phase": "upload",
+              "calls": 6,
+              "bytes": 216496,
+              "deviceMs": 0.31609599851071835,
+              "hostInclusiveMs": 0.384846
+            },
+            {
+              "phase": "download",
+              "calls": 27,
+              "bytes": 2594012,
+              "deviceMs": 6.0421439139172435,
+              "hostInclusiveMs": 17.654686
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 36,
+              "bytes": 8279488,
+              "deviceMs": 0.5897280033677816,
+              "hostInclusiveMs": 0.715219
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.6550080180168152,
+              "hostInclusiveMs": 0.414176
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 46.79686391353607,
+              "hostInclusiveMs": 0.18014199999999997
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.625888004899025,
+              "hostInclusiveMs": 1.5929620000000002
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 804.3157894313335,
+              "hostInclusiveMs": 0.43194699999999997
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 1.9835839867591858,
+              "hostInclusiveMs": 2.3509140000000004
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 725.1839790344238,
+              "hostInclusiveMs": 0.499115
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 7.394848048686981,
+              "hostInclusiveMs": 1.2731169999999998
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.071199988713488,
+              "hostInclusiveMs": 0.12176200000000001
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.05996799981221557,
+              "hostInclusiveMs": 0.17530500000000002
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 1.6207359659019858,
+              "hostInclusiveMs": 0.085802
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.18028800562024117,
+              "hostInclusiveMs": 0.088751
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 5.218239903450012,
+              "hostInclusiveMs": 0.03472
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.5320639871060848,
+              "hostInclusiveMs": 0.573719
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 30.009344339370728,
+              "hostInclusiveMs": 29.9475
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.9470719918608665,
+              "hostInclusiveMs": 0.532589
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.96428800560534,
+              "hostInclusiveMs": 0.155732
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.4832319831475616,
+              "hostInclusiveMs": 0.164262
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.8547519855201244,
+              "hostInclusiveMs": 0.154801
+            }
+          ],
+          "numerical": {
+            "device": "cuda",
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterSweeps": 12
+          }
+        },
+        {
+          "frame": 4,
+          "seq": 3,
+          "acceptedSeconds": 0.004166666666666667,
+          "stateSha256": "ea34598c157e99047c5cd05c1999ecc67d716cee0fbadb0c0c9dc40a8cd0977f",
+          "sensorySha256": "06a02d0f849b104dad44eb7d15f99f168dc75450dbb077650fb4f1070d0a9082",
+          "computeMs": 1902.0047980000018,
+          "proposalMs": 2097.977436000001,
+          "verifyMs": 1055.792902000001,
+          "settleMs": 21.669976999997743,
+          "inputMs": 64.05524700000024,
+          "updateMs": 3239.495562,
+          "inputBytes": 1501,
+          "checkpointWireBytes": 0,
+          "parity": {
+            "positionErrorM": 0,
+            "previousErrorM": 6.776263578034403e-21,
+            "historyError": 0,
+            "fineHistoryError": 0,
+            "forceErrorN": 0,
+            "handleForceErrorN": 0,
+            "handleSlipErrorM": 0,
+            "workErrorJ": 0
+          },
+          "nativeBoundary": {
+            "uploads": 0,
+            "setupMs": 0,
+            "kernelMs": 1657.9414978027344,
+            "boundaryMs": 1766.5275650000003,
+            "callBytes": 216900,
+            "replyBytes": 2418444,
+            "checkpointRebases": 0
+          },
+          "phases": [
+            {
+              "phase": "setup",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.7162880003452301,
+              "hostInclusiveMs": 0.8265720000000001
+            },
+            {
+              "phase": "upload",
+              "calls": 6,
+              "bytes": 216016,
+              "deviceMs": 0.7085120091214776,
+              "hostInclusiveMs": 0.840431
+            },
+            {
+              "phase": "download",
+              "calls": 27,
+              "bytes": 2595964,
+              "deviceMs": 3.12902395427227,
+              "hostInclusiveMs": 14.69596
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 36,
+              "bytes": 8278528,
+              "deviceMs": 0.6724159978330135,
+              "hostInclusiveMs": 0.737681
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.592415988445282,
+              "hostInclusiveMs": 0.354465
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 45.25462353229523,
+              "hostInclusiveMs": 0.195471
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.6005119979381561,
+              "hostInclusiveMs": 1.4222110000000001
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 805.148872256279,
+              "hostInclusiveMs": 0.442998
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 1.8842559978365898,
+              "hostInclusiveMs": 2.272674
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 784.6697235107422,
+              "hostInclusiveMs": 0.568568
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 6.924191996455193,
+              "hostInclusiveMs": 1.392402
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.021759983152151,
+              "hostInclusiveMs": 0.12074299999999999
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.061184000223875046,
+              "hostInclusiveMs": 0.175242
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 1.5787839733529836,
+              "hostInclusiveMs": 0.08440099999999999
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.17955200746655464,
+              "hostInclusiveMs": 0.087932
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 5.200735867023468,
+              "hostInclusiveMs": 0.03223
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.5139520093798637,
+              "hostInclusiveMs": 0.563168
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 22.417184591293335,
+              "hostInclusiveMs": 22.391719000000002
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.9187520071864128,
+              "hostInclusiveMs": 0.558339
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.903295994736254,
+              "hostInclusiveMs": 0.19923199999999994
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.096095979679376,
+              "hostInclusiveMs": 0.189122
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.8370560077019036,
+              "hostInclusiveMs": 0.167524
+            }
+          ],
+          "numerical": {
+            "device": "cuda",
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterSweeps": 12
+          }
+        }
+      ]
+    },
+    "candidate": {
+      "sessionInitMs": 2205.447266,
+      "rows": [
+        {
+          "frame": 2,
+          "seq": 1,
+          "acceptedSeconds": 0.004166666666666667,
+          "stateSha256": "075aecff24215119c36ff398fefb0951745d730b3e374d3cd12696969105bd5c",
+          "sensorySha256": "dd0fc22093118cf7d92f1177b70d1141ccf45cd74aaf85e5b2820496dfbc3d46",
+          "computeMs": 3685.8085090000004,
+          "proposalMs": 4278.790843999999,
+          "verifyMs": 831.8953950000014,
+          "settleMs": 27.159841999999117,
+          "inputMs": 79.7706189999999,
+          "updateMs": 5217.6167,
+          "inputBytes": 9523074,
+          "checkpointWireBytes": 0,
+          "parity": {
+            "positionErrorM": 0,
+            "previousErrorM": 0,
+            "historyError": 0,
+            "fineHistoryError": 0,
+            "forceErrorN": 2.168404344971009e-19,
+            "handleForceErrorN": 0,
+            "handleSlipErrorM": 0,
+            "workErrorJ": 2.117582368135751e-22
+          },
+          "nativeBoundary": {
+            "uploads": 2,
+            "setupMs": 615.8770969999996,
+            "kernelMs": 1564.5345001220703,
+            "boundaryMs": 2930.176063000001,
+            "callBytes": 58904368,
+            "replyBytes": 2414820,
+            "checkpointRebases": 0
+          },
+          "phases": [
+            {
+              "phase": "setup",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 66.44604969024658,
+              "hostInclusiveMs": 66.514306
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 239.70642518997192,
+              "hostInclusiveMs": 239.744353
+            },
+            {
+              "phase": "upload",
+              "calls": 44,
+              "bytes": 61584444,
+              "deviceMs": 19.717024051584303,
+              "hostInclusiveMs": 20.010375000000003
+            },
+            {
+              "phase": "download",
+              "calls": 27,
+              "bytes": 2592332,
+              "deviceMs": 1.8429759899154305,
+              "hostInclusiveMs": 2.52858
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 36,
+              "bytes": 8279488,
+              "deviceMs": 0.4217919996008277,
+              "hostInclusiveMs": 0.4230440000000001
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.6222080290317535,
+              "hostInclusiveMs": 0.420723
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.781888037919998,
+              "hostInclusiveMs": 0.20567200000000002
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.6598720103502274,
+              "hostInclusiveMs": 0.939008
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1123.7717660665512,
+              "hostInclusiveMs": 0.40147200000000005
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.508992038667202,
+              "hostInclusiveMs": 0.937937
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 421.2723197937012,
+              "hostInclusiveMs": 0.8829250000000001
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 7.3055360689759254,
+              "hostInclusiveMs": 0.9447909999999999
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.270112001337111,
+              "hostInclusiveMs": 0.14974099999999999
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.1034559984691441,
+              "hostInclusiveMs": 0.13975999999999997
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.04947200161404908,
+              "hostInclusiveMs": 0.13197
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.20739200338721275,
+              "hostInclusiveMs": 0.13158
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.132736027240753,
+              "hostInclusiveMs": 0.078141
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.3893120139837265,
+              "hostInclusiveMs": 0.397584
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 19.448127955198288,
+              "hostInclusiveMs": 19.423066000000002
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.9933120049536228,
+              "hostInclusiveMs": 0.4193840000000001
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.991744013503194,
+              "hostInclusiveMs": 0.11743099999999998
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.287264009937644,
+              "hostInclusiveMs": 0.09942999999999999
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.8979520057328045,
+              "hostInclusiveMs": 0.12632100000000002
+            },
+            {
+              "phase": "skinBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.2835840433835983,
+              "hostInclusiveMs": 0.240672
+            },
+            {
+              "phase": "skinSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.6313279941678047,
+              "hostInclusiveMs": 0.26338300000000003
+            },
+            {
+              "phase": "skinApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 412.15456199645996,
+              "hostInclusiveMs": 0.09344
+            },
+            {
+              "phase": "skinReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 5.06912000477314,
+              "hostInclusiveMs": 0.11460000000000001
+            },
+            {
+              "phase": "selfBroadPhase",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 15.7912637591362,
+              "hostInclusiveMs": 0.230111
+            },
+            {
+              "phase": "selfProjection",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1107.9222645442933,
+              "hostInclusiveMs": 0.07212
+            },
+            {
+              "phase": "crossBroadPhase",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "crossProjection",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            }
+          ],
+          "numerical": {
+            "device": "cuda",
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterSweeps": 12
+          }
+        },
+        {
+          "frame": 3,
+          "seq": 2,
+          "acceptedSeconds": 0.004166666666666667,
+          "stateSha256": "231f38b3f3e3203772da50105741d6d5cb70aaf72d3f97368d6734dfe56e6649",
+          "sensorySha256": "4a76b8f5780bfc8fc54c316172b6afdf4476ad3754eeac7401f69ae29b479e27",
+          "computeMs": 1851.623352999999,
+          "proposalMs": 2034.9326280000005,
+          "verifyMs": 974.6716369999995,
+          "settleMs": 25.321395000000848,
+          "inputMs": 44.77644099999998,
+          "updateMs": 3079.7021010000008,
+          "inputBytes": 2022,
+          "checkpointWireBytes": 0,
+          "parity": {
+            "positionErrorM": 6.776263578034403e-21,
+            "previousErrorM": 0,
+            "historyError": 0,
+            "fineHistoryError": 0,
+            "forceErrorN": 0,
+            "handleForceErrorN": 0,
+            "handleSlipErrorM": 0,
+            "workErrorJ": 4.235164736271502e-22
+          },
+          "nativeBoundary": {
+            "uploads": 0,
+            "setupMs": 0,
+            "kernelMs": 1557.2812194824219,
+            "boundaryMs": 1703.463372000002,
+            "callBytes": 217380,
+            "replyBytes": 2416372,
+            "checkpointRebases": 0
+          },
+          "phases": [
+            {
+              "phase": "setup",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.8681919872760773,
+              "hostInclusiveMs": 0.9574469999999999
+            },
+            {
+              "phase": "upload",
+              "calls": 6,
+              "bytes": 216496,
+              "deviceMs": 1.4492479618638754,
+              "hostInclusiveMs": 1.5776320000000001
+            },
+            {
+              "phase": "download",
+              "calls": 27,
+              "bytes": 2594012,
+              "deviceMs": 1.827999997884035,
+              "hostInclusiveMs": 2.6986409999999994
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 36,
+              "bytes": 8279488,
+              "deviceMs": 0.5875840010121465,
+              "hostInclusiveMs": 0.7218679999999998
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.6012159883975983,
+              "hostInclusiveMs": 0.315712
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.7381759732961655,
+              "hostInclusiveMs": 0.14564099999999996
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.7031679823994637,
+              "hostInclusiveMs": 1.0768509999999998
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1073.7899116873741,
+              "hostInclusiveMs": 0.397953
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.8141760006546974,
+              "hostInclusiveMs": 0.9161000000000001
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 465.4535655975342,
+              "hostInclusiveMs": 0.9868669999999999
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 7.637152008712292,
+              "hostInclusiveMs": 0.9529080000000001
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.2758080014027655,
+              "hostInclusiveMs": 0.10334
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.056607999838888645,
+              "hostInclusiveMs": 0.13474099999999997
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.028831999748945236,
+              "hostInclusiveMs": 0.0703
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.19167999550700188,
+              "hostInclusiveMs": 0.077601
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.1256640255451202,
+              "hostInclusiveMs": 0.03077
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.15148799866437912,
+              "hostInclusiveMs": 0.160142
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 10.81459192931652,
+              "hostInclusiveMs": 10.796417000000002
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.9849920012056828,
+              "hostInclusiveMs": 0.39177400000000007
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.0531840696930885,
+              "hostInclusiveMs": 0.11686
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.5768000027164817,
+              "hostInclusiveMs": 0.12381099999999998
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.8839999916963279,
+              "hostInclusiveMs": 0.122431
+            },
+            {
+              "phase": "skinBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.3617919981479645,
+              "hostInclusiveMs": 0.253272
+            },
+            {
+              "phase": "skinSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.6448320038616657,
+              "hostInclusiveMs": 0.242613
+            },
+            {
+              "phase": "skinApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 455.4651565551758,
+              "hostInclusiveMs": 0.141181
+            },
+            {
+              "phase": "skinReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 5.840000033378601,
+              "hostInclusiveMs": 0.13219
+            },
+            {
+              "phase": "selfBroadPhase",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 18.422431886196136,
+              "hostInclusiveMs": 0.18717999999999999
+            },
+            {
+              "phase": "selfProjection",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1055.3051830632612,
+              "hostInclusiveMs": 0.084692
+            },
+            {
+              "phase": "crossBroadPhase",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "crossProjection",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            }
+          ],
+          "numerical": {
+            "device": "cuda",
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterSweeps": 12
+          }
+        },
+        {
+          "frame": 4,
+          "seq": 3,
+          "acceptedSeconds": 0.004166666666666667,
+          "stateSha256": "ea34598c157e99047c5cd05c1999ecc67d716cee0fbadb0c0c9dc40a8cd0977f",
+          "sensorySha256": "06a02d0f849b104dad44eb7d15f99f168dc75450dbb077650fb4f1070d0a9082",
+          "computeMs": 1816.5652769999997,
+          "proposalMs": 2001.7552719999985,
+          "verifyMs": 897.0726380000015,
+          "settleMs": 19.106816999999864,
+          "inputMs": 64.4669670000003,
+          "updateMs": 2982.401694,
+          "inputBytes": 1501,
+          "checkpointWireBytes": 0,
+          "parity": {
+            "positionErrorM": 0,
+            "previousErrorM": 6.776263578034403e-21,
+            "historyError": 0,
+            "fineHistoryError": 0,
+            "forceErrorN": 0,
+            "handleForceErrorN": 0,
+            "handleSlipErrorM": 0,
+            "workErrorJ": 0
+          },
+          "nativeBoundary": {
+            "uploads": 0,
+            "setupMs": 0,
+            "kernelMs": 1592.0113372802734,
+            "boundaryMs": 1692.7740249999988,
+            "callBytes": 216900,
+            "replyBytes": 2418780,
+            "checkpointRebases": 0
+          },
+          "phases": [
+            {
+              "phase": "setup",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.39711999148130417,
+              "hostInclusiveMs": 0.476013
+            },
+            {
+              "phase": "upload",
+              "calls": 6,
+              "bytes": 216016,
+              "deviceMs": 0.23635200038552284,
+              "hostInclusiveMs": 0.285584
+            },
+            {
+              "phase": "download",
+              "calls": 27,
+              "bytes": 2595964,
+              "deviceMs": 1.433535983785987,
+              "hostInclusiveMs": 2.061951
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 36,
+              "bytes": 8278528,
+              "deviceMs": 0.3388799987733364,
+              "hostInclusiveMs": 0.3692439999999999
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.38470400869846344,
+              "hostInclusiveMs": 0.154171
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.5325440242886543,
+              "hostInclusiveMs": 0.093362
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.6093759909272194,
+              "hostInclusiveMs": 0.9354790000000001
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1046.242666900158,
+              "hostInclusiveMs": 0.28084200000000004
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.7000639960169792,
+              "hostInclusiveMs": 0.7827350000000001
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 529.2346801757812,
+              "hostInclusiveMs": 0.81274
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 6.943232044577599,
+              "hostInclusiveMs": 0.692968
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.22470400319434702,
+              "hostInclusiveMs": 0.06341999999999999
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.057023999746888876,
+              "hostInclusiveMs": 0.089241
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.02083199960179627,
+              "hostInclusiveMs": 0.02728
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.1821760069578886,
+              "hostInclusiveMs": 0.037860000000000005
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.050399988889694,
+              "hostInclusiveMs": 0.016760999999999998
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.16950399801135063,
+              "hostInclusiveMs": 0.174791
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 9.304927982389927,
+              "hostInclusiveMs": 9.303478
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.9176320116966963,
+              "hostInclusiveMs": 0.27280099999999996
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.916672009974718,
+              "hostInclusiveMs": 0.08744
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.1090880325064063,
+              "hostInclusiveMs": 0.090153
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.8357120142318308,
+              "hostInclusiveMs": 0.087301
+            },
+            {
+              "phase": "skinBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.8914880603551865,
+              "hostInclusiveMs": 0.176301
+            },
+            {
+              "phase": "skinSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.5790720097720623,
+              "hostInclusiveMs": 0.169876
+            },
+            {
+              "phase": "skinApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 519.507740020752,
+              "hostInclusiveMs": 0.17574099999999998
+            },
+            {
+              "phase": "skinReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 6.103231929242611,
+              "hostInclusiveMs": 0.087651
+            },
+            {
+              "phase": "selfBroadPhase",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 16.635776221752167,
+              "hostInclusiveMs": 0.127002
+            },
+            {
+              "phase": "selfProjection",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1029.5384229836054,
+              "hostInclusiveMs": 0.06138
+            },
+            {
+              "phase": "crossBroadPhase",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "crossProjection",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            }
+          ],
+          "numerical": {
+            "device": "cuda",
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterSweeps": 12
+          }
+        }
+      ]
+    }
+  },
+  "folded": {
+    "packetSha256": "3f0b1cb8ca41dc148bcbdf72f3ed885fe2ff223530326c57032f32d48a5f4d19",
+    "seq": 177299,
+    "cpu": {
+      "wallMs": 18434.107375,
+      "rejected": true,
+      "acceptedSeconds": 0,
+      "stateSha256": "2a7ddaa9967ae619545beae3faed0753be3649b9f06b3dbe5e591cd46241de1e",
+      "sensorySha256": "e16fe4bdc11a3c9914230a862fdaf854b9558695e9bd1a2c789cbbc44366a5c1"
+    },
+    "baseline": {
+      "wallMs": 117023.871772,
+      "rejected": true,
+      "acceptedSeconds": 0,
+      "stateSha256": "2a7ddaa9967ae619545beae3faed0753be3649b9f06b3dbe5e591cd46241de1e",
+      "sensorySha256": "e16fe4bdc11a3c9914230a862fdaf854b9558695e9bd1a2c789cbbc44366a5c1"
+    },
+    "candidate": {
+      "qualified": false,
+      "reason": "SSH transport disconnected before receipt; primary transport likewise delayed; no blind retry; actual process custody reconciled by lease owner."
+    }
+  }
+}

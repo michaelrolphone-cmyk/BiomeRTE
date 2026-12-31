@@ -1,0 +1,5 @@
+# Earlier resident prompt reference (December 22, 2026)
+
+The verbose autonomous prompt and flat response interface are deliberately preserved for future review, not loaded by the compact decision loop. Exact source is available in the same repository at commits [5b140936](https://github.com/michaelrolphone-cmyk/BiomeRTE/blob/5b140936e2b776b49ac87fd98a84f16a333defce/providers/room-resident/brain.py) and [4aa2b02](https://github.com/michaelrolphone-cmyk/BiomeRTE/blob/4aa2b02c6418965e289f408d0e4216c5268b298b/providers/room-resident/brain.py). The source includes RESIDENT_GUIDE, RESIDENT_HANDSET, PRESENTATION, capability guidance, and the prior flat schema construction.
+
+The Mac's Room data has a private prompt archive with the exact system messages and response schemas of five actual resident calls, both source revisions and SHA-256 manifest. It intentionally excludes user messages, Android screenshots, history and credentials. This archive is not a runtime dependency. The approved persona remains in the existing resident configuration.

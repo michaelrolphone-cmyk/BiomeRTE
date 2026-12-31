@@ -1,0 +1,198 @@
+{
+    "scope": "Rotated box top, swept side, friction, release and custom fallback",
+    "yaw": 0.67,
+    "dt": 0.004166666666666667,
+    "mode": "portable",
+    "stats": {
+        "protocol": "variational-v2",
+        "device": "portable",
+        "precision": "binary64",
+        "uploads": 3,
+        "attempts": 5,
+        "deviceIntervals": 0,
+        "portableIntervals": 5,
+        "rollbacks": 0,
+        "fallbacks": 1,
+        "faults": 0,
+        "linkCount": 0,
+        "callBytes": 50600,
+        "replyBytes": 11792,
+        "peakBufferBytes": 156036,
+        "kernelMs": 10.241568000000001,
+        "boundaryMs": 24.23109599999998,
+        "setupMs": 10.780626999999981
+    },
+    "cases": [
+        {
+            "kind": "top",
+            "errors": {
+                "p": 0,
+                "prev": 0,
+                "history": 0,
+                "force": 2.168404344971009e-18,
+                "travel": 0,
+                "normal": 0,
+                "tension": 0,
+                "membraneJ": 0,
+                "bendingJ": 0,
+                "kineticJ": 0,
+                "gravityJ": 0,
+                "totalJ": 0,
+                "substeps": 0,
+                "iterationRetries": 0,
+                "retries": 0,
+                "maxAcceptedSweeps": 0,
+                "unresolvedJ": 0,
+                "workBoundJ": 0,
+                "handleWorkJ": 0,
+                "capsuleWorkJ": 0,
+                "netWorkResidualJ": 0,
+                "workToleranceJ": 0
+            },
+            "dispatch": [
+                {
+                    "cuda": 0,
+                    "portable": 1,
+                    "cpu": 0
+                },
+                {
+                    "cuda": 0,
+                    "portable": 1,
+                    "cpu": 0
+                }
+            ],
+            "control": [
+                {
+                    "forceN": 0.002333477346735689,
+                    "nodes": 25,
+                    "tangentialM": 0.0007613863657762529,
+                    "normalM": -9.999999999998899e-05,
+                    "workBoundJ": 0,
+                    "residualJ": -1.3993200563841915e-06
+                },
+                {
+                    "forceN": 0,
+                    "nodes": 0,
+                    "tangentialM": 0.0007567574847936126,
+                    "normalM": -0.00026970454572200486,
+                    "workBoundJ": 0,
+                    "residualJ": -5.997660086848669e-07
+                }
+            ]
+        },
+        {
+            "kind": "side",
+            "errors": {
+                "p": 0,
+                "prev": 0,
+                "history": 0,
+                "force": 1.0408340855860843e-17,
+                "travel": 0,
+                "normal": 0,
+                "tension": 0,
+                "membraneJ": 0,
+                "bendingJ": 0,
+                "kineticJ": 0,
+                "gravityJ": 0,
+                "totalJ": 0,
+                "substeps": 0,
+                "iterationRetries": 0,
+                "retries": 0,
+                "maxAcceptedSweeps": 0,
+                "unresolvedJ": 0,
+                "workBoundJ": 0,
+                "handleWorkJ": 0,
+                "capsuleWorkJ": 0,
+                "netWorkResidualJ": 0,
+                "workToleranceJ": 0
+            },
+            "dispatch": [
+                {
+                    "cuda": 0,
+                    "portable": 1,
+                    "cpu": 0
+                },
+                {
+                    "cuda": 0,
+                    "portable": 1,
+                    "cpu": 0
+                }
+            ],
+            "control": [
+                {
+                    "forceN": 0.013153695181862718,
+                    "nodes": 25,
+                    "tangentialM": 0.0006091068048525966,
+                    "normalM": -0.00020000000000000277,
+                    "workBoundJ": 0,
+                    "residualJ": -1.0225461210291303e-05
+                },
+                {
+                    "forceN": 0,
+                    "nodes": 0,
+                    "tangentialM": 0.0006054037139750705,
+                    "normalM": -0.00019878409144405583,
+                    "workBoundJ": 0,
+                    "residualJ": -5.672542098534e-07
+                }
+            ]
+        },
+        {
+            "kind": "custom",
+            "errors": {
+                "p": 0,
+                "prev": 0,
+                "history": 0,
+                "force": 0,
+                "travel": 0,
+                "normal": 0,
+                "tension": 0,
+                "membraneJ": 0,
+                "bendingJ": 0,
+                "kineticJ": 0,
+                "gravityJ": 0,
+                "totalJ": 0,
+                "substeps": 0,
+                "iterationRetries": 0,
+                "retries": 0,
+                "maxAcceptedSweeps": 0,
+                "unresolvedJ": 0,
+                "workBoundJ": 0,
+                "handleWorkJ": 0,
+                "capsuleWorkJ": 0,
+                "netWorkResidualJ": 0,
+                "workToleranceJ": 0
+            },
+            "dispatch": [
+                {
+                    "cuda": 0,
+                    "portable": 0,
+                    "cpu": 1
+                },
+                {
+                    "cuda": 0,
+                    "portable": 1,
+                    "cpu": 0
+                }
+            ],
+            "control": [
+                {
+                    "forceN": 0.002333477346735689,
+                    "nodes": 25,
+                    "tangentialM": 0.0007613863657762529,
+                    "normalM": -9.999999999998899e-05,
+                    "workBoundJ": 0,
+                    "residualJ": -1.3993200563841915e-06
+                },
+                {
+                    "forceN": 0,
+                    "nodes": 0,
+                    "tangentialM": 0.0007567574847936126,
+                    "normalM": -0.00026970454572200486,
+                    "workBoundJ": 0,
+                    "residualJ": -5.997660086848669e-07
+                }
+            ]
+        }
+    ]
+}

@@ -1,0 +1,117 @@
+{
+  "scope": "Installed Mac before activation. Owner HTTP API through the Mac Docker host alias, separate viewers. Each distinct control waited for a frame once followed by a 250 ms pause. No image bytes, user inputs, bearer token or private state retained.",
+  "operation": "e362-mac-owner-diagnostics",
+  "stdoutSha256": "17a7dc52aafc98cfd0b7a0d512a2444498e850c921dff7acae4d1d65bcae395f",
+  "bundleSha256": "84dad9c588cd7b6b834022714280b6038e99133a63b5607f2a34fa6b98e702ff",
+  "eyeSourceHeaderInBundle": false,
+  "observations": [
+    {
+      "stateHttp": 200,
+      "stateMs": 181.52,
+      "at": 1798552375.745806,
+      "independentView": true,
+      "pending": true,
+      "phase": "native proposal",
+      "eye": {
+        "sourceId": null,
+        "bodyClock": 572837.3471136093,
+        "acceptedAt": 1798528643.842,
+        "materialPending": null,
+        "pending": true,
+        "quiltSequence": 177357,
+        "freshness": null
+      },
+      "touch": {
+        "status": "awaiting actual rig observation",
+        "clock": null,
+        "observedAt": null,
+        "capturedAt": null
+      },
+      "screenHttp": 200,
+      "screenCapturedAt": 1798552375.5482295,
+      "screenHttpMs": 50.67
+    },
+    {
+      "stateHttp": 200,
+      "stateMs": 570.05,
+      "at": 1798552382.021275,
+      "independentView": true,
+      "pending": true,
+      "phase": "native proposal",
+      "eye": {
+        "sourceId": null,
+        "bodyClock": 572837.3471136093,
+        "acceptedAt": 1798528643.842,
+        "materialPending": null,
+        "pending": true,
+        "quiltSequence": 177357,
+        "freshness": null
+      },
+      "touch": {
+        "status": "awaiting actual rig observation",
+        "clock": null,
+        "observedAt": null,
+        "capturedAt": null
+      },
+      "screenHttp": 200,
+      "screenCapturedAt": 1798552381.496886,
+      "screenHttpMs": 9.14
+    }
+  ],
+  "requests": [
+    {
+      "sequence": 0,
+      "viewer": 0,
+      "yaw": 0,
+      "http": 200,
+      "ms": 752.54,
+      "bytes": 17,
+      "matched": false
+    },
+    {
+      "sequence": 1,
+      "viewer": 0,
+      "yaw": 0.2,
+      "http": 200,
+      "ms": 668.68,
+      "bytes": 17,
+      "matched": false
+    },
+    {
+      "sequence": 2,
+      "viewer": 0,
+      "yaw": -0.21,
+      "http": 200,
+      "ms": 669.33,
+      "bytes": 17,
+      "matched": false
+    },
+    {
+      "sequence": 3,
+      "viewer": 1,
+      "yaw": 0,
+      "http": 200,
+      "ms": 692.39,
+      "bytes": 17,
+      "matched": false
+    },
+    {
+      "sequence": 4,
+      "viewer": 1,
+      "yaw": 0.15,
+      "http": 200,
+      "ms": 695.28,
+      "bytes": 17,
+      "matched": false
+    },
+    {
+      "sequence": 5,
+      "viewer": 1,
+      "yaw": 0,
+      "http": 200,
+      "ms": 663.67,
+      "bytes": 17,
+      "matched": false
+    }
+  ]
+}

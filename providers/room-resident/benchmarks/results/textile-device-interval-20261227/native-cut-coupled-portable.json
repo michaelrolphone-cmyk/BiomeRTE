@@ -1,0 +1,540 @@
+{
+  "scope": "Actual cut fragments and independent legacy reference-metric sheets",
+  "results": [
+    {
+      "scenario": {
+        "reference": false
+      },
+      "errors": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0,
+        "force": 0,
+        "unresolvedJ": 0,
+        "workBoundJ": 0,
+        "substeps": 0,
+        "merges": 0
+      },
+      "report": {
+        "checked": true,
+        "substeps": 1,
+        "retries": 0,
+        "iterationRetries": 0,
+        "maxAcceptedSweeps": 6,
+        "workBoundJ": 0,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 0,
+        "unresolvedJ": 0,
+        "merges": 0,
+        "components": [
+          {
+            "ids": [
+              "original",
+              "child"
+            ],
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -1.5328272528349628e-33,
+            "workToleranceJ": 1e-8
+          }
+        ]
+      },
+      "contacts": [
+        {
+          "nodes": {},
+          "contacts": {}
+        },
+        {
+          "nodes": {},
+          "contacts": {}
+        }
+      ],
+      "dispatch": {
+        "attempts": 1,
+        "coupled": 1,
+        "fallbacks": 0,
+        "faults": 0
+      }
+    },
+    {
+      "scenario": {
+        "reference": true
+      },
+      "errors": {
+        "p": 1.871616185046523e-24,
+        "prev": 0,
+        "history": 1.9240710943902186e-24,
+        "membraneJ": 5.00579938682858e-41,
+        "bendingJ": 2.6163905911249807e-48,
+        "kineticJ": 3.757493984992888e-42,
+        "gravityJ": 0,
+        "totalJ": 0,
+        "force": 0,
+        "unresolvedJ": 5.381548811921878e-41,
+        "workBoundJ": 0,
+        "substeps": 0,
+        "merges": 0
+      },
+      "report": {
+        "checked": true,
+        "substeps": 1,
+        "retries": 0,
+        "iterationRetries": 0,
+        "maxAcceptedSweeps": 6,
+        "workBoundJ": 0,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 0,
+        "unresolvedJ": 2.8413248201860627e-33,
+        "merges": 0,
+        "components": [
+          {
+            "ids": [
+              "original",
+              "child"
+            ],
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 2.8413248201860627e-33,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": 2.8413248201860627e-33,
+            "workToleranceJ": 1e-8
+          }
+        ]
+      },
+      "contacts": [
+        {
+          "nodes": {},
+          "contacts": {}
+        },
+        {
+          "nodes": {},
+          "contacts": {}
+        }
+      ],
+      "dispatch": {
+        "attempts": 2,
+        "coupled": 2,
+        "fallbacks": 0,
+        "faults": 0
+      }
+    },
+    {
+      "scenario": {
+        "reference": false,
+        "approach": true
+      },
+      "errors": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0,
+        "force": 0,
+        "unresolvedJ": 0,
+        "workBoundJ": 0,
+        "substeps": 0,
+        "merges": 0
+      },
+      "report": {
+        "checked": true,
+        "substeps": 2,
+        "retries": 1,
+        "iterationRetries": 3,
+        "maxAcceptedSweeps": 12,
+        "workBoundJ": 0,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 0,
+        "unresolvedJ": 0,
+        "merges": 0,
+        "components": [
+          {
+            "ids": [
+              "original",
+              "child"
+            ],
+            "substeps": 2,
+            "iterationRetries": 3,
+            "retries": 1,
+            "maxAcceptedSweeps": 12,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -2.0832898184757565e-7,
+            "workToleranceJ": 1e-8
+          }
+        ]
+      },
+      "contacts": [
+        {
+          "nodes": {
+            "child": [
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              10,
+              8
+            ]
+          },
+          "contacts": {
+            "child": true
+          }
+        },
+        {
+          "nodes": {
+            "original": [
+              0,
+              3,
+              4,
+              5,
+              7,
+              9,
+              11,
+              12,
+              13
+            ]
+          },
+          "contacts": {
+            "original": true
+          }
+        }
+      ],
+      "dispatch": {
+        "attempts": 6,
+        "coupled": 6,
+        "fallbacks": 0,
+        "faults": 0
+      }
+    },
+    {
+      "scenario": {
+        "reference": true,
+        "approach": true
+      },
+      "errors": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0,
+        "force": 0,
+        "unresolvedJ": 0,
+        "workBoundJ": 0,
+        "substeps": 0,
+        "merges": 0
+      },
+      "report": {
+        "checked": true,
+        "substeps": 2,
+        "retries": 1,
+        "iterationRetries": 3,
+        "maxAcceptedSweeps": 12,
+        "workBoundJ": 0,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 0,
+        "unresolvedJ": 0,
+        "merges": 0,
+        "components": [
+          {
+            "ids": [
+              "original",
+              "child"
+            ],
+            "substeps": 2,
+            "iterationRetries": 3,
+            "retries": 1,
+            "maxAcceptedSweeps": 12,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -2.0834015585165855e-7,
+            "workToleranceJ": 1e-8
+          }
+        ]
+      },
+      "contacts": [
+        {
+          "nodes": {
+            "child": [
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20
+            ]
+          },
+          "contacts": {
+            "child": true
+          }
+        },
+        {
+          "nodes": {
+            "original": [
+              0,
+              3,
+              5,
+              7,
+              9,
+              10,
+              11,
+              12,
+              13
+            ]
+          },
+          "contacts": {
+            "original": true
+          }
+        }
+      ],
+      "dispatch": {
+        "attempts": 6,
+        "coupled": 6,
+        "fallbacks": 0,
+        "faults": 0
+      }
+    },
+    {
+      "scenario": {
+        "reference": false,
+        "separate": true
+      },
+      "errors": {
+        "p": 1.2924697071141057e-26,
+        "prev": 0,
+        "history": 0,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0,
+        "force": 0,
+        "unresolvedJ": 0,
+        "workBoundJ": 0,
+        "substeps": 0,
+        "merges": 0
+      },
+      "report": {
+        "checked": true,
+        "substeps": 1,
+        "retries": 0,
+        "iterationRetries": 0,
+        "maxAcceptedSweeps": 6,
+        "workBoundJ": 0,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 0,
+        "unresolvedJ": 0,
+        "merges": 0,
+        "components": [
+          {
+            "ids": [
+              "original",
+              "unrelated"
+            ],
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -0.0000017278683335190972,
+            "workToleranceJ": 1e-8
+          }
+        ]
+      },
+      "contacts": [
+        {
+          "nodes": {
+            "unrelated": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              0,
+              7,
+              14,
+              21
+            ]
+          },
+          "contacts": {
+            "unrelated": true
+          }
+        },
+        {
+          "nodes": {
+            "original": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              15,
+              9,
+              16,
+              10,
+              17,
+              11,
+              18,
+              12,
+              19,
+              13,
+              20,
+              14,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              21,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              28
+            ]
+          },
+          "contacts": {
+            "original": true
+          }
+        }
+      ],
+      "dispatch": {
+        "attempts": 1,
+        "coupled": 1,
+        "fallbacks": 0,
+        "faults": 0
+      }
+    },
+    {
+      "scenario": {
+        "reference": true,
+        "separate": true
+      },
+      "errors": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0,
+        "force": 0
+      },
+      "error": "Unresolved cloth energy",
+      "contacts": [
+        {
+          "nodes": {}
+        },
+        {
+          "nodes": {}
+        }
+      ],
+      "dispatch": {
+        "attempts": 182,
+        "coupled": 182,
+        "fallbacks": 0,
+        "faults": 0
+      }
+    }
+  ],
+  "device": {
+    "protocol": "variational-v2",
+    "device": "portable",
+    "precision": "binary64",
+    "uploads": 6,
+    "attempts": 198,
+    "deviceIntervals": 0,
+    "portableIntervals": 4,
+    "rollbacks": 91,
+    "fallbacks": 0,
+    "faults": 0,
+    "checkpointRebases": 0,
+    "provisionalSubsteps": 1,
+    "linkCount": 0,
+    "callBytes": 251120,
+    "replyBytes": 658504,
+    "peakBufferBytes": 735600,
+    "kernelMs": 776.3952899999998,
+    "boundaryMs": 891.9072549999999,
+    "setupMs": 48.920414999999934,
+    "contextSwitches": 2,
+    "nativeOuterAttempts": 8,
+    "nativeOuterSweeps": 2760,
+    "coupledAttempts": 198,
+    "nativeOuterProposals": 4,
+    "coupledOuterProposals": 4,
+    "residentContexts": 1,
+    "nativeOuterRejected": 4,
+    "deviceOuterSaves": 26,
+    "contextReleases": 1,
+    "deviceOuterRestores": 1
+  }
+}

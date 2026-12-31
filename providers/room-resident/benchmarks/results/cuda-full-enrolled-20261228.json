@@ -1,0 +1,3252 @@
+{
+  "hardware": {
+    "gpu": "RTX 2080 Ti",
+    "compute_capability": "7.5",
+    "driver": "595.91.07",
+    "nvcc": "12.8.93",
+    "lease_reused": true,
+    "primary_awake": false
+  },
+  "source": {
+    "initial": "7bb2b775202c7c8c28f6848639f49147b0332653",
+    "diagnostic": "46c697a9496081af7eb99093a8e324c6569e2638",
+    "capsule_overload_fix": "79576fd0192507ce2397d45f1e51d2933634e804",
+    "profile": "4b156808ab8049abf28fcee573d6f1d5a4e43aa6",
+    "parallel": "9105fe9f1aaaee0424bc3ab7d9ee62e3b7243c8b",
+    "loaded_fixture": "708b0c7fd3f9a05b933c86b11421bb7e10e75f04",
+    "controller_recovery": "2b6d821988062bca2dfccf4e5ca0110e4fe4aacd"
+  },
+  "initial": [
+    {
+      "fixture": "colocated-native",
+      "case": 0,
+      "fixture_sha256": "973949d95f4c2ffc6c715c5e4996e5f2a9c28a6cf7c693dc34cd79544ff92010",
+      "peak": {
+        "util": 0,
+        "vram": 167772160,
+        "node_rss": 107282432,
+        "cuda_rss": 113582080,
+        "cuda_vm": 5141131264,
+        "samples": 2
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 0.5365123990050051,
+      "trial_wall_s": 1.2987184039957356,
+      "binary": "c2287f8fc5fe89152c7f233df2dc30cd4de974a4911fa3033ac83a2b76479650",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual fixed colocated native worker protocol and independent reference, no WAN steps",
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 4,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 1,
+          "nativeOuterSweeps": 24,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        }
+      }
+    },
+    {
+      "fixture": "colocated-native",
+      "case": 1,
+      "fixture_sha256": "973949d95f4c2ffc6c715c5e4996e5f2a9c28a6cf7c693dc34cd79544ff92010",
+      "peak": {
+        "util": 0,
+        "vram": 167772160,
+        "node_rss": 108519424,
+        "cuda_rss": 113483776,
+        "cuda_vm": 5141131264,
+        "samples": 2
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 0.45715349100646563,
+      "trial_wall_s": 1.2201476070040371,
+      "binary": "c2287f8fc5fe89152c7f233df2dc30cd4de974a4911fa3033ac83a2b76479650",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual fixed colocated native worker protocol and independent reference, no WAN steps",
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 4,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 1,
+          "nativeOuterSweeps": 24,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        }
+      }
+    },
+    {
+      "fixture": "colocated-native",
+      "case": 2,
+      "fixture_sha256": "973949d95f4c2ffc6c715c5e4996e5f2a9c28a6cf7c693dc34cd79544ff92010",
+      "peak": {
+        "util": 9,
+        "vram": 167772160,
+        "node_rss": 125026304,
+        "cuda_rss": 113295360,
+        "cuda_vm": 5141131264,
+        "samples": 2
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 0.6128461570042418,
+      "trial_wall_s": 1.3874891990126343,
+      "binary": "c2287f8fc5fe89152c7f233df2dc30cd4de974a4911fa3033ac83a2b76479650",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual fixed colocated native worker protocol and independent reference, no WAN steps",
+        "fineHistoryError": 0,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 4,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 1,
+          "nativeOuterSweeps": 24,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        }
+      }
+    },
+    {
+      "fixture": "coupled",
+      "case": null,
+      "error": "node:internal/modules/run_main:107\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: {\"outer\":0,\"attempts\":0,\"fallbacks\":1,\"faults\":1,\"error\":\"Disconnected accelerator\"}\n\n1 !== 0\n\n    at file:///tmp/biome-cuda-benchmark-a29e6b3718f54d99816c747a877b4de0/benchmarks/device-coupled.mjs:55:9 {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: 1,\n  expected: 0,\n  operator: 'strictEqual',\n  diff: 'simple'\n}\n\nNode.js v24.22.2\n"
+    },
+    {
+      "fixture": "cross-clock",
+      "case": null,
+      "fixture_sha256": "fa77abbd708febf6d90dfcf27a199282b668665157ecd5214239cdbb856110a8",
+      "peak": {
+        "util": 14,
+        "vram": 167772160,
+        "node_rss": 116961280,
+        "cuda_rss": 113242112,
+        "cuda_vm": 5141131264,
+        "samples": 3
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 0.8822715189890005,
+      "trial_wall_s": 1.6597388340014732,
+      "binary": "c2287f8fc5fe89152c7f233df2dc30cd4de974a4911fa3033ac83a2b76479650",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual original cross-clock contact-only exchange, no elapsed physical time, rejected writeback restores both owners",
+        "stats": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 3,
+          "attempts": 0,
+          "deviceIntervals": 0,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "checkpointRebases": 0,
+          "provisionalSubsteps": 0,
+          "linkCount": 0,
+          "callBytes": 156672,
+          "replyBytes": 47256,
+          "peakBufferBytes": 0,
+          "kernelMs": 0,
+          "boundaryMs": 485.1706790000002,
+          "setupMs": 335.99255900000014,
+          "contextSwitches": 1,
+          "nativeContactOrderInitializations": 9,
+          "nativeCrossClockCandidates": 3
+        }
+      }
+    },
+    {
+      "fixture": "enrolled-packet",
+      "case": 0,
+      "error": "CUDA helper exited during accounting"
+    },
+    {
+      "fixture": "enrolled-packet",
+      "case": 1,
+      "error": "CUDA helper exited before accounting"
+    },
+    {
+      "fixture": "fresh-order",
+      "case": null,
+      "fixture_sha256": "2ff940c971d4f82685a50092cba933ca7180f2188bafd5f3568e2c30bd8bea65",
+      "peak": {
+        "util": 0,
+        "vram": 167772160,
+        "node_rss": 93376512,
+        "cuda_rss": 113631232,
+        "cuda_vm": 5141131264,
+        "samples": 2
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 0.6382175589969847,
+      "trial_wall_s": 1.5727700969873695,
+      "binary": "c2287f8fc5fe89152c7f233df2dc30cd4de974a4911fa3033ac83a2b76479650",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Fresh exact first-contact V8 metadata on native numerical geometry, no physical CPU preparation",
+        "device": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 3,
+          "attempts": 6,
+          "deviceIntervals": 6,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "checkpointRebases": 0,
+          "provisionalSubsteps": 0,
+          "linkCount": 0,
+          "callBytes": 31224,
+          "replyBytes": 15840,
+          "peakBufferBytes": 164344,
+          "kernelMs": 26.565056324005127,
+          "boundaryMs": 358.87827899999996,
+          "setupMs": 316.70192199999997,
+          "contextSwitches": 3,
+          "nativeContactOrderInitializations": 4,
+          "nativeObservationCompactions": 8,
+          "nativeOuterAttempts": 6,
+          "nativeOuterSweeps": 36,
+          "nativeOuterProposals": 6,
+          "residentContexts": 1,
+          "coupledAttempts": 2,
+          "coupledOuterProposals": 2,
+          "contextReleases": 2
+        }
+      }
+    },
+    {
+      "fixture": "occupancy",
+      "case": null,
+      "fixture_sha256": "987c450fc0aed0f8f800ffcf18d449d2994c82a293a74eb4107cec8a7957f1c7",
+      "peak": {
+        "util": 0,
+        "vram": 167772160,
+        "node_rss": 127295488,
+        "cuda_rss": 113348608,
+        "cuda_vm": 5141131264,
+        "samples": 2
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 0.6734682809910737,
+      "trial_wall_s": 1.4601446100132307,
+      "binary": "c2287f8fc5fe89152c7f233df2dc30cd4de974a4911fa3033ac83a2b76479650",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual original sampled arm occupancy grid, trial/external projection",
+        "stats": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 7,
+          "attempts": 8,
+          "deviceIntervals": 8,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "checkpointRebases": 0,
+          "provisionalSubsteps": 0,
+          "linkCount": 0,
+          "callBytes": 182535,
+          "replyBytes": 16384,
+          "peakBufferBytes": 113021,
+          "kernelMs": 20.595136165618896,
+          "boundaryMs": 276.352432,
+          "setupMs": 238.9322049999999,
+          "contextSwitches": 1,
+          "occupancyUploads": 7,
+          "occupancyReuses": 1,
+          "nativeObservationCompactions": 8,
+          "nativeOuterAttempts": 8,
+          "nativeOuterSweeps": 48,
+          "nativeOuterProposals": 8,
+          "residentContexts": 1
+        }
+      }
+    },
+    {
+      "fixture": "outer",
+      "case": null,
+      "error": "CUDA helper exited before accounting"
+    },
+    {
+      "fixture": "skin",
+      "case": 4,
+      "fixture_sha256": "67e6cebf079d82323093fe1111f140ffe8da4f6d60099e75ba5f8c00050e10c8",
+      "peak": {
+        "util": 0,
+        "vram": 167772160,
+        "node_rss": 111374336,
+        "cuda_rss": 113520640,
+        "cuda_vm": 5141131264,
+        "samples": 2
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 0.5239172970032087,
+      "trial_wall_s": 1.2716852970042964,
+      "binary": "c2287f8fc5fe89152c7f233df2dc30cd4de974a4911fa3033ac83a2b76479650",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual bidirectional moving skin contact, signed closed body and unsigned equivalent, through stepCloth",
+        "device": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 1,
+          "attempts": 4,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "checkpointRebases": 0,
+          "provisionalSubsteps": 0,
+          "linkCount": 0,
+          "callBytes": 17708,
+          "replyBytes": 2904,
+          "peakBufferBytes": 284588,
+          "kernelMs": 20.076575994491577,
+          "boundaryMs": 289.192534,
+          "setupMs": 261.335869,
+          "contextSwitches": 1,
+          "skinTopologyUploads": 1,
+          "skinNumericUpdates": 0,
+          "skinResidentReuses": 0,
+          "skinSharedReuses": 0,
+          "nativeObservationCompactions": 4,
+          "nativeOuterAttempts": 1,
+          "nativeOuterSweeps": 24,
+          "nativeOuterProposals": 1,
+          "residentContexts": 1
+        }
+      }
+    },
+    {
+      "fixture": "skin",
+      "case": 5,
+      "fixture_sha256": "67e6cebf079d82323093fe1111f140ffe8da4f6d60099e75ba5f8c00050e10c8",
+      "peak": {
+        "util": 0,
+        "vram": 167772160,
+        "node_rss": 112848896,
+        "cuda_rss": 113569792,
+        "cuda_vm": 5141131264,
+        "samples": 2
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 0.4806104460003553,
+      "trial_wall_s": 1.29495342100563,
+      "binary": "c2287f8fc5fe89152c7f233df2dc30cd4de974a4911fa3033ac83a2b76479650",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual bidirectional moving skin contact, signed closed body and unsigned equivalent, through stepCloth",
+        "device": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 1,
+          "attempts": 4,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "checkpointRebases": 0,
+          "provisionalSubsteps": 0,
+          "linkCount": 0,
+          "callBytes": 17708,
+          "replyBytes": 2904,
+          "peakBufferBytes": 284588,
+          "kernelMs": 21.776927590370178,
+          "boundaryMs": 221.713929,
+          "setupMs": 191.657805,
+          "contextSwitches": 1,
+          "skinTopologyUploads": 1,
+          "skinNumericUpdates": 0,
+          "skinResidentReuses": 0,
+          "skinSharedReuses": 0,
+          "nativeObservationCompactions": 4,
+          "nativeOuterAttempts": 1,
+          "nativeOuterSweeps": 24,
+          "nativeOuterProposals": 1,
+          "residentContexts": 1
+        }
+      }
+    }
+  ],
+  "diagnostic": [
+    {
+      "fixture": "coupled",
+      "case": null,
+      "error": "node:internal/modules/run_main:107\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: {\"outer\":0,\"attempts\":0,\"fallbacks\":1,\"faults\":1,\"error\":\"Disconnected accelerator\"}\n\n1 !== 0\n\n    at file:///tmp/biome-cuda-benchmark-a29e6b3718f54d99816c747a877b4de0/benchmarks/device-coupled.mjs:55:9 {\n  generatedMessage: false,\n  code: 'ERR_ASSERTION',\n  actual: 1,\n  expected: 0,\n  operator: 'strictEqual',\n  diff: 'simple'\n}\n\nNode.js v24.22.2\n; CUDA exit=None; Node exit=1; peak={\"cuda_rss\": 85983232, \"cuda_vm\": 4839636992, \"node_rss\": 103698432, \"samples\": 1, \"util\": 0, \"vram\": 167772160}; CUDA native diagnostic: kCapsules: an illegal memory access was encountered; Node diagnostic: node:internal/modules/run_main:107\n    triggerUncaughtException(\n    ^\n\nAssertionError [ERR_ASSERTION]: {\"outer\":0,\"attempts\":0,\"fallbacks\":1,\"faults\":1,\"error\":\"Disconnected accelerator\"}\n\n1 !== 0\n\n    at file:///tmp/biome-cuda-benchmark-a29e6b3718f54d99816c747a877b4de0/benchmarks/device-coupled.mjs:5"
+    },
+    {
+      "fixture": "enrolled-packet",
+      "case": 0,
+      "error": "CUDA helper exited before accounting; CUDA exit=1; Node exit=None; peak={\"cuda_rss\": 161107968, \"cuda_vm\": 5390000128, \"node_rss\": 1790414848, \"samples\": 35, \"util\": 16, \"vram\": 379584512}; CUDA native diagnostic: kCapsules: an illegal memory access was encountered; Node diagnostic: ; Node output tail: "
+    },
+    {
+      "fixture": "outer",
+      "case": null,
+      "error": "CUDA helper exited before accounting; CUDA exit=1; Node exit=None; peak={\"cuda_rss\": 118378496, \"cuda_vm\": 5143678976, \"node_rss\": 125685760, \"samples\": 2, \"util\": 0, \"vram\": 167772160}; CUDA native diagnostic: kCapsules: an illegal memory access was encountered; Node diagnostic: ; Node output tail: "
+    }
+  ],
+  "fixed": [
+    {
+      "fixture": "coupled",
+      "case": null,
+      "fixture_sha256": "29f507cd73b10be7423b09b53632c953839c2dda0ec60cd84ac2b32fba8cab61",
+      "peak": {
+        "util": 1,
+        "vram": 167772160,
+        "node_rss": 109527040,
+        "cuda_rss": 119230464,
+        "cuda_vm": 5143699456,
+        "samples": 3
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 1.0224186220002593,
+      "trial_wall_s": 1.8198706199909793,
+      "binary": "60acf6da2f7498a87e23d35e919181ea81939c98627827207c4733268ed959e7",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Two real separate constitutive articles with coupled CCD, loaded seam, bounded grip, signed skin and actual moving hand capsule",
+        "device": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 7,
+          "attempts": 14,
+          "deviceIntervals": 6,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "checkpointRebases": 0,
+          "provisionalSubsteps": 2,
+          "linkCount": 21,
+          "callBytes": 64232,
+          "replyBytes": 18848,
+          "peakBufferBytes": 403160,
+          "kernelMs": 207.65190207958221,
+          "boundaryMs": 627.3368790000003,
+          "setupMs": 385.36463300000025,
+          "contextSwitches": 4,
+          "nativeObservationCompactions": 26,
+          "nativeOuterAttempts": 8,
+          "nativeOuterSweeps": 84,
+          "coupledAttempts": 12,
+          "nativeOuterProposals": 8,
+          "coupledOuterProposals": 6,
+          "residentContexts": 1,
+          "skinTopologyUploads": 3,
+          "skinNumericUpdates": 0,
+          "skinResidentReuses": 0,
+          "skinSharedReuses": 3,
+          "contextReleases": 3
+        }
+      }
+    },
+    {
+      "fixture": "enrolled-packet",
+      "case": 0,
+      "fixture_sha256": "f7bffdbdf0c2948a3350069322dcaad11b1db8ef47a3cf21d0ce9dbfe1ffd163",
+      "peak": {
+        "util": 100,
+        "vram": 442499072,
+        "node_rss": 1853005824,
+        "cuda_rss": 160075776,
+        "cuda_vm": 5390041088,
+        "samples": 44
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 15.552062666989514,
+      "trial_wall_s": 16.41893247400003,
+      "binary": "60acf6da2f7498a87e23d35e919181ea81939c98627827207c4733268ed959e7",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 0,
+        "packetSha256": "ba3bfaaf6a078aa5e34d619e48cbd3e3e640123a69576a7e98500bc70e3e8d42",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 9135.482896,
+        "positionErrorM": 0,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 0,
+              "maxM": 0
+            },
+            "cloth": {
+              "count": 0,
+              "maxM": 0
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2
+        }
+      }
+    },
+    {
+      "fixture": "enrolled-packet",
+      "case": 1,
+      "fixture_sha256": "f7bffdbdf0c2948a3350069322dcaad11b1db8ef47a3cf21d0ce9dbfe1ffd163",
+      "peak": {
+        "util": 100,
+        "vram": 574619648,
+        "node_rss": 1671811072,
+        "cuda_rss": 158363648,
+        "cuda_vm": 5563355136,
+        "samples": 57
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 20.038819551002234,
+      "trial_wall_s": 20.801163757991162,
+      "binary": "60acf6da2f7498a87e23d35e919181ea81939c98627827207c4733268ed959e7",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 1,
+        "packetSha256": "72379b231da25d3364dd2861bea923f91a46199675d9fc6be02bd916bcda8065",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 14469.095689000002,
+        "positionErrorM": 0,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 0,
+              "maxM": 0
+            },
+            "cloth": {
+              "count": 8,
+              "maxM": 9.273613554914954e-09
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2
+        }
+      }
+    },
+    {
+      "fixture": "outer",
+      "case": null,
+      "fixture_sha256": "da2c2cf5b10733a5c62bdf935004ef24695b019383e635bb6c447c44548219e6",
+      "peak": {
+        "util": 49,
+        "vram": 167772160,
+        "node_rss": 125079552,
+        "cuda_rss": 118566912,
+        "cuda_vm": 5143699456,
+        "samples": 6
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 1.8867768549971515,
+      "trial_wall_s": 2.6589246149960672,
+      "binary": "60acf6da2f7498a87e23d35e919181ea81939c98627827207c4733268ed959e7",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Four accepted adaptive physical substeps with actual static support contact, complete native outer work and retry custody",
+        "device": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 3,
+          "attempts": 58,
+          "deviceIntervals": 24,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "checkpointRebases": 0,
+          "provisionalSubsteps": 3,
+          "linkCount": 0,
+          "callBytes": 141692,
+          "replyBytes": 289696,
+          "peakBufferBytes": 1041756,
+          "kernelMs": 960.9368623495102,
+          "boundaryMs": 1198.4501989999999,
+          "setupMs": 179.438501,
+          "contextSwitches": 2,
+          "deviceOuterSaves": 4,
+          "residentContexts": 1,
+          "nativeObservationCompactions": 35,
+          "nativeOuterAttempts": 23,
+          "nativeOuterSweeps": 480,
+          "nativeOuterProposals": 23,
+          "contextReleases": 1
+        }
+      }
+    }
+  ],
+  "baseline_unprofiled": [
+    {
+      "fixture": "enrolled-packet",
+      "case": 0,
+      "fixture_sha256": "608f81d30c0f385c2ca8b455e8c551930cc603eb5063b1400563eb9f01174768",
+      "peak": {
+        "util": 100,
+        "vram": 442499072,
+        "node_rss": 1829957632,
+        "cuda_rss": 154415104,
+        "cuda_vm": 5385035776,
+        "samples": 44
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 15.603935538994847,
+      "trial_wall_s": 16.343172378998133,
+      "binary": "899a52cb5e36b5ceeccc483b0739827af24f76fdf78e085cc51661c6332a6615",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 0,
+        "packetSha256": "ba3bfaaf6a078aa5e34d619e48cbd3e3e640123a69576a7e98500bc70e3e8d42",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 9688.987003,
+        "packetDecodeMs": 786.525011,
+        "assetSerializationMs": 595.4885869999999,
+        "sessionInitMs": 2554.613326,
+        "independentVerificationMs": 1235.5136519999996,
+        "commitMs": 149.47871900000064,
+        "profile": null,
+        "positionErrorM": 0,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 0,
+              "maxM": 0
+            },
+            "cloth": {
+              "count": 0,
+              "maxM": 0
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2
+        }
+      }
+    },
+    {
+      "fixture": "enrolled-packet",
+      "case": 1,
+      "fixture_sha256": "608f81d30c0f385c2ca8b455e8c551930cc603eb5063b1400563eb9f01174768",
+      "peak": {
+        "util": 100,
+        "vram": 574619648,
+        "node_rss": 1664163840,
+        "cuda_rss": 154341376,
+        "cuda_vm": 5558345728,
+        "samples": 52
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 18.30056465299276,
+      "trial_wall_s": 19.142285658992478,
+      "binary": "899a52cb5e36b5ceeccc483b0739827af24f76fdf78e085cc51661c6332a6615",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 1,
+        "packetSha256": "72379b231da25d3364dd2861bea923f91a46199675d9fc6be02bd916bcda8065",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 13410.972177,
+        "packetDecodeMs": 602.071865,
+        "assetSerializationMs": 444.854472,
+        "sessionInitMs": 1743.44038,
+        "independentVerificationMs": 1294.0380750000004,
+        "commitMs": 168.09793600000194,
+        "profile": null,
+        "positionErrorM": 0,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 0,
+              "maxM": 0
+            },
+            "cloth": {
+              "count": 8,
+              "maxM": 9.273613554914954e-09
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2
+        }
+      }
+    }
+  ],
+  "baseline_profiled": [
+    {
+      "fixture": "enrolled-packet",
+      "case": 0,
+      "fixture_sha256": "608f81d30c0f385c2ca8b455e8c551930cc603eb5063b1400563eb9f01174768",
+      "peak": {
+        "util": 100,
+        "vram": 442499072,
+        "node_rss": 1995096064,
+        "cuda_rss": 156454912,
+        "cuda_vm": 5385240576,
+        "samples": 44
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 15.482438224004,
+      "trial_wall_s": 16.388436241002637,
+      "binary": "899a52cb5e36b5ceeccc483b0739827af24f76fdf78e085cc51661c6332a6615",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 0,
+        "packetSha256": "ba3bfaaf6a078aa5e34d619e48cbd3e3e640123a69576a7e98500bc70e3e8d42",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 9363.839466,
+        "packetDecodeMs": 695.266772,
+        "assetSerializationMs": 521.290781,
+        "sessionInitMs": 2100.995453,
+        "independentVerificationMs": 1636.9672050000008,
+        "commitMs": 172.898185,
+        "profile": {
+          "scope": "CUDA events; nested categories inclusive, no per-sweep synchronization",
+          "kernels": [
+            {
+              "phase": "setup",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 23.00800085067749,
+              "hostInclusiveMs": 23.075711
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 159.600701212883,
+              "hostInclusiveMs": 159.700978
+            },
+            {
+              "phase": "upload",
+              "calls": 60,
+              "bytes": 57364952,
+              "deviceMs": 11.893952150363475,
+              "hostInclusiveMs": 12.195098999999999
+            },
+            {
+              "phase": "download",
+              "calls": 37,
+              "bytes": 2346676,
+              "deviceMs": 1.3853439857484773,
+              "hostInclusiveMs": 6.389313
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 68,
+              "bytes": 15495536,
+              "deviceMs": 0.8050880029331893,
+              "hostInclusiveMs": 1.003801
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.4957440048456192,
+              "hostInclusiveMs": 0.36625399999999997
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 26.046751856803894,
+              "hostInclusiveMs": 0.21356200000000003
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 0.9267840012907982,
+              "hostInclusiveMs": 0.830309
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 9.048128068447113,
+              "hostInclusiveMs": 0.324105
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.968768075108528,
+              "hostInclusiveMs": 1.404656
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 579.2180767059326,
+              "hostInclusiveMs": 0.484006
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 1440.1045853001997,
+              "hostInclusiveMs": 0.259694
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.038719950709492,
+              "hostInclusiveMs": 0.146942
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.05641600023955107,
+              "hostInclusiveMs": 0.11906100000000003
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 8.7324800491333,
+              "hostInclusiveMs": 0.135442
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.12982400134205818,
+              "hostInclusiveMs": 0.130072
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.9759039282798767,
+              "hostInclusiveMs": 0.04592
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.9337279945611954,
+              "hostInclusiveMs": 0.941581
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 34.38876897096634,
+              "hostInclusiveMs": 34.370729
+            }
+          ],
+          "cooperativeDescent": [
+            {
+              "phase": "gradientGather",
+              "clockCycles": 2388890,
+              "fraction": 0.0523890162477465
+            },
+            {
+              "phase": "initialEnergyReduction",
+              "clockCycles": 22490096,
+              "fraction": 0.49321400514773744
+            },
+            {
+              "phase": "linePropose",
+              "clockCycles": 45592,
+              "fraction": 0.0009998451283932113
+            },
+            {
+              "phase": "lineFaceHinge",
+              "clockCycles": 1055916,
+              "fraction": 0.023156528965442316
+            },
+            {
+              "phase": "lineEnergyReduction",
+              "clockCycles": 19618568,
+              "fraction": 0.4302406045106805
+            }
+          ],
+          "stats": {
+            "protocol": "variational-v2",
+            "device": "cuda",
+            "precision": "binary64",
+            "uploads": 2,
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 1,
+            "linkCount": 192,
+            "callBytes": 54617940,
+            "replyBytes": 2247480,
+            "peakBufferBytes": 245262316,
+            "kernelMs": 2075.3062286376953,
+            "boundaryMs": 4975.5769070000015,
+            "setupMs": 400.6829740000003,
+            "contextSwitches": 2,
+            "skinTopologyUploads": 1,
+            "skinNumericUpdates": 0,
+            "skinResidentReuses": 0,
+            "skinSharedReuses": 1,
+            "fineTrials": 2,
+            "fineTopologyUploads": 2,
+            "nativeObservationCompactions": 2,
+            "nativeOuterAttempts": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterProposals": 2,
+            "fineReadbacks": 2,
+            "residentContexts": 2
+          }
+        },
+        "positionErrorM": 0,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 0,
+              "maxM": 0
+            },
+            "cloth": {
+              "count": 0,
+              "maxM": 0
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2
+        }
+      }
+    },
+    {
+      "fixture": "enrolled-packet",
+      "case": 1,
+      "fixture_sha256": "608f81d30c0f385c2ca8b455e8c551930cc603eb5063b1400563eb9f01174768",
+      "peak": {
+        "util": 100,
+        "vram": 574619648,
+        "node_rss": 1666183168,
+        "cuda_rss": 154402816,
+        "cuda_vm": 5558517760,
+        "samples": 59
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 20.96631226800673,
+      "trial_wall_s": 21.806470202995115,
+      "binary": "899a52cb5e36b5ceeccc483b0739827af24f76fdf78e085cc51661c6332a6615",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 1,
+        "packetSha256": "72379b231da25d3364dd2861bea923f91a46199675d9fc6be02bd916bcda8065",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 13947.716574,
+        "packetDecodeMs": 621.27656,
+        "assetSerializationMs": 508.7382000000001,
+        "sessionInitMs": 2338.5929080000005,
+        "independentVerificationMs": 1837.141859000003,
+        "commitMs": 197.07645800000319,
+        "profile": {
+          "scope": "CUDA events; nested categories inclusive, no per-sweep synchronization",
+          "kernels": [
+            {
+              "phase": "setup",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 63.03516674041748,
+              "hostInclusiveMs": 63.12550400000001
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 208.96301066875458,
+              "hostInclusiveMs": 209.01711899999998
+            },
+            {
+              "phase": "upload",
+              "calls": 55,
+              "bytes": 61602092,
+              "deviceMs": 13.044928115559742,
+              "hostInclusiveMs": 13.427906000000004
+            },
+            {
+              "phase": "download",
+              "calls": 34,
+              "bytes": 2697212,
+              "deviceMs": 1.4224640054162592,
+              "hostInclusiveMs": 9.717154
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 59,
+              "bytes": 14181872,
+              "deviceMs": 0.714975995477289,
+              "hostInclusiveMs": 0.8306439999999998
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.7164479792118073,
+              "hostInclusiveMs": 0.37702399999999997
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 49.547488152980804,
+              "hostInclusiveMs": 0.261613
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.6737280040979385,
+              "hostInclusiveMs": 0.8634299999999999
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 805.0280891954899,
+              "hostInclusiveMs": 0.3019029999999999
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.672159969806671,
+              "hostInclusiveMs": 1.4772370000000001
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 589.6486148834229,
+              "hostInclusiveMs": 0.474464
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3021.304722951725,
+              "hostInclusiveMs": 0.24033199999999996
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.291263998369686,
+              "hostInclusiveMs": 0.13812299999999997
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.054687999887391925,
+              "hostInclusiveMs": 0.118281
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 1.6691839789273217,
+              "hostInclusiveMs": 0.10863099999999999
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.19593600556254387,
+              "hostInclusiveMs": 0.115102
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 5.262208104133606,
+              "hostInclusiveMs": 0.04617
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.7477440237998962,
+              "hostInclusiveMs": 0.76325
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 998.7849346995354,
+              "hostInclusiveMs": 998.7904030000001
+            }
+          ],
+          "cooperativeDescent": [
+            {
+              "phase": "gradientGather",
+              "clockCycles": 4273761,
+              "fraction": 0.04947885055059182
+            },
+            {
+              "phase": "initialEnergyReduction",
+              "clockCycles": 42705429,
+              "fraction": 0.4944159346275821
+            },
+            {
+              "phase": "linePropose",
+              "clockCycles": 55030,
+              "fraction": 0.0006371018748589516
+            },
+            {
+              "phase": "lineFaceHinge",
+              "clockCycles": 1802369,
+              "fraction": 0.020866666710660616
+            },
+            {
+              "phase": "lineEnergyReduction",
+              "clockCycles": 37538922,
+              "fraction": 0.4346014462363065
+            }
+          ],
+          "stats": {
+            "protocol": "variational-v2",
+            "device": "cuda",
+            "precision": "binary64",
+            "uploads": 2,
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 1,
+            "linkCount": 192,
+            "callBytes": 58921736,
+            "replyBytes": 2563372,
+            "peakBufferBytes": 360756900,
+            "kernelMs": 4483.833694458008,
+            "boundaryMs": 8744.74813,
+            "setupMs": 781.3412800000006,
+            "contextSwitches": 2,
+            "skinTopologyUploads": 1,
+            "skinNumericUpdates": 0,
+            "skinResidentReuses": 0,
+            "skinSharedReuses": 1,
+            "fineTrials": 1,
+            "fineTopologyUploads": 1,
+            "nativeObservationCompactions": 2,
+            "nativeOuterAttempts": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterProposals": 2,
+            "fineReadbacks": 1,
+            "residentContexts": 2
+          }
+        },
+        "positionErrorM": 0,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 0,
+              "maxM": 0
+            },
+            "cloth": {
+              "count": 8,
+              "maxM": 9.273613554914954e-09
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2
+        }
+      }
+    }
+  ],
+  "parallel_unprofiled": [
+    {
+      "fixture": "capsule",
+      "case": null,
+      "fixture_sha256": "c4ce3d834fda612e23ff7abf0af8f13373da926ab877b5a00c2f0f482766fdab",
+      "peak": {
+        "util": 62,
+        "vram": 167772160,
+        "node_rss": 115572736,
+        "cuda_rss": 114200576,
+        "cuda_vm": 5141393408,
+        "samples": 5
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 1.5488327400089474,
+      "trial_wall_s": 2.316069181993953,
+      "binary": "cd5c78d5d3d01ef1ee42c8e94888dbf52b71fe33da052ec233ce246516edaf2e",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual native swept capsule, bounded grip, release via stepCloth",
+        "device": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 2,
+          "attempts": 289,
+          "deviceIntervals": 6,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "checkpointRebases": 0,
+          "provisionalSubsteps": 0,
+          "linkCount": 179,
+          "callBytes": 35576,
+          "replyBytes": 20852,
+          "peakBufferBytes": 246276,
+          "kernelMs": 675.8073605298996,
+          "boundaryMs": 899.87623,
+          "setupMs": 186.34827600000006,
+          "contextSwitches": 1,
+          "nativeObservationCompactions": 105,
+          "nativeOuterAttempts": 6,
+          "nativeOuterSweeps": 2448,
+          "nativeOuterProposals": 6,
+          "residentContexts": 1
+        }
+      }
+    },
+    {
+      "fixture": "coupled",
+      "case": null,
+      "fixture_sha256": "29f507cd73b10be7423b09b53632c953839c2dda0ec60cd84ac2b32fba8cab61",
+      "peak": {
+        "util": 0,
+        "vram": 167772160,
+        "node_rss": 107622400,
+        "cuda_rss": 115064832,
+        "cuda_vm": 5141393408,
+        "samples": 3
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 0.7422016219934449,
+      "trial_wall_s": 1.4959502879937645,
+      "binary": "cd5c78d5d3d01ef1ee42c8e94888dbf52b71fe33da052ec233ce246516edaf2e",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Two real separate constitutive articles with coupled CCD, loaded seam, bounded grip, signed skin and actual moving hand capsule",
+        "device": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 7,
+          "attempts": 14,
+          "deviceIntervals": 6,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "checkpointRebases": 0,
+          "provisionalSubsteps": 2,
+          "linkCount": 21,
+          "callBytes": 64232,
+          "replyBytes": 18848,
+          "peakBufferBytes": 535616,
+          "kernelMs": 170.2210555076599,
+          "boundaryMs": 360.77908200000013,
+          "setupMs": 167.28338500000004,
+          "contextSwitches": 4,
+          "nativeObservationCompactions": 26,
+          "nativeOuterAttempts": 8,
+          "nativeOuterSweeps": 84,
+          "coupledAttempts": 12,
+          "nativeOuterProposals": 8,
+          "coupledOuterProposals": 6,
+          "residentContexts": 1,
+          "skinTopologyUploads": 3,
+          "skinNumericUpdates": 0,
+          "skinResidentReuses": 0,
+          "skinSharedReuses": 3,
+          "contextReleases": 3
+        }
+      }
+    },
+    {
+      "fixture": "enrolled-packet",
+      "case": 0,
+      "fixture_sha256": "608f81d30c0f385c2ca8b455e8c551930cc603eb5063b1400563eb9f01174768",
+      "peak": {
+        "util": 49,
+        "vram": 478150656,
+        "node_rss": 1702883328,
+        "cuda_rss": 154619904,
+        "cuda_vm": 5419421696,
+        "samples": 44
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 15.406071359000634,
+      "trial_wall_s": 16.217040009985794,
+      "binary": "cd5c78d5d3d01ef1ee42c8e94888dbf52b71fe33da052ec233ce246516edaf2e",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 0,
+        "packetSha256": "ba3bfaaf6a078aa5e34d619e48cbd3e3e640123a69576a7e98500bc70e3e8d42",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 9608.246417,
+        "packetDecodeMs": 695.153501,
+        "assetSerializationMs": 559.3475269999999,
+        "sessionInitMs": 2207.081375,
+        "independentVerificationMs": 1483.8790289999997,
+        "commitMs": 156.0188450000005,
+        "profile": null,
+        "positionErrorM": 0,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 0,
+              "maxM": 0
+            },
+            "cloth": {
+              "count": 0,
+              "maxM": 0
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2
+        }
+      }
+    },
+    {
+      "fixture": "enrolled-packet",
+      "case": 1,
+      "fixture_sha256": "608f81d30c0f385c2ca8b455e8c551930cc603eb5063b1400563eb9f01174768",
+      "peak": {
+        "util": 100,
+        "vram": 650117120,
+        "node_rss": 1663549440,
+        "cuda_rss": 154566656,
+        "cuda_vm": 5626253312,
+        "samples": 46
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 16.198758534999797,
+      "trial_wall_s": 16.99266921900562,
+      "binary": "cd5c78d5d3d01ef1ee42c8e94888dbf52b71fe33da052ec233ce246516edaf2e",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 1,
+        "packetSha256": "72379b231da25d3364dd2861bea923f91a46199675d9fc6be02bd916bcda8065",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 10518.949904,
+        "packetDecodeMs": 610.8442170000001,
+        "assetSerializationMs": 507.6264850000001,
+        "sessionInitMs": 2442.25197,
+        "independentVerificationMs": 1285.3381829999998,
+        "commitMs": 162.34771399999954,
+        "profile": null,
+        "positionErrorM": 0,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 0,
+              "maxM": 0
+            },
+            "cloth": {
+              "count": 8,
+              "maxM": 9.273613554914954e-09
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2
+        }
+      }
+    }
+  ],
+  "parallel_profiled": [
+    {
+      "fixture": "enrolled-packet",
+      "case": 0,
+      "fixture_sha256": "608f81d30c0f385c2ca8b455e8c551930cc603eb5063b1400563eb9f01174768",
+      "peak": {
+        "util": 48,
+        "vram": 478150656,
+        "node_rss": 1695789056,
+        "cuda_rss": 155598848,
+        "cuda_vm": 5419761664,
+        "samples": 39
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 13.458619516008184,
+      "trial_wall_s": 14.28639952899539,
+      "binary": "cd5c78d5d3d01ef1ee42c8e94888dbf52b71fe33da052ec233ce246516edaf2e",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 0,
+        "packetSha256": "ba3bfaaf6a078aa5e34d619e48cbd3e3e640123a69576a7e98500bc70e3e8d42",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 7813.919749,
+        "packetDecodeMs": 653.4723879999999,
+        "assetSerializationMs": 615.0486249999999,
+        "sessionInitMs": 2251.230578,
+        "independentVerificationMs": 1182.0673429999988,
+        "commitMs": 157.31483200000002,
+        "profile": {
+          "scope": "CUDA events; nested categories inclusive, no per-sweep synchronization",
+          "kernels": [
+            {
+              "phase": "setup",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 43.425185203552246,
+              "hostInclusiveMs": 43.494
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 203.39081287384033,
+              "hostInclusiveMs": 203.51126100000002
+            },
+            {
+              "phase": "upload",
+              "calls": 60,
+              "bytes": 57364952,
+              "deviceMs": 12.894911993760616,
+              "hostInclusiveMs": 13.314411000000003
+            },
+            {
+              "phase": "download",
+              "calls": 37,
+              "bytes": 2346676,
+              "deviceMs": 1.640192006365396,
+              "hostInclusiveMs": 6.351486999999999
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 68,
+              "bytes": 15495536,
+              "deviceMs": 0.9908479964360595,
+              "hostInclusiveMs": 1.190193
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.5676159858703613,
+              "hostInclusiveMs": 0.48026599999999997
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 25.887968063354492,
+              "hostInclusiveMs": 0.24545099999999995
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 0.9180160015821457,
+              "hostInclusiveMs": 1.409684
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 8.992416083812714,
+              "hostInclusiveMs": 0.46701599999999993
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.9600320160388947,
+              "hostInclusiveMs": 2.0440449999999997
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 574.5614166259766,
+              "hostInclusiveMs": 0.64966
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 10.942975878715515,
+              "hostInclusiveMs": 1.082484
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.006431955145672,
+              "hostInclusiveMs": 0.259758
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.05660799937322736,
+              "hostInclusiveMs": 0.153896
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 8.660864114761353,
+              "hostInclusiveMs": 0.157116
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.11772799864411354,
+              "hostInclusiveMs": 0.133134
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.760128080844879,
+              "hostInclusiveMs": 0.052402000000000004
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 1.0097280144691467,
+              "hostInclusiveMs": 1.017632
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 17.542719900608063,
+              "hostInclusiveMs": 17.522013
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 9.89827185869217,
+              "hostInclusiveMs": 0.453426
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.3411199953407049,
+              "hostInclusiveMs": 0.14574399999999998
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.04966400004923344,
+              "hostInclusiveMs": 0.12044400000000001
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.5227839965373278,
+              "hostInclusiveMs": 0.14203500000000002
+            }
+          ],
+          "cooperativeDescent": [
+            {
+              "phase": "gradientGather",
+              "clockCycles": 2397675,
+              "fraction": 0.05254997252697277
+            },
+            {
+              "phase": "initialEnergyReduction",
+              "clockCycles": 22489549,
+              "fraction": 0.4929046605957888
+            },
+            {
+              "phase": "linePropose",
+              "clockCycles": 45224,
+              "fraction": 0.000991176851558204
+            },
+            {
+              "phase": "lineFaceHinge",
+              "clockCycles": 1056490,
+              "fraction": 0.023155148414618937
+            },
+            {
+              "phase": "lineEnergyReduction",
+              "clockCycles": 19637632,
+              "fraction": 0.4303990416110613
+            }
+          ],
+          "capsuleSchedule": {
+            "workspaceSweeps": 12,
+            "candidateRows": 0,
+            "maxLevels": 0,
+            "overflowSweeps": 0,
+            "serialSweeps": 0
+          },
+          "stats": {
+            "protocol": "variational-v2",
+            "device": "cuda",
+            "precision": "binary64",
+            "uploads": 2,
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 1,
+            "linkCount": 192,
+            "callBytes": 54617940,
+            "replyBytes": 2247632,
+            "peakBufferBytes": 280628220,
+            "kernelMs": 641.02001953125,
+            "boundaryMs": 3605.299239000001,
+            "setupMs": 339.8951129999996,
+            "contextSwitches": 2,
+            "skinTopologyUploads": 1,
+            "skinNumericUpdates": 0,
+            "skinResidentReuses": 0,
+            "skinSharedReuses": 1,
+            "fineTrials": 2,
+            "fineTopologyUploads": 2,
+            "nativeObservationCompactions": 2,
+            "nativeOuterAttempts": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterProposals": 2,
+            "fineReadbacks": 2,
+            "residentContexts": 2
+          }
+        },
+        "positionErrorM": 0,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 0,
+              "maxM": 0
+            },
+            "cloth": {
+              "count": 0,
+              "maxM": 0
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2
+        }
+      }
+    },
+    {
+      "fixture": "enrolled-packet",
+      "case": 1,
+      "fixture_sha256": "608f81d30c0f385c2ca8b455e8c551930cc603eb5063b1400563eb9f01174768",
+      "peak": {
+        "util": 100,
+        "vram": 650117120,
+        "node_rss": 1707528192,
+        "cuda_rss": 155811840,
+        "cuda_vm": 5626630144,
+        "samples": 45
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 15.758620952998172,
+      "trial_wall_s": 16.538732496002922,
+      "binary": "cd5c78d5d3d01ef1ee42c8e94888dbf52b71fe33da052ec233ce246516edaf2e",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 1,
+        "packetSha256": "72379b231da25d3364dd2861bea923f91a46199675d9fc6be02bd916bcda8065",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 10440.699813,
+        "packetDecodeMs": 665.9043250000001,
+        "assetSerializationMs": 522.352484,
+        "sessionInitMs": 1878.7769810000002,
+        "independentVerificationMs": 263.88060199999927,
+        "commitMs": 190.72603199999867,
+        "profile": {
+          "scope": "CUDA events; nested categories inclusive, no per-sweep synchronization",
+          "kernels": [
+            {
+              "phase": "setup",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 39.5022406578064,
+              "hostInclusiveMs": 39.578992
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 202.8468532562256,
+              "hostInclusiveMs": 202.882335
+            },
+            {
+              "phase": "upload",
+              "calls": 55,
+              "bytes": 61602092,
+              "deviceMs": 12.299647937528789,
+              "hostInclusiveMs": 12.586519000000001
+            },
+            {
+              "phase": "download",
+              "calls": 34,
+              "bytes": 2697212,
+              "deviceMs": 1.6192319937981665,
+              "hostInclusiveMs": 10.207139999999997
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 59,
+              "bytes": 14181872,
+              "deviceMs": 0.7099520016927272,
+              "hostInclusiveMs": 0.8561400000000002
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.5909119993448257,
+              "hostInclusiveMs": 0.35943899999999995
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 47.401631593704224,
+              "hostInclusiveMs": 0.237112
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.63993601500988,
+              "hostInclusiveMs": 0.8893929999999999
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 769.8735158443451,
+              "hostInclusiveMs": 0.306359
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.7007680162787437,
+              "hostInclusiveMs": 1.435529
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 601.0369243621826,
+              "hostInclusiveMs": 0.49551000000000006
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 19.064255505800247,
+              "hostInclusiveMs": 0.7981520000000001
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.017375933006406,
+              "hostInclusiveMs": 0.16368400000000002
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.06201600003987551,
+              "hostInclusiveMs": 0.11140299999999999
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.2279360657557845,
+              "hostInclusiveMs": 0.10376200000000001
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.2067520022392273,
+              "hostInclusiveMs": 0.130104
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 5.439520061016083,
+              "hostInclusiveMs": 0.045011
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 1.0447039976716042,
+              "hostInclusiveMs": 1.050697
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 27.633312076330185,
+              "hostInclusiveMs": 27.62197
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 17.91587197780609,
+              "hostInclusiveMs": 0.345549
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.5562880039215088,
+              "hostInclusiveMs": 0.101105
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.05196800082921982,
+              "hostInclusiveMs": 0.08384
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.41180799901485443,
+              "hostInclusiveMs": 0.113194
+            }
+          ],
+          "cooperativeDescent": [
+            {
+              "phase": "gradientGather",
+              "clockCycles": 4494139,
+              "fraction": 0.05185071383614271
+            },
+            {
+              "phase": "initialEnergyReduction",
+              "clockCycles": 42767246,
+              "fraction": 0.4934231526674896
+            },
+            {
+              "phase": "linePropose",
+              "clockCycles": 55669,
+              "fraction": 0.0006422759484173117
+            },
+            {
+              "phase": "lineFaceHinge",
+              "clockCycles": 1821374,
+              "fraction": 0.021013934384893435
+            },
+            {
+              "phase": "lineEnergyReduction",
+              "clockCycles": 37536155,
+              "fraction": 0.4330699231630569
+            }
+          ],
+          "capsuleSchedule": {
+            "workspaceSweeps": 12,
+            "candidateRows": 0,
+            "maxLevels": 0,
+            "overflowSweeps": 0,
+            "serialSweeps": 0
+          },
+          "stats": {
+            "protocol": "variational-v2",
+            "device": "cuda",
+            "precision": "binary64",
+            "uploads": 2,
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 1,
+            "linkCount": 192,
+            "callBytes": 58921736,
+            "replyBytes": 2563524,
+            "peakBufferBytes": 427229380,
+            "kernelMs": 1456.0419921875,
+            "boundaryMs": 4555.595187000001,
+            "setupMs": 654.7847999999994,
+            "contextSwitches": 2,
+            "skinTopologyUploads": 1,
+            "skinNumericUpdates": 0,
+            "skinResidentReuses": 0,
+            "skinSharedReuses": 1,
+            "fineTrials": 1,
+            "fineTopologyUploads": 1,
+            "nativeObservationCompactions": 2,
+            "nativeOuterAttempts": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterProposals": 2,
+            "fineReadbacks": 1,
+            "residentContexts": 2
+          }
+        },
+        "positionErrorM": 0,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 0,
+              "maxM": 0
+            },
+            "cloth": {
+              "count": 8,
+              "maxM": 9.273613554914954e-09
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2
+        }
+      }
+    }
+  ],
+  "parallel_loaded": [
+    {
+      "fixture": "enrolled-packet",
+      "case": 2,
+      "fixture_sha256": "aacb263c80ea1be10436e241815e776ca59a872f87f9765280baaf64731dcb3b",
+      "peak": {
+        "util": 100,
+        "vram": 650117120,
+        "node_rss": 1706823680,
+        "cuda_rss": 155439104,
+        "cuda_vm": 5626564608,
+        "samples": 52
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 18.230680854001548,
+      "trial_wall_s": 19.07128599299176,
+      "binary": "cd5c78d5d3d01ef1ee42c8e94888dbf52b71fe33da052ec233ce246516edaf2e",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 2,
+        "packetSha256": "ea045ce84e8c05c152c300dc4088a678194f9cd075c8fee95c81cc591f341a5b",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 12723.086991,
+        "packetDecodeMs": 750.0460310000001,
+        "assetSerializationMs": 640.899601,
+        "sessionInitMs": 1913.3460069999999,
+        "independentVerificationMs": 258.99792700000035,
+        "commitMs": 155.545989000002,
+        "profile": {
+          "scope": "CUDA events; nested categories inclusive, no per-sweep synchronization",
+          "kernels": [
+            {
+              "phase": "setup",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 62.44275236129761,
+              "hostInclusiveMs": 62.516593
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 208.8750684261322,
+              "hostInclusiveMs": 208.922533
+            },
+            {
+              "phase": "upload",
+              "calls": 55,
+              "bytes": 61584652,
+              "deviceMs": 12.476576044573449,
+              "hostInclusiveMs": 12.806869000000003
+            },
+            {
+              "phase": "download",
+              "calls": 35,
+              "bytes": 2623356,
+              "deviceMs": 1.5734079937683418,
+              "hostInclusiveMs": 13.372717
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 59,
+              "bytes": 14164912,
+              "deviceMs": 0.7902399995364249,
+              "hostInclusiveMs": 0.9423830000000002
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.6527679860591888,
+              "hostInclusiveMs": 0.387085
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 48.36364793777466,
+              "hostInclusiveMs": 0.258324
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.6530239954590797,
+              "hostInclusiveMs": 0.8239889999999999
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 806.0147561430931,
+              "hostInclusiveMs": 0.30552599999999996
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.702175959944725,
+              "hostInclusiveMs": 1.391688
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 642.1250858306885,
+              "hostInclusiveMs": 0.5278959999999999
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 7.154943995177746,
+              "hostInclusiveMs": 0.8079490000000001
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.155455995583907,
+              "hostInclusiveMs": 0.135512
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.05932799959555268,
+              "hostInclusiveMs": 0.122042
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.2290559485554695,
+              "hostInclusiveMs": 0.124892
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.20483199879527092,
+              "hostInclusiveMs": 0.122161
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 5.404671847820282,
+              "hostInclusiveMs": 0.055180999999999994
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 1.0005119815468788,
+              "hostInclusiveMs": 1.008153
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 30.85116797685623,
+              "hostInclusiveMs": 30.833019000000004
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.9825920015573502,
+              "hostInclusiveMs": 0.35566400000000004
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.936831958591938,
+              "hostInclusiveMs": 0.10916100000000001
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.264671982266009,
+              "hostInclusiveMs": 0.081011
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.8547520088031888,
+              "hostInclusiveMs": 0.107371
+            }
+          ],
+          "cooperativeDescent": [
+            {
+              "phase": "gradientGather",
+              "clockCycles": 4330428,
+              "fraction": 0.050078034219044096
+            },
+            {
+              "phase": "initialEnergyReduction",
+              "clockCycles": 42741697,
+              "fraction": 0.4942745070339501
+            },
+            {
+              "phase": "linePropose",
+              "clockCycles": 55577,
+              "fraction": 0.0006427048106542387
+            },
+            {
+              "phase": "lineFaceHinge",
+              "clockCycles": 1820582,
+              "fraction": 0.021053615876900793
+            },
+            {
+              "phase": "lineEnergyReduction",
+              "clockCycles": 37525318,
+              "fraction": 0.4339511380594508
+            }
+          ],
+          "capsuleSchedule": {
+            "workspaceSweeps": 12,
+            "candidateRows": 3174,
+            "maxLevels": 57,
+            "overflowSweeps": 0,
+            "serialSweeps": 0
+          },
+          "stats": {
+            "protocol": "variational-v2",
+            "device": "cuda",
+            "precision": "binary64",
+            "uploads": 2,
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 1,
+            "linkCount": 195,
+            "callBytes": 58904296,
+            "replyBytes": 2414060,
+            "peakBufferBytes": 426796836,
+            "kernelMs": 1522.4995880126953,
+            "boundaryMs": 5405.883327999999,
+            "setupMs": 725.4216399999996,
+            "contextSwitches": 2,
+            "skinTopologyUploads": 1,
+            "skinNumericUpdates": 0,
+            "skinResidentReuses": 0,
+            "skinSharedReuses": 1,
+            "fineTrials": 1,
+            "fineTopologyUploads": 1,
+            "nativeObservationCompactions": 2,
+            "nativeOuterAttempts": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterProposals": 2,
+            "fineReadbacks": 1,
+            "residentContexts": 2
+          }
+        },
+        "positionErrorM": 0,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "forceErrorN": 2.168404344971009e-19,
+        "handleForceErrorN": 0,
+        "handleSlipErrorM": 0,
+        "workErrorJ": 2.117582368135751e-22,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 1,
+              "maxM": 2.775205639837623e-10
+            },
+            "cloth": {
+              "count": 9,
+              "maxM": 2.413195680577799e-08
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2,
+          "workBoundJ": 1.2532914309003968e-06,
+          "capsuleWorkJ": 2.4663151625876616e-10,
+          "handleWorkJ": 0,
+          "unresolvedJ": 0
+        }
+      }
+    },
+    {
+      "fixture": "enrolled-packet",
+      "case": 3,
+      "fixture_sha256": "aacb263c80ea1be10436e241815e776ca59a872f87f9765280baaf64731dcb3b",
+      "peak": {
+        "util": 100,
+        "vram": 650117120,
+        "node_rss": 1660624896,
+        "cuda_rss": 156827648,
+        "cuda_vm": 5626564608,
+        "samples": 53
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 18.785871045009117,
+      "trial_wall_s": 19.59269964999112,
+      "binary": "cd5c78d5d3d01ef1ee42c8e94888dbf52b71fe33da052ec233ce246516edaf2e",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 3,
+        "packetSha256": "fc3f493585359716b62c21c378cdc8f36103ffc1810a93de29035eef45c68a38",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 13198.710579000002,
+        "packetDecodeMs": 652.045277,
+        "assetSerializationMs": 501.63814100000013,
+        "sessionInitMs": 1837.4117640000002,
+        "independentVerificationMs": 1536.4253839999983,
+        "commitMs": 192.75858199999857,
+        "profile": {
+          "scope": "CUDA events; nested categories inclusive, no per-sweep synchronization",
+          "kernels": [
+            {
+              "phase": "setup",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 59.86339282989502,
+              "hostInclusiveMs": 59.902426999999996
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 187.39078569412231,
+              "hostInclusiveMs": 187.43274100000002
+            },
+            {
+              "phase": "upload",
+              "calls": 55,
+              "bytes": 61584652,
+              "deviceMs": 13.457311937469058,
+              "hostInclusiveMs": 13.860564
+            },
+            {
+              "phase": "download",
+              "calls": 35,
+              "bytes": 2623356,
+              "deviceMs": 1.5422719998750836,
+              "hostInclusiveMs": 13.372506999999999
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 59,
+              "bytes": 14164912,
+              "deviceMs": 0.787391998572275,
+              "hostInclusiveMs": 0.9559290000000001
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.6394879817962646,
+              "hostInclusiveMs": 0.42205499999999996
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 47.32092750072479,
+              "hostInclusiveMs": 0.20706500000000005
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.6899840012192726,
+              "hostInclusiveMs": 0.9556999999999999
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 856.3469635248184,
+              "hostInclusiveMs": 0.347945
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.7511679753661156,
+              "hostInclusiveMs": 1.565469
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 746.1599636077881,
+              "hostInclusiveMs": 0.5505939999999999
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 7.8166079223155975,
+              "hostInclusiveMs": 0.8973200000000001
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.247967974515632,
+              "hostInclusiveMs": 0.15696100000000002
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.060672000516206026,
+              "hostInclusiveMs": 0.13107300000000002
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.230272039072588,
+              "hostInclusiveMs": 0.131002
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.2062399946153164,
+              "hostInclusiveMs": 0.134851
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 5.403007805347443,
+              "hostInclusiveMs": 0.050551
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.9563200026750565,
+              "hostInclusiveMs": 0.966383
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 27.86454376578331,
+              "hostInclusiveMs": 27.840358
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 1.0265280082821846,
+              "hostInclusiveMs": 0.382824
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.113951973617077,
+              "hostInclusiveMs": 0.11697099999999998
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.63852802477777,
+              "hostInclusiveMs": 0.08894
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.9112960048951209,
+              "hostInclusiveMs": 0.11812299999999998
+            }
+          ],
+          "cooperativeDescent": [
+            {
+              "phase": "gradientGather",
+              "clockCycles": 4466957,
+              "fraction": 0.051539593155434604
+            },
+            {
+              "phase": "initialEnergyReduction",
+              "clockCycles": 42768657,
+              "fraction": 0.4934632640485078
+            },
+            {
+              "phase": "linePropose",
+              "clockCycles": 56364,
+              "fraction": 0.0006503258546283109
+            },
+            {
+              "phase": "lineFaceHinge",
+              "clockCycles": 1832427,
+              "fraction": 0.021142478440476047
+            },
+            {
+              "phase": "lineEnergyReduction",
+              "clockCycles": 37545992,
+              "fraction": 0.4332043385009532
+            }
+          ],
+          "capsuleSchedule": {
+            "workspaceSweeps": 12,
+            "candidateRows": 3210,
+            "maxLevels": 57,
+            "overflowSweeps": 0,
+            "serialSweeps": 0
+          },
+          "stats": {
+            "protocol": "variational-v2",
+            "device": "cuda",
+            "precision": "binary64",
+            "uploads": 2,
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 1,
+            "linkCount": 195,
+            "callBytes": 58904296,
+            "replyBytes": 2415740,
+            "peakBufferBytes": 426798516,
+            "kernelMs": 1676.6936950683594,
+            "boundaryMs": 5920.186689,
+            "setupMs": 2136.1766509999998,
+            "contextSwitches": 2,
+            "skinTopologyUploads": 1,
+            "skinNumericUpdates": 0,
+            "skinResidentReuses": 0,
+            "skinSharedReuses": 1,
+            "fineTrials": 1,
+            "fineTopologyUploads": 1,
+            "nativeObservationCompactions": 2,
+            "nativeOuterAttempts": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterProposals": 2,
+            "fineReadbacks": 1,
+            "residentContexts": 2
+          }
+        },
+        "positionErrorM": 6.776263578034403e-21,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "forceErrorN": 0,
+        "handleForceErrorN": 0,
+        "handleSlipErrorM": 0,
+        "workErrorJ": 4.235164736271502e-22,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 4,
+              "maxM": 3.466821055995691e-08
+            },
+            "cloth": {
+              "count": 6,
+              "maxM": 1.7194898542884952e-08
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2,
+          "workBoundJ": 1.109575941653116e-06,
+          "capsuleWorkJ": 1.1528108980589402e-08,
+          "handleWorkJ": 0,
+          "unresolvedJ": 0
+        }
+      }
+    },
+    {
+      "fixture": "enrolled-packet",
+      "case": 4,
+      "fixture_sha256": "aacb263c80ea1be10436e241815e776ca59a872f87f9765280baaf64731dcb3b",
+      "peak": {
+        "util": 100,
+        "vram": 650117120,
+        "node_rss": 1646948352,
+        "cuda_rss": 156913664,
+        "cuda_vm": 5626515456,
+        "samples": 44
+      },
+      "free_before": 23069720576,
+      "free_after": 23069720576,
+      "primary_vram_bytes": 0,
+      "node_wall_s": 15.519011712996871,
+      "trial_wall_s": 16.330741628989927,
+      "binary": "cd5c78d5d3d01ef1ee42c8e94888dbf52b71fe33da052ec233ce246516edaf2e",
+      "driver": "595.91.07",
+      "report": {
+        "scope": "Actual enrolled CPU-accepted physical geometry only, exact same native device computation and local receipt",
+        "frame": 4,
+        "packetSha256": "0d39a5f7fa27298bd3a5e1f4f0ce89e2ed7c5b3f1255b5af5c88227c8851aa89",
+        "acceptedSeconds": 0.004166666666666667,
+        "wallMs": 10431.389701,
+        "packetDecodeMs": 672.310147,
+        "assetSerializationMs": 561.8265269999999,
+        "sessionInitMs": 1649.831758,
+        "independentVerificationMs": 1329.341816,
+        "commitMs": 147.4114580000005,
+        "profile": {
+          "scope": "CUDA events; nested categories inclusive, no per-sweep synchronization",
+          "kernels": [
+            {
+              "phase": "setup",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 70.75712203979492,
+              "hostInclusiveMs": 70.839422
+            },
+            {
+              "phase": "prepare",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 201.25097680091858,
+              "hostInclusiveMs": 201.320941
+            },
+            {
+              "phase": "upload",
+              "calls": 55,
+              "bytes": 61584172,
+              "deviceMs": 13.19536020141095,
+              "hostInclusiveMs": 13.560688000000004
+            },
+            {
+              "phase": "download",
+              "calls": 35,
+              "bytes": 2622396,
+              "deviceMs": 1.5185600015101954,
+              "hostInclusiveMs": 13.369734000000001
+            },
+            {
+              "phase": "deviceCopy",
+              "calls": 59,
+              "bytes": 14163952,
+              "deviceMs": 0.8412160000298172,
+              "hostInclusiveMs": 0.9502390000000001
+            },
+            {
+              "phase": "predictAdmission",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.6437119841575623,
+              "hostInclusiveMs": 0.411984
+            },
+            {
+              "phase": "constitutiveDescent",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 47.64518392086029,
+              "hostInclusiveMs": 0.254722
+            },
+            {
+              "phase": "bvhRefit",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 1.6370240151882172,
+              "hostInclusiveMs": 0.8775710000000001
+            },
+            {
+              "phase": "selfPairs",
+              "calls": 8,
+              "bytes": 0,
+              "deviceMs": 812.8549476265907,
+              "hostInclusiveMs": 0.30340300000000003
+            },
+            {
+              "phase": "crossPairs",
+              "calls": 0,
+              "bytes": 0,
+              "deviceMs": 0,
+              "hostInclusiveMs": 0
+            },
+            {
+              "phase": "skinBVH",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 3.692703992128372,
+              "hostInclusiveMs": 1.493366
+            },
+            {
+              "phase": "skinPairs",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 843.1987266540527,
+              "hostInclusiveMs": 0.508208
+            },
+            {
+              "phase": "capsules",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 6.995936073362827,
+              "hostInclusiveMs": 0.9209820000000001
+            },
+            {
+              "phase": "attachments",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 4.052255996502936,
+              "hostInclusiveMs": 0.14912199999999998
+            },
+            {
+              "phase": "rigidFloor",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.059455998707562685,
+              "hostInclusiveMs": 0.12642199999999998
+            },
+            {
+              "phase": "fineHistory",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 2.161056026117876,
+              "hostInclusiveMs": 0.120021
+            },
+            {
+              "phase": "historyVelocity",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.20348800346255302,
+              "hostInclusiveMs": 0.117842
+            },
+            {
+              "phase": "finalEnergy",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 5.416704058647156,
+              "hostInclusiveMs": 0.045751
+            },
+            {
+              "phase": "outerWork",
+              "calls": 2,
+              "bytes": 0,
+              "deviceMs": 0.922015979886055,
+              "hostInclusiveMs": 0.930759
+            },
+            {
+              "phase": "acceptedReadback",
+              "calls": 6,
+              "bytes": 0,
+              "deviceMs": 27.990336000919342,
+              "hostInclusiveMs": 27.974541
+            },
+            {
+              "phase": "capsuleBroadPhase",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.9752960111945868,
+              "hostInclusiveMs": 0.40059500000000003
+            },
+            {
+              "phase": "capsuleSchedule",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.947743982076645,
+              "hostInclusiveMs": 0.11186
+            },
+            {
+              "phase": "capsuleApply",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 2.105920019559562,
+              "hostInclusiveMs": 0.087211
+            },
+            {
+              "phase": "capsuleReduction",
+              "calls": 12,
+              "bytes": 0,
+              "deviceMs": 0.8419199865311384,
+              "hostInclusiveMs": 0.11219100000000001
+            }
+          ],
+          "cooperativeDescent": [
+            {
+              "phase": "gradientGather",
+              "clockCycles": 4436246,
+              "fraction": 0.051198558616600255
+            },
+            {
+              "phase": "initialEnergyReduction",
+              "clockCycles": 42767378,
+              "fraction": 0.49357680106362456
+            },
+            {
+              "phase": "linePropose",
+              "clockCycles": 55865,
+              "fraction": 0.0006447359946036295
+            },
+            {
+              "phase": "lineFaceHinge",
+              "clockCycles": 1838985,
+              "fraction": 0.021223661022754064
+            },
+            {
+              "phase": "lineEnergyReduction",
+              "clockCycles": 37549395,
+              "fraction": 0.4333562433024175
+            }
+          ],
+          "capsuleSchedule": {
+            "workspaceSweeps": 12,
+            "candidateRows": 3168,
+            "maxLevels": 58,
+            "overflowSweeps": 0,
+            "serialSweeps": 0
+          },
+          "stats": {
+            "protocol": "variational-v2",
+            "device": "cuda",
+            "precision": "binary64",
+            "uploads": 2,
+            "attempts": 2,
+            "deviceIntervals": 1,
+            "portableIntervals": 0,
+            "rollbacks": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "checkpointRebases": 0,
+            "provisionalSubsteps": 1,
+            "linkCount": 192,
+            "callBytes": 58903816,
+            "replyBytes": 2418148,
+            "peakBufferBytes": 426799988,
+            "kernelMs": 1729.3502960205078,
+            "boundaryMs": 5089.232459000001,
+            "setupMs": 650.7264050000003,
+            "contextSwitches": 2,
+            "skinTopologyUploads": 1,
+            "skinNumericUpdates": 0,
+            "skinResidentReuses": 0,
+            "skinSharedReuses": 1,
+            "fineTrials": 1,
+            "fineTopologyUploads": 1,
+            "nativeObservationCompactions": 2,
+            "nativeOuterAttempts": 2,
+            "nativeOuterSweeps": 12,
+            "nativeOuterProposals": 2,
+            "fineReadbacks": 1,
+            "residentContexts": 2
+          }
+        },
+        "positionErrorM": 0,
+        "previousErrorM": 0,
+        "historyError": 0,
+        "fineHistoryError": 0,
+        "forceErrorN": 0,
+        "handleForceErrorN": 0,
+        "handleSlipErrorM": 0,
+        "workErrorJ": 0,
+        "numerical": {
+          "scope": "worker-provisional-candidate",
+          "device": "cuda",
+          "protocol": "variational-v2",
+          "attempts": 2,
+          "metalFullIntervals": 0,
+          "deviceIntervals": 1,
+          "portableIntervals": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "nativeOuterProposals": 2,
+          "nativeOuterSweeps": 12,
+          "nativeOuterRejected": 0,
+          "nativeOuterOrderingFallbacks": 0,
+          "metalShellIntervals": 0,
+          "nativeCrossClockCandidates": 0
+        },
+        "reference": {
+          "raw": {
+            "body": 0,
+            "self": 0,
+            "between": 0
+          },
+          "thickness": {
+            "body": {
+              "count": 14,
+              "maxM": 5.589248796726348e-08
+            },
+            "cloth": {
+              "count": 7,
+              "maxM": 8.291679214978212e-10
+            }
+          },
+          "checked": true,
+          "acceptedSeconds": 0.004166666666666667,
+          "substeps": 2,
+          "workBoundJ": 0,
+          "capsuleWorkJ": 0,
+          "handleWorkJ": 0,
+          "unresolvedJ": 0
+        }
+      }
+    }
+  ]
+}

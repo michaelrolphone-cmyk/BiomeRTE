@@ -1,0 +1,428 @@
+{
+  "fixture": "occupancy",
+  "shaderSha256": "659452e783c2d6a9acec32af426824d0da52f15e926442052313db7a1d0b82af",
+  "metalDevice": "Apple M2",
+  "runtimeBatches": {
+    "commands": 16,
+    "wholeTrials": 8,
+    "sweeps": 0,
+    "receipts": 8
+  },
+  "report": {
+    "scope": "Actual original sampled arm occupancy grid, trial/external projection",
+    "results": [
+      {
+        "scenario": {
+          "old": 0,
+          "now": 0,
+          "z": 0.054,
+          "velocity": 0.0016
+        },
+        "cpu": {
+          "r": {
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -1.2554065381985327e-05,
+            "workToleranceJ": 1e-08
+          },
+          "tally": {
+            "trial": 816,
+            "external": 16,
+            "acceptedTrial": 0
+          },
+          "force": 0.010914205898617888,
+          "nodes": {
+            "resident": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15
+            ]
+          }
+        },
+        "dispatch": {
+          "attempts": 1,
+          "outer": 1,
+          "fallback": 0,
+          "fault": 0,
+          "uploads": 1,
+          "reuse": 0
+        },
+        "error": 5.048709793414476e-29
+      },
+      {
+        "scenario": {
+          "old": 0,
+          "now": 0,
+          "z": 0.055,
+          "velocity": 0.003
+        },
+        "cpu": {
+          "r": {
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -3.7348274777297895e-05,
+            "workToleranceJ": 1e-08
+          },
+          "tally": {
+            "trial": 816,
+            "external": 16,
+            "acceptedTrial": 0
+          },
+          "force": 0.015823916923908554,
+          "nodes": {
+            "resident": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15
+            ]
+          }
+        },
+        "dispatch": {
+          "attempts": 1,
+          "outer": 1,
+          "fallback": 0,
+          "fault": 0,
+          "uploads": 1,
+          "reuse": 0
+        },
+        "error": 1.0097419586828951e-28
+      },
+      {
+        "scenario": {
+          "old": -0.0003,
+          "now": 0,
+          "z": 0.054,
+          "velocity": 0.0016
+        },
+        "cpu": {
+          "r": {
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -1.2554065381985327e-05,
+            "workToleranceJ": 1e-08
+          },
+          "tally": {
+            "trial": 816,
+            "external": 16,
+            "acceptedTrial": 0
+          },
+          "force": 0.010914205898617888,
+          "nodes": {
+            "resident": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15
+            ]
+          }
+        },
+        "dispatch": {
+          "attempts": 1,
+          "outer": 1,
+          "fallback": 0,
+          "fault": 0,
+          "uploads": 1,
+          "reuse": 0
+        },
+        "error": 5.048709793414476e-29
+      },
+      {
+        "scenario": {
+          "old": 0,
+          "now": 0.0003,
+          "z": 0.0543,
+          "velocity": 0.0016
+        },
+        "cpu": {
+          "r": {
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -9.416387407143687e-06,
+            "workToleranceJ": 1e-08
+          },
+          "tally": {
+            "trial": 816,
+            "external": 16,
+            "acceptedTrial": 0
+          },
+          "force": 0.007151866058617854,
+          "nodes": {
+            "resident": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15
+            ]
+          }
+        },
+        "dispatch": {
+          "attempts": 1,
+          "outer": 1,
+          "fallback": 0,
+          "fault": 0,
+          "uploads": 1,
+          "reuse": 0
+        },
+        "error": 1.262177448353619e-29
+      },
+      {
+        "scenario": {
+          "old": 0,
+          "now": 0,
+          "z": 0.054,
+          "velocity": 0,
+          "deform": 0.003
+        },
+        "cpu": {
+          "r": {
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -0.0005803889039583966,
+            "workToleranceJ": 1e-08
+          },
+          "tally": {
+            "trial": 2,
+            "external": 0,
+            "acceptedTrial": 1
+          },
+          "force": 0.0031642094283235375,
+          "nodes": {
+            "resident": [
+              5
+            ]
+          }
+        },
+        "dispatch": {
+          "attempts": 1,
+          "outer": 1,
+          "fallback": 0,
+          "fault": 0,
+          "uploads": 1,
+          "reuse": 0
+        },
+        "error": 5.421010862427522e-20
+      },
+      {
+        "scenario": {
+          "old": 0,
+          "now": 0.0003,
+          "z": 0.055,
+          "velocity": 0,
+          "deform": 0.003
+        },
+        "cpu": {
+          "r": {
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -0.0005421348475256574,
+            "workToleranceJ": 1e-08
+          },
+          "tally": {
+            "trial": 1,
+            "external": 0,
+            "acceptedTrial": 1
+          },
+          "force": 0.0017578726806470532,
+          "nodes": {
+            "resident": [
+              5
+            ]
+          }
+        },
+        "dispatch": {
+          "attempts": 1,
+          "outer": 1,
+          "fallback": 0,
+          "fault": 0,
+          "uploads": 1,
+          "reuse": 0
+        },
+        "error": 1.0842021724855044e-19
+      },
+      {
+        "scenario": {
+          "old": 0,
+          "now": 0,
+          "z": 0.055,
+          "velocity": 0.003,
+          "repeat": true
+        },
+        "cpu": {
+          "r": {
+            "substeps": 1,
+            "iterationRetries": 0,
+            "retries": 0,
+            "maxAcceptedSweeps": 6,
+            "unresolvedJ": 0,
+            "checked": true,
+            "workBoundJ": 0,
+            "handleWorkJ": 0,
+            "capsuleWorkJ": 0,
+            "netWorkResidualJ": -1.639943679781704e-05,
+            "workToleranceJ": 1e-08
+          },
+          "tally": {
+            "trial": 1632,
+            "external": 32,
+            "acceptedTrial": 0
+          },
+          "force": 0.019672286170542598,
+          "nodes": {
+            "resident": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15
+            ]
+          }
+        },
+        "dispatch": {
+          "attempts": 2,
+          "outer": 2,
+          "fallback": 0,
+          "fault": 0,
+          "uploads": 1,
+          "reuse": 1
+        },
+        "error": 4.0389678347315804e-28
+      }
+    ],
+    "stats": {
+      "protocol": "variational-v2",
+      "device": "metal",
+      "precision": "binary64",
+      "uploads": 7,
+      "attempts": 8,
+      "deviceIntervals": 0,
+      "portableIntervals": 0,
+      "rollbacks": 0,
+      "fallbacks": 0,
+      "metalShellIntervals": 8,
+      "metalFullIntervals": 8,
+      "metalDescents": 48,
+      "partialDevice": "variational/legacy-shell+fine-history+links+self/capsule/skin/cross+rigid/occupancy/floor-contact",
+      "faults": 0,
+      "checkpointRebases": 0,
+      "provisionalSubsteps": 0,
+      "linkCount": 0,
+      "callBytes": 182535,
+      "replyBytes": 16320,
+      "peakBufferBytes": 113029,
+      "kernelMs": 452.594496,
+      "boundaryMs": 579.461499,
+      "setupMs": 71.17295800000016,
+      "contextSwitches": 1,
+      "occupancyUploads": 7,
+      "occupancyReuses": 1,
+      "nativeObservationCompactions": 8,
+      "nativeOuterAttempts": 8,
+      "nativeOuterSweeps": 48,
+      "nativeOuterProposals": 8,
+      "residentContexts": 1
+    }
+  }
+}

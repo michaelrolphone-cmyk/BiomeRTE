@@ -1,0 +1,321 @@
+--- a/providers/room-resident/web/app.js
++++ b/providers/room-resident/web/app.js
+@@ -2399,7 +2399,7 @@
+ 
+   const physicalRecovery=new PhysicalRecovery();
+   const wardrobeDigest=async blob=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(blob))),x=>x.toString(16).padStart(2,'0')).join('');
+-  let wardrobeCache=null,wardrobeLastAck=null,wardrobeRestoreTiming=null;
++  let wardrobeCache=null,wardrobeLastAck=null,wardrobeRestoreTiming=null,restoredWardrobeRaw=null;
+   async function wardrobeState(state,quiltSeq,shopSeq){
+     const frame=body.wardrobeCheckpointFrame(),revision=body.wardrobeCheckpointRevision();
+     if(!frame||revision===undefined||!state.outfitPatternVersion)return null;
+@@ -2410,7 +2410,7 @@
+       const packedBytes=new Uint8Array(await new Response(new Blob([blob]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+       let packed='';for(let i=0;i<packedBytes.length;i+=8192)packed+=String.fromCharCode(...packedBytes.subarray(i,i+8192));
+       const bytes=btoa(packed),packMs=performance.now()-packStart,digestStart=performance.now(),sha256=await wardrobeDigest(blob);
+-      wardrobeCache={key,sha256,packed:bytes,durable:false,timing:{captureMs,packMs,digestMs:performance.now()-digestStart,rawBytes:blob.length,packedBytes:packedBytes.length}};
++      wardrobeCache={key,sha256,raw:blob,packed:bytes,durable:false,timing:{captureMs,packMs,digestMs:performance.now()-digestStart,rawBytes:blob.length,packedBytes:packedBytes.length}};
+     }
+     return {identity:{revision:state.roomRevision,actionId:state.actionId||'',portraitDigest:state.portraitDigest,
+       outfit:state.outfit,patternVersion:state.outfitPatternVersion,fit:state.wardrobeFitScales??null,
+@@ -2435,7 +2435,7 @@
+     if(await wardrobeDigest(row.blob)!==row.sha256)throw Error('Durable wardrobe bytes changed');
+     if(state.actionId&&Number.isFinite(state.physicalElapsed)&&(row.frameElapsed!==state.physicalElapsed||row.frameClock!==state.clock))
+       throw new DOMException('Durable wardrobe boundary changed','AbortError');
+-    const decoded=decodePhysicalValue(JSON.parse(row.blob));wardrobeRestoreTiming={restoreReadMs,restoreDecodeMs:performance.now()-decodeStart};
++    const decoded=decodePhysicalValue(JSON.parse(row.blob));restoredWardrobeRaw=row.blob;wardrobeRestoreTiming={restoreReadMs,restoreDecodeMs:performance.now()-decodeStart};
+     return {...state,clock:row.frameClock,physicalRecoveryPose:row.pose,physicalRecoveryReconstructed:true,physicalRecoveryRestored:true,
+       physicalRecoveryPending:true,wardrobeCheckpointDigest:row.sha256,wardrobeCheckpoint:decoded,shutter:null,viewCapture:null};
+   }
+@@ -2474,10 +2474,16 @@
+     const retainedRecoveryBody=s.physicalRecoveryPending&&drawn?.actionId===s.actionId&&
+       drawn.physicalEpoch===s.physicalEpoch&&drawn.physicalElapsed===s.physicalElapsed&&acceptedPoseClock===s.clock;
+     if(!retainedRecoveryBody){
++      let cursor;
+       if(!body.fabricHeld){
+-        for(const step of pinchSteps(drawn,s))await body.updateAsync(step,step.clock);
+-      }
+-      await body.updateAsync(s.action==='video'?{...s,action:'photo'}:s,s.clock);
++        for(const step of pinchSteps(drawn,s)){
++          const target=body.provisionalBodyTarget(step,cursor);
++          await body.updateAsync(target.state,target.time);cursor=target;
++        }
++      }
++      const target=body.provisionalBodyTarget(s,cursor);
++      s=target.state;
++      await body.updateAsync(s.action==='video'?{...s,action:'photo'}:s,target.time);
+     }
+     void renderWork('physical','Body and garment contact accepted');
+     // Only this loop owns the journals. During a sweep the render buffers
+@@ -2495,6 +2501,8 @@
+       }
+       let ok;try{ok=await saveWardrobe(packet);}catch{ok=await saveWardrobe(packet);}
+       if(!ok){drawn=null;throw new DOMException('Wardrobe recovery custody not accepted','AbortError');}
++      if(s.physicalRecoveryRestored&&restoredWardrobeRaw){body.rememberAcceptedWardrobe(restoredWardrobeRaw,s);restoredWardrobeRaw=null;}
++      else if(packet.wardrobeState&&wardrobeCache?.raw)body.rememberAcceptedWardrobe(wardrobeCache.raw,s);
+     }
+     const owner=s;let valid=sceneVersion(s,room.quiltPhysics.sequence,room.textiles.shop?.seq),durableShopSeq=s.textiles?.seq??-1;
+     let view=s.observer,lastView=-Infinity,lastCheck=performance.now(),checking,changed=false;
+@@ -2615,6 +2623,7 @@
+           ...(q?{quilt:q}:{}),...(shop?{workshop:shop}:{}),...(q||shop?{semanticBoundary:true}:{})};
+         let ok;try{ok=await saveWardrobe(packet);}catch{ok=await saveWardrobe(packet);}
+         if(!ok){metrics.wardrobeCheckpoint='previous-boundary-retained';throw new DOMException('Joint scene checkpoint not accepted','AbortError');}
++        if(wardrobeCache?.raw)body.rememberAcceptedWardrobe(wardrobeCache.raw,s);
+         if(q)room.quiltPhysics.acknowledge(q.seq);
+         if(shop)room.textiles.ack(shop.state.epoch,shop.state.seq);
+         metrics.wardrobeCheckpoint='durable';
+@@ -3148,7 +3157,18 @@
+       replay.expire(d?.id,performance.now());
+       if(!s.paused||d||s.shutter||s.viewCapture||s.directArticulation||s.directExpression||
+          s.toolContact||s.fabricOperation||body.dermisAwake||room.quiltPhysics.awake()||room.textiles.awake()||s.textileOperation||!drawn||
+-         s.roomRevision!==lastRevision||start-lastEye>1800||start-lastPhone>850){if(!await measuredWork("simulation",solve)){drawn=null;continue;}}
++         s.roomRevision!==lastRevision||start-lastEye>1800||start-lastPhone>850){
++         const priorDrawn=drawn,priorPoseAt=acceptedPoseAt,priorPoseClock=acceptedPoseClock;
++         const restore=async()=>{
++           remoteTextiles?.invalidate();invalidateLocalPhysical();
++           if(source&&!presentation&&await body.rollbackAcceptedWardrobe()){
++             drawn=priorDrawn;acceptedPoseAt=priorPoseAt;acceptedPoseClock=priorPoseClock;return true;
++           }
++           drawn=null;return false;
++         };
++         try{if(!await measuredWork("simulation",solve)){await restore();continue;}}
++         catch(error){await restore();throw error;}
++       }
+       else drawn=s;
+       if(source&&!presentation)physicalRecovery.accepted(s);
+       if(s.physicalRecoveryReconstructed){await wait(1);continue;}
+--- a/providers/room-resident/web/body.js
++++ b/providers/room-resident/web/body.js
+@@ -1,4 +1,5 @@
+ import {encodePhysicalValue,decodePhysicalValue,checkpointNative,installCheckpointNative,equalPhysicalValue} from './host_checkpoint.js';
++import {AcceptedBodyBoundary} from './accepted_body_boundary.js';
+ // The resident's pose is expressed in metres relative to her feet. +Y is up,
+ // +Z is forward. Both the built-in character and imported skins use this pose.
+ import * as T from 'three';
+@@ -741,6 +742,47 @@
+   }
+   // The Mac simulation awaits the exact contact result before publishing
+   // this pose or sampling sensors. Desktop, editor and replay remain synchronous.
++  const acceptedBoundary=new AcceptedBodyBoundary();
++  function applyWardrobePose(pose){
++    let i=0;root.traverse(o=>{
++      const saved=pose[i++];
++      if(o.name!==saved?.name||o.type!==saved.type||!saved.position?.isVector3||!saved.quaternion?.isQuaternion||!saved.scale?.isVector3||
++        o.morphTargetInfluences?.length!==saved.morph?.length)throw RangeError('Durable body node topology changed');
++      o.position.copy(saved.position);o.quaternion.copy(saved.quaternion);o.scale.copy(saved.scale);o.visible=saved.visible;
++      if(saved.morph)for(let j=0;j<saved.morph.length;j++)o.morphTargetInfluences[j]=saved.morph[j];
++    });
++    if(i!==pose.length)throw RangeError('Durable body node count changed');
++    root.updateMatrixWorld(true);rig?.restoreWardrobeSkeleton?.();
++  }
++  function rememberAcceptedWardrobe(raw,state){
++    const {wardrobeCheckpoint,...retained}=state;
++    const phase=rig?.physiologyClock?.()??lastTime;
++    return acceptedBoundary.remember(raw,retained,phase,encodePhysicalValue({hands:measuredFabricHands,reading:rig?.acceptedArticulationReading?.()}));
++  }
++  async function rollbackAcceptedWardrobe(){
++    const parent=acceptedBoundary.parent;
++    if(writing||!rig||!parent)return false;
++    const encoded=JSON.parse(parent.raw),row=decodePhysicalValue(encoded);
++    localPhysicalDriver?.invalidate();
++    try{
++      rig.restoreAcceptedPattern(row);
++      applyWardrobePose(row.pose);
++      rig.restoreAcceptedNative(row,parent.state);
++      rig.verifyAcceptedWardrobe(encoded);
++    }catch(error){
++      // A genuine layer/rig change may require the existing exact
++      // zero-time rebind. It is never a physical candidate or acceptance.
++      try{
++        await updateAsync({...parent.state,wardrobeCheckpoint:row,physicalRecoveryRestored:true,
++          physicalRecoveryReconstructed:true,shutter:null,viewCapture:null},parent.time);
++        rig.verifyAcceptedWardrobe(encoded);
++      }catch(rebind){console.warn('Accepted body restore requires rebind',rebind.message);return false;}
++    }
++    const small=decodePhysicalValue(parent.small);
++    lastState=parent.state;lastTime=parent.time;
++    measuredFabricHands=small.hands;rig.restoreAcceptedArticulationReading?.(small.reading,parent.state);
++    return true;
++  }
+   async function updateAsync(state,time=0){
+     if(writing)throw Error('Body transaction already in progress');
+     writing=true;
+@@ -749,17 +791,7 @@
+     try{
+       await update(state,time,true);
+       const pose=state.wardrobeCheckpoint?.pose;
+-      if(pose){
+-        let i=0;root.traverse(o=>{
+-          const saved=pose[i++];
+-          if(o.name!==saved?.name||o.type!==saved.type||!saved.position?.isVector3||!saved.quaternion?.isQuaternion||!saved.scale?.isVector3||
+-            o.morphTargetInfluences?.length!==saved.morph?.length)throw RangeError('Durable body node topology changed');
+-          o.position.copy(saved.position);o.quaternion.copy(saved.quaternion);o.scale.copy(saved.scale);o.visible=saved.visible;
+-          if(saved.morph)for(let j=0;j<saved.morph.length;j++)o.morphTargetInfluences[j]=saved.morph[j];
+-        });
+-        if(i!==pose.length)throw RangeError('Durable body node count changed');
+-        root.updateMatrixWorld(true);owner?.restoreWardrobeSkeleton?.();
+-      }
++      if(pose)applyWardrobePose(pose);
+     }finally{owner?.setLocalPhysicalCandidate?.(null);writing=false;}
+   }
+   function checkpoint(ops){
+@@ -792,6 +824,7 @@
+     return {...row,pose};
+   }
+   return {root,phone,screen,eyes,update,updateAsync,loadModel,loadPortrait,posePoints,fabricBody,
++    rememberAcceptedWardrobe,rollbackAcceptedWardrobe,provisionalBodyTarget:(state,cursor)=>acceptedBoundary.target(state,cursor),
+     wardrobeRecovery:()=>rig?.wardrobeRecovery?.(lastState),
+     wardrobeCheckpoint:durableWardrobe,
+     wardrobeCheckpointRevision:()=>rig?.wardrobeCheckpointRevision?.(),
+@@ -1522,6 +1555,40 @@
+       return pattern?{format:'wardrobe-native/1',pattern,native:checkpointNative(sim),
+         controller:{wall:performance.now()/1000,currentLayers,currentHair,previousTime,previousChange,previousProgress,
+           garment:fabric?.checkpointController(),tissue:dermis.checkpoint(),locks:settleHair?.checkpoint()}}:null;
++    },
++    physiologyClock(){return previousTime;},
++    acceptedArticulationReading(){
++      if(!articulationReading)return articulationReading;
++      const {look,...reading}=articulationReading;
++      return {...reading,look:look&&{expression:look.expression,expressionStrength:look.expressionStrength,faceChannels:look.faceChannels}};
++    },
++    restoreAcceptedArticulationReading(value,state){articulationReading=value&&{...value,look:{...state,...value.look}};},
++    restoreAcceptedPattern(row){
++      const controller=row?.controller;
++      if(!controller||controller.currentLayers!==currentLayers||controller.currentHair!==currentHair||!sim.wardrobeTextiles?.pattern?.restoreAccepted)throw RangeError('Accepted wardrobe rebind required');
++      sim.wardrobeTextiles.pattern.restoreAccepted(row.pattern);
++      sim.wardrobeTextiles.report=sim.wardrobeTextiles.pattern.report;
++    },
++    restoreAcceptedNative(row,state){
++      const controller=row.controller,undo=[];
++      installCheckpointNative(sim,row.native,undo);
++      ({previousTime,previousChange,previousProgress}=controller);
++      const shift=performance.now()/1000-controller.wall;
++      fabric?.restoreController(controller.garment,shift);
++      dermis.restoreCheckpoint(controller.tissue,shift);
++      settleHair?.restoreCheckpoint(controller.locks);
++      physicalEpoch=state.physicalEpoch;
++    },
++    verifyAcceptedWardrobe(encoded){
++      if(!equalPhysicalValue(encodePhysicalValue(checkpointNative(sim)),encoded.native)||
++        !equalPhysicalValue(encodePhysicalValue(sim.wardrobeTextiles.pattern.captureDurable()),encoded.pattern))
++        throw RangeError('Accepted body/material readback differs after controller restore');
++      const tissue=encodePhysicalValue(dermis.checkpoint());
++      tissue.lastTime=encoded.controller.tissue.lastTime; // only wall-time anchor may be rebased
++      if(!equalPhysicalValue(tissue,encoded.controller.tissue)||
++        !equalPhysicalValue(encodePhysicalValue(settleHair?.checkpoint()),encoded.controller.locks)||
++        !equalPhysicalValue(encodePhysicalValue(previousTime),encoded.controller.previousTime))
++        throw RangeError('Accepted tissue/hair/clock readback differs');
+     },
+     restoreWardrobeSkeleton(){sim.skel.update();},
+     // Called only by the isolated capture stage after restoring the accepted pose.
+--- a/providers/room-resident/web/ivory-cloud.js
++++ b/providers/room-resident/web/ivory-cloud.js
+@@ -358,7 +358,7 @@
+     return {format:'wardrobe-physical/1',signature,version,report:api.report,entries,addresses,
+       positions:surface.p,previous:surface.prev,prior,skinOrder:exportContactOrder(surface)};
+   }
+-  function restoreDurable(row,axes,reuse=null){
++  function restoreDurable(row,axes,reuse=null,verify=!reuse){
+     if(row?.format!=='wardrobe-physical/1'||row.signature!==JSON.stringify(axes)||!row.entries?.length||
+        !(row.addresses instanceof Uint32Array)||row.addresses.length!==surface.p.length||row.positions?.length!==surface.p.length||
+        row.previous?.length!==surface.p.length||!(row.prior instanceof Map)||
+@@ -404,7 +404,7 @@
+     publish();
+     // The capture host performs one complete readback after the pose,
+     // native buffers, controller and scene have all been installed.
+-    if(reuse)return;
++    if(!verify)return;
+     // Re-read the exact working state before accepting custody; readback
+     // compares topology, previous state, contact order, fine history and
+     // adaptive binding, not just the displayed vertices.
+@@ -431,6 +431,10 @@
+       signature=JSON.stringify(axes);
+       surface=posedBodySurface(sim,[],PRESETS.wardrobe);
+       restoreDurable(row,axes);
++    },
++    restoreAccepted(row){
++      if(!built||!surface||!signature)throw RangeError('Unbound accepted pattern');
++      restoreDurable(row,JSON.parse(signature),built,false);
+     },
+     restoreCapture(row){
+       if(!built||!surface||!signature)throw RangeError('Unbound capture pattern');
+@@ -489,8 +493,8 @@
+       const start=performance.now();
+       surface=posedBodySurface(sim,[],PRESETS.wardrobe,prior,surface);
+       if(shouldYield?.())yield;
+-      if(!built&&origin?.format==='wardrobe-physical/1'){
+-        try{restoreDurable(origin,axes);}catch(error){release();throw error;}
++      if(origin?.format==='wardrobe-physical/1'){
++        try{restoreDurable(origin,axes,built??null,true);}catch(error){release();throw error;}
+         return;
+       }
+       const skin=surfaceTriangles(surface);
+--- /dev/null
++++ b/providers/room-resident/web/accepted_body_boundary.js
+@@ -0,0 +1,33 @@
++// Body/physiology phase is an accepted simulation coordinate, not the
++// changing wall-time presentation target. One existing durable body blob
++// is held in memory; no additional geometry snapshot is made per retry.
++export const BODY_HORIZON=1/30; // existing fitted garment stepTime upper interval
++export class AcceptedBodyBoundary {
++ constructor(){this.parent=null;}
++ remember(raw,state,time,small){
++   if(typeof raw!=="string"||!Number.isFinite(time))return false;
++   this.parent={raw,state,time,small};
++   return true;
++ }
++ target(state,cursor=this.parent){
++   if(state.wardrobeCheckpoint)return {time:state.wardrobeCheckpoint.controller?.previousTime??state.clock,state};
++   if(!cursor||!Number.isFinite(cursor.time))return {time:state.clock,state};
++   const before=cursor.state,elapsed=state.physicalElapsed;
++   const sameAction=!!state.actionId&&state.actionId===before?.actionId;
++   const delta=sameAction&&Number.isFinite(before.physicalElapsed)&&Number.isFinite(elapsed)?elapsed-before.physicalElapsed:
++     state.actionId&&Number.isFinite(elapsed)?elapsed:null;
++   // A positive admitted action interval retains its sample horizon. A
++   // passive or held pose advances physiological phase only by the
++   // existing bounded material horizon, never by a fresh wall delay.
++   const dt=delta>0?Math.min(BODY_HORIZON,delta):BODY_HORIZON;
++   const time=cursor.time+dt;
++   // For passive frames the body and room own the same physical target
++   // clock. Active action clock remains the server's admitted trajectory
++   // identity; its physiological phase is separate.
++   return {time,state:state.actionId?state:{...state,clock:Number.isFinite(before?.clock)?before.clock+dt:time}};
++ }
++ rollback(restore){
++   if(!this.parent)return false;
++   restore(this.parent);return true;
++ }
++}
+--- /dev/null
++++ b/providers/room-resident/tests/accepted-body-boundary.test.mjs
+@@ -0,0 +1,30 @@
++import test from 'node:test';import assert from 'node:assert/strict';
++import {AcceptedBodyBoundary,BODY_HORIZON} from '../web/accepted_body_boundary.js';
++import {encodePhysicalValue,decodePhysicalValue} from '../web/host_checkpoint.js';
++import {Vector3,Quaternion} from 'three';
++const parent={roomRevision:'r',physicalEpoch:'e',actionId:'',clock:100,x:1,z:2,posture:'standing'};
++function fixture(){const b=new AcceptedBodyBoundary();
++ const state={pose:[new Vector3(1,2,3),new Quaternion()],tissue:new Float64Array([.01,-.0,.02]),material:new Float64Array([.2,.4])};
++ const raw=JSON.stringify(encodePhysicalValue(state));b.remember(raw,parent,12,{hands:['parent']});return {b,state,raw};}
++test('retry target is phase- and interval-identical despite fresh presentation time',()=>{
++ const {b}=fixture(),a=b.target({...parent,clock:800}),retry=b.target({...parent,clock:980});
++ assert.equal(a.time,12+BODY_HORIZON);assert.equal(a.state.clock,100+BODY_HORIZON);assert.deepEqual(a,retry);
++ const changed=b.target({...parent,clock:1800,x:1.08,roomRevision:'new'});
++ assert.equal(changed.state.x,1.08);assert.equal(changed.state.roomRevision,'new');assert.equal(changed.time,a.time);
++ assert.equal(b.parent.time,12);
++});
++test('exact durable codec restores rejected body pose, tissue and material; only joint ACK rotates parent',()=>{
++ const {b,state,raw}=fixture();state.pose[0].x=9;state.tissue[0]=.3;state.material[1]=.9;
++ let restored;assert.ok(b.rollback(p=>{restored=decodePhysicalValue(JSON.parse(p.raw));}));
++ assert.deepEqual(restored.pose[0].toArray(),[1,2,3]);assert.equal(restored.tissue[0],.01);assert.ok(Object.is(restored.tissue[1],-0));assert.equal(restored.material[1],.4);
++ assert.equal(b.parent.raw,raw);const target=b.target({...parent,clock:900});b.remember(raw,target.state,target.time,{hands:['accepted']});
++ assert.equal(b.target({...parent,clock:1500}).time,12+2*BODY_HORIZON);
++});
++test('active action retains admitted trajectory metadata, samples physiology on accepted horizon',()=>{
++ const {b}=fixture();const active={...parent,actionId:'a',physicalElapsed:.02,clock:500,progress:.1,x:2};
++ const t=b.target(active);assert.equal(t.state,active);assert.equal(t.time,12+.02);
++ const next={...active,physicalElapsed:.03,clock:501,progress:.2};
++ const u=b.target(next,t);assert.ok(Math.abs(u.time-(12+.03))<1e-12);assert.equal(u.state.progress,.2);
++ const reconstructed={...active,wardrobeCheckpoint:{controller:{previousTime:7}}};
++ assert.equal(b.target(reconstructed).time,7);
++});

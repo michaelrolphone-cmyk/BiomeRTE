@@ -1,0 +1,37 @@
+{
+  "scope": "CPU arithmetic diagnostic, synthetic rebased patches only",
+  "sourceSha256": "e559e178ab8435036e1c9bacd29809a77e8194141fb07ec5a6e5b2b05ddb5cdb",
+  "intervalCount": 288,
+  "double": {
+    "maxPositionM": 5.329070518200751e-15,
+    "maxHistory": 5.183267010044901e-14,
+    "maxEnergyJ": 5.325601071248798e-16,
+    "maxTension": 2.9820590441431705e-13,
+    "linePathDifferences": 48,
+    "passesShellParity": false
+  },
+  "float": {
+    "maxPositionM": 5.67768143611147e-09,
+    "maxHistory": 2.0751389944069498e-08,
+    "maxEnergyJ": 1.61271250455515e-09,
+    "maxTension": 2.5256175351096033e-07,
+    "linePathDifferences": 123,
+    "passesShellParity": false
+  },
+  "Pair": {
+    "maxPositionM": 5.4461102294567354e-11,
+    "maxHistory": 1.6506035080410264e-10,
+    "maxEnergyJ": 2.5705593252947634e-13,
+    "maxTension": 3.323274988531466e-11,
+    "linePathDifferences": 72,
+    "passesShellParity": false
+  },
+  "Compensated": {
+    "maxPositionM": 5.329070518200751e-15,
+    "maxHistory": 5.126194607685264e-14,
+    "maxEnergyJ": 4.544975507059235e-16,
+    "maxTension": 2.8888003100746573e-13,
+    "linePathDifferences": 72,
+    "passesShellParity": false
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "note": "Fill concrete project and immutable base commit from the chosen repository before admission; this example starts nothing. Template may be esp-idf@2 for ESP work.",
+  "workspace_request": {
+    "template": "linux-basic@1",
+    "name": "source"
+  },
+  "source_request": {
+    "url": "https://github.com/team/project.git",
+    "project": "team/project",
+    "base_commit": "<full resolved commit SHA>",
+    "branch": "biome/task-identifier"
+  },
+  "build_test_recipe": {
+    "commands": [
+      [
+        "python3",
+        "-m",
+        "unittest",
+        "discover"
+      ]
+    ]
+  },
+  "git_mcp_request": {
+    "tool": "create_pull_request",
+    "schema_digest": "3353f20b6d72b4687cb2d88a7f2412fb0c7d7ae5b7acef5f5fc10f26959729b4",
+    "arguments": {
+      "project": "team/project",
+      "head": "biome/task-identifier",
+      "base": "main",
+      "title": "Reviewed workflow change",
+      "body": "The workflow retains the tested commit and final review.",
+      "draft": true
+    }
+  }
+}

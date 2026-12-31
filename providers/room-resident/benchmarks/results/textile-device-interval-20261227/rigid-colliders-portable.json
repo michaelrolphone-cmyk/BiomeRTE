@@ -1,0 +1,166 @@
+{
+  "scope": "Actual sampled clothing surface, transformed disk and compound furniture collision with supported native shell",
+  "device": {
+    "protocol": "variational-v2",
+    "device": "portable",
+    "precision": "binary64",
+    "uploads": 3,
+    "attempts": 3,
+    "deviceIntervals": 0,
+    "portableIntervals": 3,
+    "rollbacks": 0,
+    "fallbacks": 0,
+    "faults": 0,
+    "checkpointRebases": 0,
+    "provisionalSubsteps": 0,
+    "linkCount": 0,
+    "callBytes": 18076,
+    "replyBytes": 2724,
+    "peakBufferBytes": 48712,
+    "kernelMs": 0.140874,
+    "boundaryMs": 87.06412499999999,
+    "setupMs": 85.10137500000002,
+    "contextSwitches": 1,
+    "deviceOuterSaves": 3,
+    "residentContexts": 1
+  },
+  "results": [
+    {
+      "kind": "surface",
+      "errors": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "force": 1.6263032587282567e-19,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0,
+        "work": 0
+      },
+      "forceN": 0.000463537463263583,
+      "nodes": {
+        "clothing": [
+          1,
+          3,
+          4,
+          5,
+          7
+        ]
+      },
+      "report": {
+        "substeps": 1,
+        "iterationRetries": 0,
+        "retries": 0,
+        "maxAcceptedSweeps": 6,
+        "unresolvedJ": 0,
+        "checked": true,
+        "workBoundJ": 0,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 0,
+        "netWorkResidualJ": -1.5521565548661413e-07,
+        "workToleranceJ": 1e-08
+      },
+      "dispatch": {
+        "attempts": 1,
+        "faults": 0,
+        "fallbacks": 0
+      }
+    },
+    {
+      "kind": "disk",
+      "errors": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "force": 2.168404344971009e-19,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0,
+        "work": 0
+      },
+      "forceN": 0.0014601771806905847,
+      "nodes": {
+        "disk": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
+      },
+      "report": {
+        "substeps": 1,
+        "iterationRetries": 0,
+        "retries": 0,
+        "maxAcceptedSweeps": 6,
+        "unresolvedJ": 0,
+        "checked": true,
+        "workBoundJ": 0,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 0,
+        "netWorkResidualJ": -6.635520000000697e-07,
+        "workToleranceJ": 1e-08
+      },
+      "dispatch": {
+        "attempts": 1,
+        "faults": 0,
+        "fallbacks": 0
+      }
+    },
+    {
+      "kind": "compound",
+      "errors": {
+        "p": 0,
+        "prev": 0,
+        "history": 0,
+        "force": 8.673617379884035e-19,
+        "membraneJ": 0,
+        "bendingJ": 0,
+        "kineticJ": 0,
+        "gravityJ": 0,
+        "totalJ": 0,
+        "work": 0
+      },
+      "forceN": 0.0014601824383473439,
+      "nodes": {
+        "compound": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
+      },
+      "report": {
+        "substeps": 1,
+        "iterationRetries": 0,
+        "retries": 0,
+        "maxAcceptedSweeps": 6,
+        "unresolvedJ": 0,
+        "checked": true,
+        "workBoundJ": 0,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 0,
+        "netWorkResidualJ": -6.635515880123833e-07,
+        "workToleranceJ": 1e-08
+      },
+      "dispatch": {
+        "attempts": 1,
+        "faults": 0,
+        "fallbacks": 0
+      }
+    }
+  ]
+}

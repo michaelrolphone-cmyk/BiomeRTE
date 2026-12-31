@@ -1,0 +1,1011 @@
+{
+  "source": "b01d69a0683ef73f644a77033ce3eeb70e3fe7a4",
+  "receipt_sha256": "9edba78d159c9fd51d99f237da55d74fe4ad24677dcc27b58d14fd9b3f9e26ca",
+  "platform": "Apple M2 CPU",
+  "scope": "Matched private enrolled state. Run runtime-controlled.mjs with 1 and 0.5, same PROBE_ADDRESS, distinct DENSE_OUTPUT. One opposed hand probe, two 1 mm translations, release. Compare dense positions in original material node order. No GPU or voluntary hand claim.",
+  "qualified": false,
+  "dense": [
+    {
+      "arm": "dense",
+      "status": 0,
+      "elapsedSeconds": 54.899
+    },
+    {
+      "arm": "dense",
+      "type": "stage",
+      "stage": "initial-ready",
+      "id": "tops",
+      "faces": 7920
+    },
+    {
+      "arm": "dense",
+      "type": "stage",
+      "stage": "initial-ready",
+      "id": "fittedLime",
+      "faces": 34176
+    },
+    {
+      "arm": "dense",
+      "type": "stage",
+      "stage": "solving",
+      "faces": [
+        7920,
+        34176
+      ]
+    },
+    {
+      "arm": "dense",
+      "type": "standing",
+      "i": 0,
+      "accepted": true,
+      "solveMs": 3277.5140409999985,
+      "profile": {
+        "membraneMs": 0,
+        "bendingMs": 0.08254200000010314,
+        "contactMs": 2384.540460000004,
+        "gripSeamMs": 2.367708000001585,
+        "orderedPairs": 8,
+        "candidatePairs": 8,
+        "capsuleMs": 59.68133400000079,
+        "rigidMs": 73.6182090000002,
+        "selfMs": 1157.4069580000032,
+        "refitMs": 326.0541669999984,
+        "energyMs": 37.21845899999971,
+        "trials": 2,
+        "sweeps": 12,
+        "rewinds": 0,
+        "assemblyMs": 365.4273770000036,
+        "predictorMs": 45.08645899999101,
+        "faceGradientMs": 94.72379400000136,
+        "hingeGradientMs": 102.96504000000277,
+        "directionMs": 2.4823749999995925,
+        "lineSearchMs": 119.67912499999875,
+        "lineAccepted": 12,
+        "lineEvaluations": 12,
+        "historyMs": 23.17004100000122,
+        "endpointMs": 379.7808750000004,
+        "deviceTrialMs": 0
+      },
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 7920,
+          "visualFaces": 7920
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 34176,
+          "visualFaces": 34176
+        }
+      ],
+      "adaptive": [
+        {
+          "id": "tops",
+          "reason": "initial qualified representation",
+          "faces": 7920,
+          "attempts": []
+        },
+        {
+          "id": "fittedLime",
+          "reason": "initial qualified representation",
+          "faces": 34176,
+          "attempts": []
+        }
+      ]
+    },
+    {
+      "arm": "dense",
+      "type": "stage",
+      "stage": "solving",
+      "faces": [
+        7920,
+        34176
+      ]
+    },
+    {
+      "arm": "dense",
+      "type": "standing",
+      "i": 1,
+      "accepted": true,
+      "solveMs": 4093.5491250000014,
+      "profile": {
+        "membraneMs": 0,
+        "bendingMs": 0.05087499999717693,
+        "contactMs": 3165.152249000006,
+        "gripSeamMs": 2.3866679999919143,
+        "orderedPairs": 8,
+        "candidatePairs": 8,
+        "capsuleMs": 63.20854299999701,
+        "rigidMs": 21.22441699999763,
+        "selfMs": 1270.671751000009,
+        "refitMs": 337.3735000000015,
+        "energyMs": 50.8806259999983,
+        "trials": 2,
+        "sweeps": 12,
+        "rewinds": 0,
+        "assemblyMs": 365.22545999999784,
+        "predictorMs": 55.28375099999539,
+        "faceGradientMs": 64.10049800000343,
+        "hingeGradientMs": 85.15495799999917,
+        "directionMs": 2.019583999994211,
+        "lineSearchMs": 158.44966600000407,
+        "lineAccepted": 12,
+        "lineEvaluations": 12,
+        "historyMs": 16.048165999996854,
+        "endpointMs": 395.6288749999985,
+        "deviceTrialMs": 0
+      },
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 7920,
+          "visualFaces": 7920
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 34176,
+          "visualFaces": 34176
+        }
+      ],
+      "adaptive": []
+    },
+    {
+      "arm": "dense",
+      "type": "probe",
+      "capacityN": 0.026956799999997817,
+      "probeRadiiMm": [
+        9.84,
+        7.967999999999999
+      ],
+      "initialHandles": 3
+    },
+    {
+      "arm": "dense",
+      "type": "stage",
+      "stage": "solving",
+      "faces": [
+        7920,
+        34176
+      ]
+    },
+    {
+      "arm": "dense",
+      "type": "loaded",
+      "i": 0,
+      "accepted": true,
+      "handles": 3,
+      "solveMs": 4361.549082999998,
+      "wallMs": 6176.761458000001,
+      "profile": {
+        "membraneMs": 0,
+        "bendingMs": 0.05941700000403216,
+        "contactMs": 3103.2485839999863,
+        "gripSeamMs": 3.12878999998793,
+        "orderedPairs": 8,
+        "candidatePairs": 8,
+        "capsuleMs": 56.087874000004376,
+        "rigidMs": 12.131790999985242,
+        "selfMs": 1181.817251999979,
+        "refitMs": 367.0962919999947,
+        "energyMs": 83.60670799999934,
+        "trials": 2,
+        "sweeps": 12,
+        "rewinds": 0,
+        "assemblyMs": 314.1147079999864,
+        "predictorMs": 30.653375000001688,
+        "faceGradientMs": 122.53803900000639,
+        "hingeGradientMs": 70.01325099999667,
+        "directionMs": 1.6569200000012643,
+        "lineSearchMs": 89.01524999998946,
+        "lineAccepted": 12,
+        "lineEvaluations": 12,
+        "historyMs": 12.537125000002561,
+        "endpointMs": 539.9598750000005,
+        "deviceTrialMs": 0
+      },
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 7920,
+          "visualFaces": 7920
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 34176,
+          "visualFaces": 34176
+        }
+      ],
+      "adaptive": [],
+      "capacityN": 0.026956799999997817,
+      "result": {
+        "checked": true,
+        "unresolvedJ": 0,
+        "workBoundJ": 1.43381862294009e-06,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 6.424802527872107e-10
+      },
+      "thickness": {
+        "body": {
+          "count": 1,
+          "maxMm": 1.297662482026632e-07
+        },
+        "cloth": {
+          "count": 2,
+          "maxMm": 2.9547006388883773e-07
+        }
+      },
+      "handContacts": [
+        {
+          "id": "tops",
+          "nodes": 0
+        },
+        {
+          "id": "fittedLime",
+          "nodes": 4
+        }
+      ],
+      "handleReceipts": [
+        {
+          "id": "fittedLime",
+          "capacityN": 0.008985599999999273,
+          "forceEstimateN": 0.0003919865834881622,
+          "slipM": 0.00018088381099967
+        },
+        {
+          "id": "fittedLime",
+          "capacityN": 0.008985599999999273,
+          "forceEstimateN": 0.00039482615449464215,
+          "slipM": 0.00016373875947001866
+        },
+        {
+          "id": "fittedLime",
+          "capacityN": 0.008985599999999273,
+          "forceEstimateN": 0.00036257198857708153,
+          "slipM": 4.581343305301392e-05
+        }
+      ]
+    },
+    {
+      "arm": "dense",
+      "type": "stage",
+      "stage": "solving",
+      "faces": [
+        7920,
+        34176
+      ]
+    },
+    {
+      "arm": "dense",
+      "type": "loaded",
+      "i": 1,
+      "accepted": true,
+      "handles": 3,
+      "solveMs": 4158.731832999998,
+      "wallMs": 8675.710791999998,
+      "profile": {
+        "membraneMs": 0,
+        "bendingMs": 0.05004200000257697,
+        "contactMs": 3292.349914999999,
+        "gripSeamMs": 5.106583999993745,
+        "orderedPairs": 8,
+        "candidatePairs": 8,
+        "capsuleMs": 62.80312599999888,
+        "rigidMs": 8.574291999997513,
+        "selfMs": 1546.5614599999753,
+        "refitMs": 519.3929559999888,
+        "energyMs": 64.97899999999936,
+        "trials": 2,
+        "sweeps": 12,
+        "rewinds": 0,
+        "assemblyMs": 271.0660030000072,
+        "predictorMs": 37.093002000001434,
+        "faceGradientMs": 66.54153899999801,
+        "hingeGradientMs": 72.2136690000043,
+        "directionMs": 1.5864580000124988,
+        "lineSearchMs": 93.53712599998107,
+        "lineAccepted": 12,
+        "lineEvaluations": 12,
+        "historyMs": 18.445624999993015,
+        "endpointMs": 452.52587499999936,
+        "deviceTrialMs": 0
+      },
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 7920,
+          "visualFaces": 7920
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 34176,
+          "visualFaces": 34176
+        }
+      ],
+      "adaptive": [],
+      "capacityN": 0.0006241096056077611,
+      "result": {
+        "checked": true,
+        "unresolvedJ": 0,
+        "workBoundJ": 1.433295901044842e-06,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 1.125856344876231e-07
+      },
+      "thickness": {
+        "body": {
+          "count": 7,
+          "maxMm": 2.603088944489471e-05
+        },
+        "cloth": {
+          "count": 2,
+          "maxMm": 6.592317859134555e-08
+        }
+      },
+      "handContacts": [
+        {
+          "id": "tops",
+          "nodes": 0
+        },
+        {
+          "id": "fittedLime",
+          "nodes": 4
+        }
+      ],
+      "handleReceipts": [
+        {
+          "id": "fittedLime",
+          "capacityN": 0.000208036535202587,
+          "forceEstimateN": 0.000208036535202587,
+          "slipM": 0.0002235783956875386
+        },
+        {
+          "id": "fittedLime",
+          "capacityN": 0.000208036535202587,
+          "forceEstimateN": 0.0002052068885699655,
+          "slipM": 0.00013805520830985785
+        },
+        {
+          "id": "fittedLime",
+          "capacityN": 0.000208036535202587,
+          "forceEstimateN": 0.000208036535202587,
+          "slipM": 0.00015654482829361945
+        }
+      ]
+    },
+    {
+      "arm": "dense",
+      "type": "stage",
+      "stage": "solving",
+      "faces": [
+        7920,
+        34176
+      ]
+    },
+    {
+      "arm": "dense",
+      "type": "released",
+      "i": 2,
+      "accepted": true,
+      "handles": 0,
+      "solveMs": 3929.976125000001,
+      "wallMs": 5124.388124999998,
+      "profile": {
+        "membraneMs": 0,
+        "bendingMs": 0.07895899999857647,
+        "contactMs": 2883.088502000006,
+        "gripSeamMs": 1.4970420000026934,
+        "orderedPairs": 8,
+        "candidatePairs": 8,
+        "capsuleMs": 53.87387399999716,
+        "rigidMs": 4.307541000009223,
+        "selfMs": 1159.1037070000093,
+        "refitMs": 279.44387499998993,
+        "energyMs": 174.81454000000667,
+        "trials": 2,
+        "sweeps": 12,
+        "rewinds": 0,
+        "assemblyMs": 313.565042000002,
+        "predictorMs": 14.656249999985448,
+        "faceGradientMs": 69.53391600001487,
+        "hingeGradientMs": 56.76162499999191,
+        "directionMs": 1.5252520000140066,
+        "lineSearchMs": 171.00912399998924,
+        "lineAccepted": 12,
+        "lineEvaluations": 12,
+        "historyMs": 12.843416999996407,
+        "endpointMs": 465.5626670000056,
+        "deviceTrialMs": 0
+      },
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 7920,
+          "visualFaces": 7920
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 34176,
+          "visualFaces": 34176
+        }
+      ],
+      "adaptive": [],
+      "capacityN": 0,
+      "result": {
+        "checked": true,
+        "unresolvedJ": 0,
+        "workBoundJ": 0,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 0
+      },
+      "thickness": {
+        "body": {
+          "count": 20,
+          "maxMm": 3.8909957156068545e-05
+        },
+        "cloth": {
+          "count": 4,
+          "maxMm": 5.665341470690449e-08
+        }
+      },
+      "handContacts": [
+        {
+          "id": "tops",
+          "nodes": 0
+        },
+        {
+          "id": "fittedLime",
+          "nodes": 0
+        }
+      ],
+      "handleReceipts": []
+    }
+  ],
+  "adaptive": [
+    {
+      "arm": "adaptive",
+      "status": 0,
+      "elapsedSeconds": 82.662
+    },
+    {
+      "arm": "adaptive",
+      "type": "stage",
+      "stage": "initial-ready",
+      "id": "tops",
+      "faces": 3696
+    },
+    {
+      "arm": "adaptive",
+      "type": "stage",
+      "stage": "initial-refinement",
+      "reason": "Reduced initial clearance",
+      "id": "fittedLime"
+    },
+    {
+      "arm": "adaptive",
+      "type": "stage",
+      "stage": "initial-refinement",
+      "reason": "Reduced initial clearance",
+      "id": "fittedLime"
+    },
+    {
+      "arm": "adaptive",
+      "type": "stage",
+      "stage": "initial-refinement",
+      "reason": "Reduced initial clearance",
+      "id": "fittedLime"
+    },
+    {
+      "arm": "adaptive",
+      "type": "stage",
+      "stage": "initial-refinement",
+      "reason": "Reduced initial clearance",
+      "id": "fittedLime"
+    },
+    {
+      "arm": "adaptive",
+      "type": "stage",
+      "stage": "initial-refinement",
+      "reason": "Reduced initial clearance",
+      "id": "fittedLime"
+    },
+    {
+      "arm": "adaptive",
+      "type": "stage",
+      "stage": "initial-ready",
+      "id": "fittedLime",
+      "faces": 34176
+    },
+    {
+      "arm": "adaptive",
+      "type": "stage",
+      "stage": "solving",
+      "faces": [
+        3696,
+        34176
+      ]
+    },
+    {
+      "arm": "adaptive",
+      "type": "standing",
+      "i": 0,
+      "accepted": true,
+      "solveMs": 13908.344959000002,
+      "profile": {
+        "membraneMs": 0,
+        "bendingMs": 0.09908400000131223,
+        "contactMs": 4539.681541000005,
+        "gripSeamMs": 3.0672900000063237,
+        "orderedPairs": 8,
+        "candidatePairs": 8,
+        "capsuleMs": 88.23933299998316,
+        "rigidMs": 77.4544150000147,
+        "selfMs": 2120.057248999983,
+        "refitMs": 677.4957499999946,
+        "energyMs": 91.88566600000195,
+        "trials": 2,
+        "sweeps": 12,
+        "rewinds": 0,
+        "assemblyMs": 552.6782899999962,
+        "predictorMs": 71.39529199999379,
+        "faceGradientMs": 159.25329099999362,
+        "hingeGradientMs": 132.1485840000023,
+        "directionMs": 3.8261250000068685,
+        "lineSearchMs": 185.61320799998794,
+        "lineAccepted": 12,
+        "lineEvaluations": 12,
+        "historyMs": 19.100790999997116,
+        "endpointMs": 421.7736670000013,
+        "deviceTrialMs": 0
+      },
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 7920,
+          "visualFaces": 7920
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 34176,
+          "visualFaces": 34176
+        }
+      ],
+      "adaptive": [
+        {
+          "id": "tops",
+          "reason": "initial qualified representation",
+          "faces": 3696,
+          "attempts": []
+        },
+        {
+          "id": "fittedLime",
+          "reason": "initial qualified representation",
+          "faces": 34176,
+          "attempts": [
+            {
+              "reason": "Reduced initial clearance",
+              "witnesses": 581,
+              "added": 1607
+            },
+            {
+              "reason": "Reduced initial clearance",
+              "witnesses": 427,
+              "added": 725
+            },
+            {
+              "reason": "Reduced initial clearance",
+              "witnesses": 25,
+              "added": 122
+            },
+            {
+              "reason": "Reduced initial clearance",
+              "witnesses": 15,
+              "added": 39
+            },
+            {
+              "reason": "Reduced initial clearance",
+              "witnesses": 15,
+              "added": 34
+            }
+          ]
+        },
+        {
+          "id": "tops",
+          "reason": "rolled-back dense/contact trial: Dense contact requires exact physical resolution",
+          "faces": 7920
+        }
+      ]
+    },
+    {
+      "arm": "adaptive",
+      "type": "stage",
+      "stage": "solving",
+      "faces": [
+        7920,
+        34176
+      ]
+    },
+    {
+      "arm": "adaptive",
+      "type": "standing",
+      "i": 1,
+      "accepted": true,
+      "solveMs": 5931.453416000004,
+      "profile": {
+        "membraneMs": 0,
+        "bendingMs": 0.1560830000016722,
+        "contactMs": 4415.124833000002,
+        "gripSeamMs": 2.062041000011959,
+        "orderedPairs": 8,
+        "candidatePairs": 8,
+        "capsuleMs": 80.23491599997942,
+        "rigidMs": 130.9057909999974,
+        "selfMs": 1205.1877060000043,
+        "refitMs": 266.69850099999167,
+        "energyMs": 132.4495839999945,
+        "trials": 2,
+        "sweeps": 12,
+        "rewinds": 0,
+        "assemblyMs": 368.9051249999975,
+        "predictorMs": 29.9078750000117,
+        "faceGradientMs": 97.349581999988,
+        "hingeGradientMs": 119.80845700000646,
+        "directionMs": 1.7532520000022487,
+        "lineSearchMs": 119.89691399998992,
+        "lineAccepted": 12,
+        "lineEvaluations": 12,
+        "historyMs": 10.27320800000598,
+        "endpointMs": 905.5868330000012,
+        "deviceTrialMs": 0
+      },
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 7920,
+          "visualFaces": 7920
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 34176,
+          "visualFaces": 34176
+        }
+      ],
+      "adaptive": [
+        {
+          "id": "tops",
+          "reason": "release retained exact full state",
+          "faces": 7920
+        }
+      ]
+    },
+    {
+      "arm": "adaptive",
+      "type": "probe",
+      "capacityN": 0.026956799999997817,
+      "probeRadiiMm": [
+        9.84,
+        7.967999999999999
+      ],
+      "initialHandles": 3
+    },
+    {
+      "arm": "adaptive",
+      "type": "stage",
+      "stage": "solving",
+      "faces": [
+        7920,
+        34176
+      ]
+    },
+    {
+      "arm": "adaptive",
+      "type": "loaded",
+      "i": 0,
+      "accepted": true,
+      "handles": 3,
+      "solveMs": 2384.3469160000095,
+      "wallMs": 3445.662750000003,
+      "profile": {
+        "membraneMs": 0,
+        "bendingMs": 0.02187499999126885,
+        "contactMs": 1762.3171239999938,
+        "gripSeamMs": 1.3109179999883054,
+        "orderedPairs": 8,
+        "candidatePairs": 8,
+        "capsuleMs": 61.198999000000185,
+        "rigidMs": 7.396250999969197,
+        "selfMs": 826.4438750000118,
+        "refitMs": 144.12333499998203,
+        "energyMs": 20.50720900000306,
+        "trials": 2,
+        "sweeps": 12,
+        "rewinds": 0,
+        "assemblyMs": 155.11520800001745,
+        "predictorMs": 6.916084000011324,
+        "faceGradientMs": 43.63262699996994,
+        "hingeGradientMs": 41.97045600002457,
+        "directionMs": 0.6325010000000475,
+        "lineSearchMs": 61.90866599998844,
+        "lineAccepted": 12,
+        "lineEvaluations": 12,
+        "historyMs": 4.600708999991184,
+        "endpointMs": 392.6217500000057,
+        "deviceTrialMs": 0
+      },
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 7920,
+          "visualFaces": 7920
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 34176,
+          "visualFaces": 34176
+        }
+      ],
+      "adaptive": [],
+      "capacityN": 0.026956799999997817,
+      "result": {
+        "checked": true,
+        "unresolvedJ": 0,
+        "workBoundJ": 1.43381862294009e-06,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 6.424802527872107e-10
+      },
+      "thickness": {
+        "body": {
+          "count": 1,
+          "maxMm": 1.297662482026632e-07
+        },
+        "cloth": {
+          "count": 2,
+          "maxMm": 2.9547006388883773e-07
+        }
+      },
+      "handContacts": [
+        {
+          "id": "tops",
+          "nodes": 0
+        },
+        {
+          "id": "fittedLime",
+          "nodes": 4
+        }
+      ],
+      "handleReceipts": [
+        {
+          "id": "fittedLime",
+          "capacityN": 0.008985599999999273,
+          "forceEstimateN": 0.0003919865834881622,
+          "slipM": 0.00018088381099967
+        },
+        {
+          "id": "fittedLime",
+          "capacityN": 0.008985599999999273,
+          "forceEstimateN": 0.00039482615449464215,
+          "slipM": 0.00016373875947001866
+        },
+        {
+          "id": "fittedLime",
+          "capacityN": 0.008985599999999273,
+          "forceEstimateN": 0.00036257198857708153,
+          "slipM": 4.581343305301392e-05
+        }
+      ]
+    },
+    {
+      "arm": "adaptive",
+      "type": "stage",
+      "stage": "solving",
+      "faces": [
+        7920,
+        34176
+      ]
+    },
+    {
+      "arm": "adaptive",
+      "type": "loaded",
+      "i": 1,
+      "accepted": true,
+      "handles": 3,
+      "solveMs": 2911.028542,
+      "wallMs": 3479.9144579999993,
+      "profile": {
+        "membraneMs": 0,
+        "bendingMs": 0.018582999997306615,
+        "contactMs": 2441.524958000009,
+        "gripSeamMs": 0.968998999989708,
+        "orderedPairs": 8,
+        "candidatePairs": 8,
+        "capsuleMs": 43.15495899997768,
+        "rigidMs": 7.221876000025077,
+        "selfMs": 978.2424160000082,
+        "refitMs": 190.88912400000845,
+        "energyMs": 19.519125999999233,
+        "trials": 2,
+        "sweeps": 12,
+        "rewinds": 0,
+        "assemblyMs": 179.61612599999353,
+        "predictorMs": 5.659918000004836,
+        "faceGradientMs": 56.94795800001884,
+        "hingeGradientMs": 42.72074900001462,
+        "directionMs": 0.7101249999541324,
+        "lineSearchMs": 73.53471000002173,
+        "lineAccepted": 12,
+        "lineEvaluations": 12,
+        "historyMs": 3.1901250000082655,
+        "endpointMs": 243.06420900000376,
+        "deviceTrialMs": 0
+      },
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 7920,
+          "visualFaces": 7920
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 34176,
+          "visualFaces": 34176
+        }
+      ],
+      "adaptive": [],
+      "capacityN": 0.0006241096056077611,
+      "result": {
+        "checked": true,
+        "unresolvedJ": 0,
+        "workBoundJ": 1.433295901044842e-06,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 1.125856344876231e-07
+      },
+      "thickness": {
+        "body": {
+          "count": 7,
+          "maxMm": 2.603088944489471e-05
+        },
+        "cloth": {
+          "count": 2,
+          "maxMm": 6.592317859134555e-08
+        }
+      },
+      "handContacts": [
+        {
+          "id": "tops",
+          "nodes": 0
+        },
+        {
+          "id": "fittedLime",
+          "nodes": 4
+        }
+      ],
+      "handleReceipts": [
+        {
+          "id": "fittedLime",
+          "capacityN": 0.000208036535202587,
+          "forceEstimateN": 0.000208036535202587,
+          "slipM": 0.0002235783956875386
+        },
+        {
+          "id": "fittedLime",
+          "capacityN": 0.000208036535202587,
+          "forceEstimateN": 0.0002052068885699655,
+          "slipM": 0.00013805520830985785
+        },
+        {
+          "id": "fittedLime",
+          "capacityN": 0.000208036535202587,
+          "forceEstimateN": 0.000208036535202587,
+          "slipM": 0.00015654482829361945
+        }
+      ]
+    },
+    {
+      "arm": "adaptive",
+      "type": "stage",
+      "stage": "solving",
+      "faces": [
+        7920,
+        34176
+      ]
+    },
+    {
+      "arm": "adaptive",
+      "type": "released",
+      "i": 2,
+      "accepted": true,
+      "handles": 0,
+      "solveMs": 2617.966042,
+      "wallMs": 3446.2191250000033,
+      "profile": {
+        "membraneMs": 0,
+        "bendingMs": 0.02549999998882413,
+        "contactMs": 2040.4274990000267,
+        "gripSeamMs": 1.3047070000029635,
+        "orderedPairs": 8,
+        "candidatePairs": 8,
+        "capsuleMs": 46.847293000028,
+        "rigidMs": 7.654791000022669,
+        "selfMs": 952.1092889999709,
+        "refitMs": 161.0091680000187,
+        "energyMs": 25.03220900001179,
+        "trials": 2,
+        "sweeps": 12,
+        "rewinds": 0,
+        "assemblyMs": 181.76558200000727,
+        "predictorMs": 5.120039999994333,
+        "faceGradientMs": 51.922916999988956,
+        "hingeGradientMs": 55.87712600005034,
+        "directionMs": 1.0148729999782518,
+        "lineSearchMs": 67.78441799999564,
+        "lineAccepted": 12,
+        "lineEvaluations": 12,
+        "historyMs": 3.4748749999998836,
+        "endpointMs": 321.42095800000243,
+        "deviceTrialMs": 0
+      },
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 7920,
+          "visualFaces": 7920
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 34176,
+          "visualFaces": 34176
+        }
+      ],
+      "adaptive": [],
+      "capacityN": 0,
+      "result": {
+        "checked": true,
+        "unresolvedJ": 0,
+        "workBoundJ": 0,
+        "handleWorkJ": 0,
+        "capsuleWorkJ": 0
+      },
+      "thickness": {
+        "body": {
+          "count": 20,
+          "maxMm": 3.8909957156068545e-05
+        },
+        "cloth": {
+          "count": 4,
+          "maxMm": 5.665341470690449e-08
+        }
+      },
+      "handContacts": [
+        {
+          "id": "tops",
+          "nodes": 0
+        },
+        {
+          "id": "fittedLime",
+          "nodes": 0
+        }
+      ],
+      "handleReceipts": []
+    }
+  ],
+  "comparison": [
+    {
+      "compare": "initial",
+      "maxPositionM": 0.0,
+      "matchedArticleIdsAndNodeCounts": true
+    },
+    {
+      "compare": "0",
+      "maxPositionM": 0.0,
+      "matchedArticleIdsAndNodeCounts": true
+    },
+    {
+      "compare": "1",
+      "maxPositionM": 0.0,
+      "matchedArticleIdsAndNodeCounts": true
+    },
+    {
+      "compare": "2",
+      "maxPositionM": 0.0,
+      "matchedArticleIdsAndNodeCounts": true
+    }
+  ]
+}

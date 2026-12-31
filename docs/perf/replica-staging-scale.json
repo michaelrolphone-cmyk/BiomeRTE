@@ -1,0 +1,217 @@
+{
+  "environment": "isolated local native SQLite and fsynced content-addressed files",
+  "blocks": 4608,
+  "changing_heads": 16,
+  "changed_blocks_per_head": 82,
+  "row_body_bytes": 59000,
+  "filesystem_reserve_bytes": 67108864,
+  "staging_budget_bytes": 67108864,
+  "interruptions": 5,
+  "process_reopens": 4,
+  "admission_at_saturation": "507",
+  "extra_peer_bytes_admitted_before_refusal": 67108864,
+  "samples": [
+    {
+      "step": "baseline",
+      "retained_roots": 1,
+      "head_sequence": 0,
+      "files": 4608,
+      "allocated_bytes": 283115520,
+      "extra_allocated_bytes": 0,
+      "db_bytes": 2199552,
+      "elapsed_s": 2.769
+    },
+    {
+      "step": "committed",
+      "retained_roots": 1,
+      "head_sequence": 1,
+      "files": 4690,
+      "allocated_bytes": 288153600,
+      "extra_allocated_bytes": 5038080,
+      "db_bytes": 4354048,
+      "elapsed_s": 3.042
+    },
+    {
+      "step": "committed",
+      "retained_roots": 1,
+      "head_sequence": 2,
+      "files": 4772,
+      "allocated_bytes": 293191680,
+      "extra_allocated_bytes": 10076160,
+      "db_bytes": 4354048,
+      "elapsed_s": 3.312
+    },
+    {
+      "step": "interrupted",
+      "retained_roots": 1,
+      "head_sequence": 2,
+      "files": 4813,
+      "allocated_bytes": 295710720,
+      "extra_allocated_bytes": 12595200,
+      "db_bytes": 4354048,
+      "elapsed_s": 3.515
+    },
+    {
+      "step": "interrupted",
+      "retained_roots": 1,
+      "head_sequence": 2,
+      "files": 4875,
+      "allocated_bytes": 299520000,
+      "extra_allocated_bytes": 16404480,
+      "db_bytes": 4354048,
+      "elapsed_s": 3.952
+    },
+    {
+      "step": "interrupted",
+      "retained_roots": 1,
+      "head_sequence": 2,
+      "files": 4947,
+      "allocated_bytes": 303943680,
+      "extra_allocated_bytes": 20828160,
+      "db_bytes": 4354048,
+      "elapsed_s": 4.16
+    },
+    {
+      "step": "committed",
+      "retained_roots": 1,
+      "head_sequence": 6,
+      "files": 5100,
+      "allocated_bytes": 313344000,
+      "extra_allocated_bytes": 30228480,
+      "db_bytes": 4354048,
+      "elapsed_s": 4.515
+    },
+    {
+      "step": "committed",
+      "retained_roots": 1,
+      "head_sequence": 7,
+      "files": 5182,
+      "allocated_bytes": 318382080,
+      "extra_allocated_bytes": 35266560,
+      "db_bytes": 4354048,
+      "elapsed_s": 4.77
+    },
+    {
+      "step": "committed",
+      "retained_roots": 1,
+      "head_sequence": 8,
+      "files": 5264,
+      "allocated_bytes": 323420160,
+      "extra_allocated_bytes": 40304640,
+      "db_bytes": 4354048,
+      "elapsed_s": 5.02
+    },
+    {
+      "step": "committed",
+      "retained_roots": 1,
+      "head_sequence": 9,
+      "files": 5346,
+      "allocated_bytes": 328458240,
+      "extra_allocated_bytes": 45342720,
+      "db_bytes": 4354048,
+      "elapsed_s": 5.278
+    },
+    {
+      "step": "interrupted",
+      "retained_roots": 1,
+      "head_sequence": 9,
+      "files": 5387,
+      "allocated_bytes": 330977280,
+      "extra_allocated_bytes": 47861760,
+      "db_bytes": 4354048,
+      "elapsed_s": 5.693
+    },
+    {
+      "step": "interrupted",
+      "retained_roots": 1,
+      "head_sequence": 9,
+      "files": 5449,
+      "allocated_bytes": 334786560,
+      "extra_allocated_bytes": 51671040,
+      "db_bytes": 4354048,
+      "elapsed_s": 5.925
+    },
+    {
+      "step": "committed",
+      "retained_roots": 1,
+      "head_sequence": 12,
+      "files": 5592,
+      "allocated_bytes": 343572480,
+      "extra_allocated_bytes": 60456960,
+      "db_bytes": 4354048,
+      "elapsed_s": 6.255
+    },
+    {
+      "step": "committed",
+      "retained_roots": 1,
+      "head_sequence": 13,
+      "files": 5674,
+      "allocated_bytes": 348610560,
+      "extra_allocated_bytes": 65495040,
+      "db_bytes": 4354048,
+      "elapsed_s": 6.534
+    },
+    {
+      "step": "committed",
+      "retained_roots": 1,
+      "head_sequence": 14,
+      "files": 5700,
+      "allocated_bytes": 350208000,
+      "extra_allocated_bytes": 67092480,
+      "db_bytes": 4354048,
+      "elapsed_s": 6.833
+    },
+    {
+      "step": "committed",
+      "retained_roots": 1,
+      "head_sequence": 15,
+      "files": 5700,
+      "allocated_bytes": 350208000,
+      "extra_allocated_bytes": 67092480,
+      "db_bytes": 4354048,
+      "elapsed_s": 7.127
+    },
+    {
+      "step": "committed",
+      "retained_roots": 1,
+      "head_sequence": 16,
+      "files": 5700,
+      "allocated_bytes": 350208000,
+      "extra_allocated_bytes": 67092480,
+      "db_bytes": 4354048,
+      "elapsed_s": 7.401
+    },
+    {
+      "step": "simulated_idle_grace_expired",
+      "retained_roots": 1,
+      "head_sequence": 16,
+      "files": 4608,
+      "allocated_bytes": 283115520,
+      "extra_allocated_bytes": 0,
+      "db_bytes": 4354048,
+      "elapsed_s": 7.707
+    },
+    {
+      "step": "uncommitted_uploads_refused",
+      "retained_roots": 1,
+      "head_sequence": 16,
+      "files": 4864,
+      "allocated_bytes": 350224384,
+      "extra_allocated_bytes": 67108864,
+      "db_bytes": 4354048,
+      "elapsed_s": 7.988
+    },
+    {
+      "step": "restart_while_saturated",
+      "retained_roots": 1,
+      "head_sequence": 16,
+      "files": 4864,
+      "allocated_bytes": 350224384,
+      "extra_allocated_bytes": 67108864,
+      "db_bytes": 4354048,
+      "elapsed_s": 8.327
+    }
+  ],
+  "max_extra_allocated_bytes": 67108864,
+  "elapsed_s": 8.33
+}

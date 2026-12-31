@@ -1,0 +1,206 @@
+{
+  "platform": "Linux",
+  "chrome": "Chromium 138.0.7204.0",
+  "experiment": "Same publisher and loopback observer handlers. Only cold-start acknowledgment ordering differs.",
+  "workload": "Synthetic 1800 ms JavaScript stall, 300 ms child initialization delay and 1280x720 WebGL box. First control at stall +100 ms. Time to matching decoded RGB on the HTTP client.",
+  "summary": {
+    "unawaited": {
+      "firstControlMedianMs": 1899.81,
+      "controlsDuringBlock": 0,
+      "controls": 9
+    },
+    "awaited": {
+      "firstControlMedianMs": 138.85,
+      "controlsDuringBlock": 9,
+      "controls": 9
+    }
+  },
+  "runs": [
+    {
+      "mode": "unawaited",
+      "eventsMs": {
+        "published": 0.0,
+        "entered": 51.72,
+        "childReady": 1142.27,
+        "exited": 1862.82,
+        "delivered": 1870.23,
+        "ack": 1879.21
+      },
+      "controls": [
+        {
+          "control": "yaw",
+          "decodedMs": 1926.67,
+          "duringBlock": false
+        },
+        {
+          "control": "pitch",
+          "decodedMs": 281.36,
+          "duringBlock": false
+        },
+        {
+          "control": "zoom",
+          "decodedMs": 101.61,
+          "duringBlock": false
+        }
+      ],
+      "distinctDecodedFrames": 3,
+      "acceptedPoses": 1,
+      "newPhysicalReceipts": 0
+    },
+    {
+      "mode": "awaited",
+      "eventsMs": {
+        "published": 0.0,
+        "childReady": 642.45,
+        "delivered": 652.96,
+        "ack": 655.63,
+        "entered": 664.51,
+        "exited": 2471.11
+      },
+      "controls": [
+        {
+          "control": "yaw",
+          "decodedMs": 156.03,
+          "duringBlock": true
+        },
+        {
+          "control": "pitch",
+          "decodedMs": 78.37,
+          "duringBlock": true
+        },
+        {
+          "control": "zoom",
+          "decodedMs": 80.09,
+          "duringBlock": true
+        }
+      ],
+      "distinctDecodedFrames": 3,
+      "acceptedPoses": 1,
+      "newPhysicalReceipts": 0
+    },
+    {
+      "mode": "awaited",
+      "eventsMs": {
+        "published": 0.0,
+        "childReady": 433.12,
+        "delivered": 439.38,
+        "ack": 443.03,
+        "entered": 448.91,
+        "exited": 2254.89
+      },
+      "controls": [
+        {
+          "control": "yaw",
+          "decodedMs": 106.85,
+          "duringBlock": true
+        },
+        {
+          "control": "pitch",
+          "decodedMs": 68.21,
+          "duringBlock": true
+        },
+        {
+          "control": "zoom",
+          "decodedMs": 83.35,
+          "duringBlock": true
+        }
+      ],
+      "distinctDecodedFrames": 3,
+      "acceptedPoses": 1,
+      "newPhysicalReceipts": 0
+    },
+    {
+      "mode": "unawaited",
+      "eventsMs": {
+        "published": 0.0,
+        "entered": 22.77,
+        "childReady": 417.13,
+        "exited": 1837.75,
+        "delivered": 1841.14,
+        "ack": 1842.47
+      },
+      "controls": [
+        {
+          "control": "yaw",
+          "decodedMs": 1899.81,
+          "duringBlock": false
+        },
+        {
+          "control": "pitch",
+          "decodedMs": 149.41,
+          "duringBlock": false
+        },
+        {
+          "control": "zoom",
+          "decodedMs": 105.19,
+          "duringBlock": false
+        }
+      ],
+      "distinctDecodedFrames": 3,
+      "acceptedPoses": 1,
+      "newPhysicalReceipts": 0
+    },
+    {
+      "mode": "unawaited",
+      "eventsMs": {
+        "published": 0.0,
+        "entered": 9.49,
+        "childReady": 609.77,
+        "exited": 1815.25,
+        "delivered": 1821.4,
+        "ack": 1824.99
+      },
+      "controls": [
+        {
+          "control": "yaw",
+          "decodedMs": 1899.36,
+          "duringBlock": false
+        },
+        {
+          "control": "pitch",
+          "decodedMs": 83.23,
+          "duringBlock": false
+        },
+        {
+          "control": "zoom",
+          "decodedMs": 77.74,
+          "duringBlock": false
+        }
+      ],
+      "distinctDecodedFrames": 3,
+      "acceptedPoses": 1,
+      "newPhysicalReceipts": 0
+    },
+    {
+      "mode": "awaited",
+      "eventsMs": {
+        "published": 0.0,
+        "childReady": 441.32,
+        "delivered": 454.59,
+        "ack": 455.72,
+        "entered": 460.57,
+        "exited": 2267.37
+      },
+      "controls": [
+        {
+          "control": "yaw",
+          "decodedMs": 138.85,
+          "duringBlock": true
+        },
+        {
+          "control": "pitch",
+          "decodedMs": 138.83,
+          "duringBlock": true
+        },
+        {
+          "control": "zoom",
+          "decodedMs": 123.93,
+          "duringBlock": true
+        }
+      ],
+      "distinctDecodedFrames": 3,
+      "acceptedPoses": 1,
+      "newPhysicalReceipts": 0
+    }
+  ]
+}

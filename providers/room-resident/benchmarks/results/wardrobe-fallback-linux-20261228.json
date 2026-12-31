@@ -1,0 +1,34 @@
+{
+  "platform": "linux",
+  "architecture": "x64",
+  "node": "v24.24.0",
+  "fixture": "48 by 16 freely falling jersey tube at 3.1 m",
+  "intervalsPerMode": 24,
+  "timerMs": 8,
+  "results": [
+    {
+      "mode": "synchronous",
+      "elapsedMs": 1927.5288300000025,
+      "callbacksDuringWork": 0,
+      "p95GapMs": 185.9620219999997,
+      "longestGapMs": 381.0253039999998,
+      "trajectory": "1d65773b2bee20f45b78181370879766a9a478f53bb971c5fadf6da8563ffa2c"
+    },
+    {
+      "mode": "js",
+      "elapsedMs": 1952.842046000001,
+      "callbacksDuringWork": 51,
+      "p95GapMs": 78.9167610000004,
+      "longestGapMs": 114.10311999999976,
+      "trajectory": "1d65773b2bee20f45b78181370879766a9a478f53bb971c5fadf6da8563ffa2c"
+    },
+    {
+      "mode": "native-unavailable",
+      "elapsedMs": 1938.716464,
+      "callbacksDuringWork": 51,
+      "p95GapMs": 83.42731499999991,
+      "longestGapMs": 174.58816800000022,
+      "trajectory": "1d65773b2bee20f45b78181370879766a9a478f53bb971c5fadf6da8563ffa2c"
+    }
+  ]
+}

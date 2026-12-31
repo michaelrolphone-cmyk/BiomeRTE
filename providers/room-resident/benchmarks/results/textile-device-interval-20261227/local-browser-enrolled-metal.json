@@ -1,0 +1,300 @@
+{
+  "result": [
+    {
+      "type": "start",
+      "packSHA": "33e4c4c6c97e2f47c42a3b381410e9be73246840df677d219c3c54b1bcd9d4eb"
+    },
+    {
+      "type": "adaptive",
+      "id": "tops",
+      "stage": "initial-ready",
+      "faces": 3488,
+      "visualFaces": 7690
+    },
+    {
+      "type": "adaptive",
+      "id": "fittedLime",
+      "stage": "initial-refinement",
+      "reason": "Reduced initial clearance",
+      "witnesses": 951,
+      "added": 1421
+    },
+    {
+      "type": "adaptive",
+      "id": "fittedLime",
+      "stage": "initial-refinement",
+      "reason": "Reduced initial clearance",
+      "witnesses": 121,
+      "added": 468
+    },
+    {
+      "type": "adaptive",
+      "id": "fittedLime",
+      "stage": "initial-ready",
+      "faces": 16560,
+      "visualFaces": 33024
+    },
+    {
+      "type": "adaptive",
+      "stage": "solving",
+      "faces": [
+        3488,
+        16560
+      ]
+    },
+    {
+      "type": "placement",
+      "mode": "local-device",
+      "numerical": {
+        "scope": "worker-provisional-candidate",
+        "device": "metal",
+        "protocol": "variational-v2",
+        "attempts": 2,
+        "metalFullIntervals": 1,
+        "deviceIntervals": 0,
+        "portableIntervals": 0,
+        "fallbacks": 0,
+        "faults": 0,
+        "nativeOuterProposals": 2,
+        "nativeOuterSweeps": 12
+      },
+      "seq": 1
+    },
+    {
+      "type": "interval",
+      "i": 0,
+      "accepted": true,
+      "wallMs": 83242.578292,
+      "solveMs": 59829.341125000006,
+      "raw": {
+        "body": 0,
+        "self": 0,
+        "between": 0,
+        "examples": {
+          "body": [],
+          "self": [],
+          "between": []
+        },
+        "degenerateSkin": 0
+      },
+      "thickness": {
+        "body": {
+          "count": 0,
+          "maxM": 0
+        },
+        "cloth": {
+          "count": 0,
+          "maxM": 0
+        }
+      },
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 3488,
+          "visualFaces": 7690
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 33024,
+          "visualFaces": 33024
+        }
+      ],
+      "eventCount": 1
+    },
+    {
+      "type": "adaptive",
+      "stage": "solving",
+      "faces": [
+        3488,
+        33024
+      ]
+    },
+    {
+      "type": "placement",
+      "mode": "local-device",
+      "numerical": {
+        "scope": "worker-provisional-candidate",
+        "device": "metal",
+        "protocol": "variational-v2",
+        "attempts": 2,
+        "metalFullIntervals": 1,
+        "deviceIntervals": 0,
+        "portableIntervals": 0,
+        "fallbacks": 0,
+        "faults": 0,
+        "nativeOuterProposals": 2,
+        "nativeOuterSweeps": 12
+      },
+      "seq": 2
+    },
+    {
+      "type": "interval",
+      "i": 1,
+      "accepted": true,
+      "wallMs": 37933.07808399999,
+      "solveMs": 30601.123416999995,
+      "raw": {
+        "body": 0,
+        "self": 0,
+        "between": 0,
+        "examples": {
+          "body": [],
+          "self": [],
+          "between": []
+        },
+        "degenerateSkin": 0
+      },
+      "thickness": {
+        "body": {
+          "count": 0,
+          "maxM": 0
+        },
+        "cloth": {
+          "count": 4,
+          "maxM": 6.97384407491973e-10
+        }
+      },
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 3488,
+          "visualFaces": 7690
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 33024,
+          "visualFaces": 33024
+        }
+      ],
+      "eventCount": 2
+    },
+    {
+      "type": "complete",
+      "requests": [
+        {
+          "kind": "local-physical-propose",
+          "bytes": 49460639
+        },
+        {
+          "kind": "local-physical-finish",
+          "bytes": 389
+        },
+        {
+          "kind": "local-physical-close",
+          "bytes": 80
+        },
+        {
+          "kind": "local-physical-propose",
+          "bytes": 38830254
+        },
+        {
+          "kind": "local-physical-finish",
+          "bytes": 388
+        },
+        {
+          "kind": "local-physical-propose",
+          "bytes": 9548468
+        },
+        {
+          "kind": "local-physical-finish",
+          "bytes": 388
+        }
+      ],
+      "events": [
+        {
+          "mode": "local-device",
+          "numerical": {
+            "scope": "worker-provisional-candidate",
+            "device": "metal",
+            "protocol": "variational-v2",
+            "attempts": 2,
+            "metalFullIntervals": 1,
+            "deviceIntervals": 0,
+            "portableIntervals": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterProposals": 2,
+            "nativeOuterSweeps": 12
+          },
+          "seq": 1
+        },
+        {
+          "mode": "local-device",
+          "numerical": {
+            "scope": "worker-provisional-candidate",
+            "device": "metal",
+            "protocol": "variational-v2",
+            "attempts": 2,
+            "metalFullIntervals": 1,
+            "deviceIntervals": 0,
+            "portableIntervals": 0,
+            "fallbacks": 0,
+            "faults": 0,
+            "nativeOuterProposals": 2,
+            "nativeOuterSweeps": 12
+          },
+          "seq": 2
+        }
+      ]
+    }
+  ],
+  "service": [
+    {
+      "kind": "local-physical-propose",
+      "mode": "local-physical-candidate",
+      "accepted": null,
+      "reason": null,
+      "bytes": 49460639
+    },
+    {
+      "kind": "local-physical-finish",
+      "mode": "local-physical-finished",
+      "accepted": false,
+      "reason": null,
+      "bytes": 389
+    },
+    {
+      "kind": "local-physical-close",
+      "mode": "closed",
+      "accepted": null,
+      "reason": null,
+      "bytes": 80
+    },
+    {
+      "kind": "local-physical-propose",
+      "mode": "local-physical-candidate",
+      "accepted": null,
+      "reason": null,
+      "bytes": 38830254
+    },
+    {
+      "kind": "local-physical-finish",
+      "mode": "local-physical-finished",
+      "accepted": true,
+      "reason": null,
+      "bytes": 388
+    },
+    {
+      "kind": "local-physical-propose",
+      "mode": "local-physical-candidate",
+      "accepted": null,
+      "reason": null,
+      "bytes": 9548468
+    },
+    {
+      "kind": "local-physical-finish",
+      "mode": "local-physical-finished",
+      "accepted": true,
+      "reason": null,
+      "bytes": 388
+    },
+    {
+      "kind": "local-physical-close",
+      "mode": "closed",
+      "accepted": null,
+      "reason": null,
+      "bytes": 80
+    }
+  ],
+  "helpersRetired": true
+}

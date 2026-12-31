@@ -1,0 +1,37 @@
+{
+  "revision": "9a3dac6f85667d502e822a0e018a5cd61a2631f7",
+  "qualificationBase": "b1b431a8f8f879497f5e5151a830289fad42d5ff",
+  "channelHarness": "shipped with this report",
+  "commits": [
+    "a77c00f658bb239d8229061699e40f76a7b30d78",
+    "11b058696bfa49f9edd995578c57673e1d627b2f",
+    "9a3dac6f85667d502e822a0e018a5cd61a2631f7"
+  ],
+  "root": "providers/room-resident",
+  "hash": "SHA-256",
+  "runtime": {
+    "native/textile_gpu/coupled_worker.hpp": "dd1aa7e9bb79e7cc6503356cbe86bc624dc73657aa73066e60f4aa054fdd4d27",
+    "native/textile_gpu/fine_history.hpp": "1b33afe09329dd544e0262b56c5818468bd1bbbfdbe7735849e3e21edce64e3a",
+    "native/textile_gpu/outer_interval.hpp": "2e7aed78106076feb953eba7042bb74add16d9b0674a33dec0c3684b47a47b8b",
+    "native/textile_gpu/solver.cpp": "2c67c84fae9ef3e73ffbf8323363de79572e5999dd5004ab882b91eec986c8b0",
+    "textile_gpu.mjs": "ba5ec188329bbbe09660eff77ed11849d2ccde73ba51fa3e45d2af92779db2e5",
+    "textile_local_service.py": "161a673fb3e1ed2a96f2eee0d04846fa7ba64534ce20d08f69be35302c904cf5",
+    "textile_session.py": "0471d529b70bbe8a55db4e79b6899ed2e25fc0a6a731357027f7d52a80f72cdc",
+    "textile_session_guard.py": "cc4dd91ffdd65997da2e0e613f1925f6460b8f6f1019d9e05ac5e9d3c9b29c58",
+    "textile_session_worker.mjs": "1953960f607336bc3552e1334f9e71505159020462ebff519e0f1de2757442d2",
+    "web/textile_device_solver.js": "d3cb46f5f3e692dfb39dec0c66d1f66a5f79eda55e1a7c735f3c30e33cda1790",
+    "web/textile_kinematic_surface.js": "05b5ca6f2195ffd12e6008b50e5d2a5c79b10320f9f021307e415ea4bc082919",
+    "web/textile_local_trial.js": "24b72320c81a712682373d91be833729052f73fbdc579013ce317c824c102a2f",
+    "web/textile_physics.js": "ee8b1dbe8b7a18ec7852cdac6b0edae67c5b8d43e66c18585f4835edb00a7c38",
+    "web/textile_remote_client.js": "d23f07a8e25ab5dfb52b7d3b6e210231725330cbcf4c64a572b8afa7ae6ba80f"
+  },
+  "qualification": {
+    "benchmarks/device-host-packet.mjs": "72b214d8559dfaffca1eb60c6c7b40ba97e42d34ae898db6144a5ab4be444fd8",
+    "benchmarks/device-rollback.mjs": "bf55d64cc135f66f85dc27fe147ce7efa74c3288c2d54b248c0e561ff63763b1",
+    "benchmarks/device_host_profile.py": "645d4675fbc7174c82c560200ab8287536aae45519f107f319975431095464ac",
+    "benchmarks/device_interval_guard.py": "3f941fd600e08c631b53ec00875541760ce7662275e0d8def1d586c9365c4724",
+    "tests/test_textile_host_buffers.py": "9e114f854333a165ec4243b68d170be8cb2e4e068fdac2a0e60c0e0684aaa0da",
+    "tests/textile-local-references.test.mjs": "f874751cff901586bf5aeba42e41a449a9e4d2f43d2985efd95ba0b0c391d702",
+    "benchmarks/device_host_channel.py": "6e0a52a0e85d305d51fd590cc257436064f935596ceef1f85f56e11b24b76f04"
+  }
+}
