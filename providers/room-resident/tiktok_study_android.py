@@ -791,16 +791,27 @@ class Browser:
     def _watch(self, pair, key):
         ui, frame = self._wait(pair, _movie)
         identity, text = _movie(ui)
-        playback = _Playback(ui['capturedAt'])
+        playback = _Playback(ui['capturedAt']);visible={}
         while True:
             self.check()
             _guard(ui)
             movie = _movie(ui)
             if ui['package'] not in PACKAGES or not movie or movie[0] != identity:
                 raise StudyUnavailable('Player identity changed')
-            evidence = playback.feed(ui['capturedAt'], frame, _clock(ui))
+            stamp=ui['capturedAt']
+            evidence = playback.feed(stamp, frame, _clock(ui))
+            # Retain visible text only at actually retained frames, including
+            # changing captions. They are screen labels, never a transcript.
+            visible[stamp]=movie[1]
+            visible={t:visible[t] for t,_ in playback.frames if t in visible}
             if evidence:
+                sources=[dict(index=i,capturedAt=t,offsetSeconds=t-playback.start,
+                              sha256=hashlib.sha256(jpeg).hexdigest())
+                         for i,(t,jpeg) in enumerate(playback.frames)]
+                captions=[dict(frame=i,text=visible[t]) for i,(t,_) in enumerate(playback.frames) if t in visible]
                 return ui, dict(key=key, text=text, frames=[_url(jpeg) for _,jpeg in playback.frames],
+                                frameSources=sources,visibleTextSamples=captions,
+                                audio=dict(status='unavailable',reason='no paired digital speech source'),
                                 playback=evidence, watchedSeconds=round(playback.last-playback.start,3),
                                 capturedAt=playback.start)
             ui, frame = self._read(newer=True)
@@ -822,6 +833,9 @@ class Browser:
                     profile, frame = self._wait(opened,lambda v:_header(v) == followed)
                     text = '\n'.join(n['label'] for n in profile['nodes'] if n['y'] < 650)
                     item = dict(key=key, followed=followed, text=text, frames=[_url(frame)],
+                                frameSources=[dict(index=0,capturedAt=profile['capturedAt'],offsetSeconds=0.,
+                                                   sha256=hashlib.sha256(frame).hexdigest())],
+                                visibleTextSamples=[dict(frame=0,text=text)],audio=dict(status='not-applicable'),
                                 capturedAt=profile['capturedAt'])
                 else:
                     profile, item = self._watch(opened,key)

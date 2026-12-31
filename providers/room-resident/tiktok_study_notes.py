@@ -6,6 +6,8 @@ caller owns the world lock and transaction only for the two write functions.
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+import base64
+import math
 import json
 import threading
 from urllib.error import HTTPError
@@ -39,11 +41,20 @@ Describe visible content separately from tentative interpretations. Leave
 unsupported interpretations empty. Return only the requested JSON."""
 STUDY = RULES + """
 Describe what is visible in the sampled frames and accessible labels in one
-or two concrete sentences. No audio is provided. Do not extrapolate to unseen
-frames. For a followed profile describe its advertised work or themes, not
+or two concrete sentences. Audio availability is explicit. Visible captions
+or sound labels are screen metadata, not heard speech or an audio transcript.
+Never quote song lyrics, imitate music, or invent dialogue. Summarize visible
+text rather than reproduce it. Do not extrapolate to unseen frames. For a followed profile describe its advertised work or themes, not
 the friend's own content. For a repost or like describe the original clip
 without attributing it to the friend. Use uncertainty for missing context or
-ambiguity. Give at most one brief phrase for each requested interpretation."""
+ambiguity. Give at most one brief phrase for each requested interpretation.
+List ordinary visible objects using short consistent names, actual supplied
+frame indices and a plain visual context (e.g. on a table, in background).
+Mark visibility clear or uncertain. Do not identify people, private addresses,
+sensitive possessions, or infer ownership from appearance or repetition.
+For a directly evidenced ownership statement only, give its exact brief
+visible-text excerpt as ownershipClaim; otherwise leave it empty. A claim
+in any video is not independently verified ownership of the studied account."""
 COMPACT = RULES + """
 Condense this section into a brief profile overview. Keep only supported
 themes. Retain uncertainty, conflicting signals and exceptions. Avoid claims
@@ -135,6 +146,51 @@ def _ask(service, check, config, guide, evidence, schema, frames=(), *, lane="ti
                     model_log.context.reset(token)
 
 
+def _frame_sources(item):
+    """Only actual supplied image digests; older sources have unknown timing."""
+    rows=[]
+    supplied=item.get("frameSources")
+    frames=item["frames"]
+    if supplied is not None and (not isinstance(supplied,list) or len(supplied)!=len(frames)):
+        raise ValueError("Frame source count mismatch")
+    for i,uri in enumerate(frames):
+        digest=hashlib.sha256(base64.b64decode(uri.partition(",")[2],validate=True)).hexdigest()
+        row=dict(index=i,sha256=digest)
+        if supplied is not None:
+            src=supplied[i]
+            if not isinstance(src,dict) or src.get("index")!=i or src.get("sha256")!=digest:
+                raise ValueError("Frame source digest mismatch")
+            for key in ("capturedAt","offsetSeconds"):
+                value=src.get(key)
+                if type(value) not in (int,float) or not math.isfinite(value) or value<0:
+                    raise ValueError("Invalid frame source time")
+                row[key]=value
+        rows.append(row)
+    return rows
+
+
+def _object_rows(rows, indices, visible):
+    if not isinstance(rows,list):
+        raise ValueError("Unexpected visible objects")
+    out=[]
+    for row in rows:
+        if (not isinstance(row,dict) or set(row)!={"name","frames","context","visibility","ownershipClaim"}
+                or row["visibility"] not in ("clear","uncertain") or not isinstance(row["frames"],list)
+                or not row["frames"] or any(type(i) is not int or i not in indices for i in row["frames"])):
+            continue  # An unsupported object must not erase other actual observations.
+        try:name,context,claim=(_text(row[k]) for k in ("name","context","ownershipClaim"))
+        except ValueError:continue
+        if not name:continue
+        frames=sorted(set(row["frames"]))
+        matched=[i for i in frames if claim and claim.casefold() in " ".join(visible.get(i,"").split()).casefold()]
+        # Keep the exact source reference, not the quoted third-party text.
+        # An explicitly visible *claim*, even if correctly attributed by Qwen,
+        # is not independent ownership proof.
+        ownership=dict(status="visible-claim",frames=matched,claimDigest=hashlib.sha256(claim.encode()).hexdigest()) if matched else dict(status="unknown")
+        out.append(dict(name=name,context=context,visibility=row["visibility"],frames=frames,ownership=ownership))
+    return out
+
+
 def analyze(service, handle, section, item, check):
     """Study all sampled frames, splitting only when measured context requires it."""
     import brain
@@ -143,30 +199,50 @@ def analyze(service, handle, section, item, check):
     if not frames or not all(isinstance(f, str) and f.startswith(
             ("data:image/jpeg;base64,", "data:image/png;base64,")) for f in frames):
         raise ValueError("Missing Android image evidence")
+    sources=_frame_sources(item)
+    visible={x["frame"]:x["text"] for x in item.get("visibleTextSamples",[])
+             if isinstance(x,dict) and type(x.get("frame")) is int and 0<=x["frame"]<len(frames) and isinstance(x.get("text"),str)}
+    # Older items do not have per-frame text provenance. Supply it as
+    # unbound visible text, but never use it to verify an ownership claim.
+    audio=dict(status="not-applicable") if section=="following" else dict(status="unavailable",reason="no paired digital speech source")
     check()
     config = brain.read_config(service.data)
-    schema = _object({key: dict(type="string") for key in ("description", "uncertainty", *fields)})
-    context = dict(source=label, interpret={k: FIELDS[k] for k in fields})
+    description_schema = _object({key: dict(type="string") for key in ("description", "uncertainty", *fields)})
+    context = dict(source=label, interpret={k: FIELDS[k] for k in fields},audio=audio)
 
-    def study(samples):
-        try:
-            answer = _ask(service, check, config, STUDY, dict(context, screenText=item["text"]),
-                          schema, samples)
-        except _TooLarge:
-            if len(samples) < 2:
-                raise
-            mid = len(samples) // 2
-            segments = [study(samples[:mid]), study(samples[mid:])]
-            answer = _ask(service, check, config, STUDY + "\nCombine consecutive observations of one item.",
-                          dict(context, segments=segments), schema)
-        if not isinstance(answer, dict) or answer.keys() != schema["properties"].keys():
+    def descriptions(answer):
+        if not isinstance(answer,dict) or answer.keys()!=description_schema["properties"].keys():
             raise ValueError("Unexpected study response fields")
-        row = {k: _text(v) for k, v in answer.items()}
-        if not row["description"]:
-            raise ValueError("Qwen did not describe this item")
+        row={k:_text(v) for k,v in answer.items()}
+        if not row["description"]:raise ValueError("Qwen did not describe this item")
         return row
 
-    return dict(study(frames), model=config["model"])
+    def study(indices):
+        schema=_object(dict(description_schema["properties"],objects=dict(type="array",items=_object(dict(
+            name=dict(type="string"),context=dict(type="string"),visibility=dict(type="string",enum=["clear","uncertain"]),
+            frames=dict(type="array",items=dict(type="integer",enum=indices)),ownershipClaim=dict(type="string"))))))
+        try:
+            data=dict(context,screenText=item["text"],frameSources=[sources[i] for i in indices],
+                      visibleTextSamples=[dict(frame=i,text=visible[i]) for i in indices if i in visible])
+            answer = _ask(service,check,config,STUDY,data,schema,[frames[i] for i in indices])
+        except _TooLarge:
+            if len(indices)<2:raise
+            mid=len(indices)//2
+            parts=[study(indices[:mid]),study(indices[mid:])]
+            segments=[x[0] for x in parts]
+            answer=_ask(service,check,config,STUDY+"\nCombine consecutive descriptions of one item; objects are retained separately.",
+                        dict(context,segments=segments),description_schema)
+            return descriptions(answer),[obj for _,objects in parts for obj in objects]
+        if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
+            raise ValueError("Unexpected study response fields")
+        objects=_object_rows(answer["objects"],set(indices),visible)
+        return descriptions({k:v for k,v in answer.items() if k!="objects"}),objects
+
+    row,objects=study(list(range(len(frames))))
+    # Exact frame provenance survives measured context splitting. Deduplicate
+    # only identical observation records, not different appearances.
+    unique={_json(obj):obj for obj in objects}
+    return dict(row,model=config["model"],audio=audio,frameSources=sources,objects=list(unique.values()))
 
 
 def _citation(row, allowed):
@@ -247,6 +323,24 @@ def write_fact(vault, handle, section, item, analysis, now):
         if item.get("playback"):
             source += " · " + item["playback"]
     lines = [source, f"Item reference {item['key']}", f"Visual description by {analysis['model']}\n{analysis['description']}"]
+    audio=analysis.get("audio")
+    if audio and audio.get("status")=="unavailable":
+        lines.append("Audio unavailable; readable captions and sound labels are visible text, not heard speech.")
+    frames={f["index"]:f for f in analysis.get("frameSources",[])}
+    objects=analysis.get("objects",[])
+    if objects:
+        details=[]
+        for obj in objects:
+            refs=[]
+            for i in obj["frames"]:
+                evidence=frames[i]
+                offset=f" at {evidence['offsetSeconds']:.2f}s" if "offsetSeconds" in evidence else ""
+                refs.append(f"frame {i+1}{offset} ({evidence['sha256'][:12]})")
+            ownership=obj["ownership"]
+            claim=("Qwen identified an explicit visible ownership statement (not independently verified; claim source frame "
+                   +", ".join(str(i+1) for i in ownership["frames"])+")" if ownership["status"]=="visible-claim" else "ownership unknown")
+            details.append(f"- {obj['name']} · {obj['visibility']} · {obj['context']} · {', '.join(refs)} · {claim}")
+        lines.append("Visible object observations\n"+"\n".join(details))
     for field in fields:
         if analysis[field]:
             lines.append(f"{HEADINGS[field]}\n{analysis[field]}")
@@ -300,5 +394,23 @@ def write_overview(vault, handle, summary, facts, coverage, now, previous_id=Non
                     links.update(claim["sources"])
         body.append("\n\n".join(lines))
         links.update(_index(vault, handle, section, ids, now))
+    inventory={}
+    for fact in facts:
+        for obj in fact["analysis"].get("objects",[]):
+            if obj.get("visibility")!="clear":continue
+            row=inventory.setdefault(obj["name"].casefold(),dict(name=obj["name"],ids=set(),contexts={},sections=set()))
+            row["ids"].add(fact["id"]);row["sections"].add(fact["section"])
+            if obj.get("context"):row["contexts"].setdefault(obj["context"],set()).add(fact["id"])
+    if inventory:
+        lines=["Visible object inventory · model readings of retained frames. Repeated labels in different observations do not prove the same physical object, a recurring location, or ownership."]
+        for key,row in sorted(inventory.items()):
+            ids=sorted(row["ids"]);refs=_index(vault,handle,"object "+row["name"],ids,now)
+            links.update(refs)
+            cites=", ".join(f"Note-{i:06d}" for i in refs)
+            frequency="recurring label" if len(ids)>1 else "one retained observation"
+            where="; ".join(f"{label} ({len(found)} distinct items; recurring context label)" if len(found)>1 else label
+                           for label,found in sorted(row["contexts"].items()))
+            lines.append(f"- {row['name']} · {frequency} ({len(ids)} distinct items) · {', '.join(sorted(row['sections']))} · {where} · {cites}")
+        body.append("\n".join(lines))
     return vault._write(f"TikTok {handle} · profile overview", "\n\n".join(body), "person",
                         now, links=sorted(links), i=previous_id, writer=WRITER, confidence="tentative")

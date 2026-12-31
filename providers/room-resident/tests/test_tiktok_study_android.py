@@ -179,6 +179,9 @@ class StudyAndroid(unittest.TestCase):
         self.assertEqual(watched[0]['playback'],'playback clock end')
         self.assertIn('Building a pitcher',watched[0]['text'])
         self.assertEqual(len(set(watched[0]['frames'])),4)
+        self.assertEqual(watched[0]['audio']['status'],'unavailable')
+        self.assertEqual([r['offsetSeconds'] for r in watched[0]['frameSources']],[0,1,2,3])
+        self.assertEqual([r['frame'] for r in watched[0]['visibleTextSamples']],[0,1,2,3])
         self.assertFalse(any(data.get('x') == 166 for _,_,data in self.bridge.trace))
         with self.assertRaises(study.Hidden):
             list(b.items('@ari','likes',set()))

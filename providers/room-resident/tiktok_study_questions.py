@@ -13,7 +13,10 @@ invent another account's evidence or use outside knowledge. Descriptions are
 Qwen's readings of sampled frames. Keep tentative interpretation distinct from
 visible activity. Likes and reposts can refer to other creators' work. Following
 describes the profiles this account follows, never its followers. Note dates are
-observation dates. Counts cover retained notes only. The supplied selection can
+observation dates. Visible object labels and frame references describe what
+the model saw; shared labels do not prove identical objects, locations, or
+ownership. An explicit visible ownership statement remains a claim. Captions
+and sound labels are visible text, not transcripts. Counts cover retained notes only. The supplied selection can
 be a subset. Mention relevant gaps, especially private or incomplete lists.
 Give a concise answer of at most 700 characters. Cite one to four original note
 IDs that directly support the answer in sources. If unsupported, outside the

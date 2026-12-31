@@ -2,6 +2,10 @@
 from contextlib import ExitStack, nullcontext
 from datetime import datetime
 import json
+import hashlib
+import base64
+import io
+from PIL import Image
 from pathlib import Path
 import sqlite3
 import sys
@@ -25,7 +29,7 @@ def item(n=0):
 
 
 def answer(section="posts"):
-    return dict(description="A potter shapes a vase.", uncertainty="No audio.",
+    return dict(description="A potter shapes a vase.", uncertainty="No audio.", objects=[],
                 **{k: "Pottery" for k in notes.SECTIONS[section][1]})
 
 
@@ -71,7 +75,7 @@ class StudyNotes(unittest.TestCase):
                 self.assertIn(item()["text"], user["content"][0]["text"])
                 self.assertEqual([part["image_url"]["url"] for part in user["content"][1:]], item()["frames"])
                 self.assertEqual(set(body["response_format"]["json_schema"]["schema"]["properties"]),
-                                 {"description", "uncertainty", *fields})
+                                 {"description", "uncertainty", "objects", *fields})
                 return answer(section)
             self.complete.side_effect = response
             analysis = notes.analyze(self.service, "@friend", section, item(), self.check)
@@ -87,11 +91,58 @@ class StudyNotes(unittest.TestCase):
 
     def test_overflow_studies_all_frames_then_combines(self):
         self.measure.side_effect = [(2000, 1900), (2000, 750), (2000, 750), (2000, 1000)]
-        self.complete.return_value = answer()
+        def response(body,*args,**kw):
+            row=answer()
+            if "objects" not in body["response_format"]["json_schema"]["schema"]["properties"]:row.pop("objects")
+            return row
+        self.complete.side_effect=response
         notes.analyze(self.service, "@friend", "posts", item(), self.check)
         requests = [call.args[0]["messages"][1]["content"] for call in self.complete.call_args_list]
         self.assertEqual([parts[1]["image_url"]["url"] for parts in requests[:-1]], item()["frames"])
         self.assertEqual(len(json.loads(requests[-1][0]["text"])["segments"]), 2)
+
+    def test_actual_neutral_frame_provenance_and_object_inventory_no_invented_ownership(self):
+        # Locally authored neutral pixel fixture. No external media or LLM.
+        frames=[]
+        sources=[]
+        for i,color in enumerate(("red","blue")):
+            out=io.BytesIO();Image.new("RGB",(24,24),color).save(out,"JPEG")
+            raw=out.getvalue();frames.append("data:image/jpeg;base64,"+base64.b64encode(raw).decode())
+            sources.append(dict(index=i,sha256=hashlib.sha256(raw).hexdigest(),capturedAt=1000+i,offsetSeconds=float(i)))
+        current=dict(item(),frames=frames,frameSources=sources,visibleTextSamples=[dict(frame=0,text="My mug"),dict(frame=1,text="A table")])
+        objects=[dict(name="mug",context="on a table",frames=[0],visibility="clear",ownershipClaim="My mug"),
+                 dict(name="table",context="background",frames=[1],visibility="clear",ownershipClaim="My table"),
+                 dict(name="unseen",context="",frames=[99],visibility="clear",ownershipClaim=""),
+                 dict(name="uncertain shape",context="",frames=[0],visibility="uncertain",ownershipClaim="")]
+        def reply(body,headers,retry):
+            data=json.loads(body["messages"][1]["content"][0]["text"])
+            self.assertEqual(data["audio"]["status"],"unavailable")
+            self.assertEqual(data["frameSources"],sources)
+            return dict(answer(),objects=objects)
+        self.complete.side_effect=reply
+        row=notes.analyze(self.service,"@friend","posts",current,self.check)
+        self.assertEqual(row["frameSources"],sources)
+        self.assertEqual([o["name"] for o in row["objects"]],["mug","table","uncertain shape"])
+        self.assertEqual(row["objects"][0]["ownership"]["status"],"visible-claim")
+        self.assertEqual(row["objects"][1]["ownership"]["status"],"unknown")
+        self.assertNotIn("My mug",json.dumps(row))
+        with self.db:
+            first=notes.write_fact(self.vault,"@friend","posts",current,row,1001)
+            second=notes.write_fact(self.vault,"@friend","posts",dict(current,key="second"),row,1002)
+            overview=notes.write_overview(self.vault,"@friend",{},[
+                dict(id=first,section="posts",analysis=row),dict(id=second,section="posts",analysis=row)],{},1003)
+        body=self.vault._get(first)["note"]
+        self.assertIn("Audio unavailable",body)
+        self.assertIn("ownership unknown",body)
+        self.assertIn(sources[0]["sha256"][:12],body)
+        self.assertNotIn("My mug",body);self.assertNotIn("base64",body)
+        summary=self.vault._get(overview)["note"]
+        self.assertIn("mug · recurring label (2 distinct items)",summary)
+        self.assertIn("recurring context label",summary)
+        self.assertNotIn("uncertain shape",summary)
+        self.assertIn(first,{r["id"] for r in self.vault._edges(overview)})
+        with self.assertRaisesRegex(ValueError,"digest mismatch"):
+            notes.analyze(self.service,"@friend","posts",dict(current,frameSources=[dict(sources[0],sha256="bad"),sources[1]]),self.check)
 
     def test_missing_evidence_and_action_output_rejected(self):
         with self.assertRaises(ValueError):
