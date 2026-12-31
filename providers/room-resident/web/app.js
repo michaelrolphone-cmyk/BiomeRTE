@@ -1385,14 +1385,21 @@ function mountTikTokStudy(api){
     }
   };
   function renderDetail(account){
-    $('#profiles-counts').replaceChildren(...Object.entries(labels).map(([section,label])=>{
-      const data=account.sections[section];
-      const cell=document.createElement('div'),name=document.createElement('dt'),value=document.createElement('dd');
-      name.textContent=label+' · '+data.count;
-      value.textContent=data.status;
-      cell.append(name,value);
-      return cell;
-    }));
+    const counts=$('#profiles-counts');
+    // The profile has its own retained overview. Unchanged refreshes should
+    // not replace the user's visible reading/focus anchor.
+    const signature=JSON.stringify(Object.keys(labels).map(section=>[account.sections[section].count,account.sections[section].status]));
+    if(counts.dataset.signature!==signature){
+      counts.replaceChildren(...Object.entries(labels).map(([section,label])=>{
+        const data=account.sections[section];
+        const cell=document.createElement('div'),name=document.createElement('dt'),value=document.createElement('dd');
+        name.textContent=label+' · '+data.count;
+        value.textContent=data.status;
+        cell.append(name,value);
+        return cell;
+      }));
+      counts.dataset.signature=signature;
+    }
     const summary=$('#profiles-summary');
     const overview=account.overview||'Qwen has not written an overview yet.';
     if(summary.textContent!==overview)summary.textContent=overview;
@@ -1405,6 +1412,7 @@ function mountTikTokStudy(api){
       selected=handle;
       $('#profiles-detail').hidden=true;
       $('#profiles-counts').replaceChildren();
+      delete $('#profiles-counts').dataset.signature;
       $('#profiles-summary').textContent='';
       $('#profiles-overview').open=false;
       question.value=handle?chat(handle).draft:'';
@@ -1691,7 +1699,7 @@ function info(){
   $('#receipt').classList.toggle('off',!s.online);
   $('#intent').textContent=s.intent;
   renderThoughtStreams(s.brain,s.paused);quinnConfigurationProgress(s.brain?.quinnConfiguration);
-  const list=$('dl');
+  const list=$('#room-info-summary');
   list.replaceChildren();
   function row(label,value,color){
     const dt=document.createElement('dt'),dd=document.createElement('dd');
