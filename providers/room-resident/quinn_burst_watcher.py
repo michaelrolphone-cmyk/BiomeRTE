@@ -51,6 +51,40 @@ def final_tail_proof(data,mode,queued):
         return True
     finally:conn.close()
 
+def section_batch_proof(data,mode,queued):
+    # Exact owner-chosen current Following scope only. Unrelated sections
+    # retain ordinary threshold/final-batch behavior.
+    hold=mode.get("sectionBatch")
+    if not isinstance(hold,dict) or hold.get("section")!="following" or hold.get("burst")!=mode.get("burst") or queued<=0:return None
+    handle=hold.get("handle")
+    if not isinstance(handle,str) or not handle:return False
+    conn=sqlite3.connect((Path(data)/"room.sqlite").resolve().as_uri()+"?mode=ro",uri=True)
+    try:
+        rows=queued_rows(data,conn)
+        if len(rows)!=queued:return False
+        if not any(r["handle"]==handle and r["section"]=="following" for r in rows):return None
+        nomination=conn.execute("SELECT added FROM tiktok_study_requests WHERE handle=?",(handle,)).fetchone()
+        if (nomination[0] if nomination else None)!=hold.get("nominationAdded"):return False
+        store=PreparedStore(data);coverage=store.coverage(handle,"following")
+        if coverage is None:
+            scan=conn.execute("SELECT status,finished FROM tiktok_study_scans WHERE handle=? AND section='following'",(handle,)).fetchone()
+            return bool(scan and scan[0] in ("complete","private") and isinstance(scan[1],(int,float)) and scan[1]>=hold["selectedAt"])
+        if coverage["status"] not in ("complete","private") or coverage.get("observedAt",0)<hold["selectedAt"]:return False
+        known={r["key"] for r in store.records(handle,"following")}
+        known.update(r[0] for r in conn.execute("SELECT item FROM tiktok_study_items WHERE handle=? AND section='following'",(handle,)))
+        return set(coverage["keys"])<=known and all(r["key"] in coverage["keys"] for r in rows if r["handle"]==handle and r["section"]=="following")
+    finally:conn.close()
+
+def retire_section_batch(data,mode):
+    hold=mode.get("sectionBatch")
+    if not isinstance(hold,dict) or hold.get("section")!="following" or hold.get("burst")!=mode.get("burst"):return False
+    conn=sqlite3.connect((Path(data)/"room.sqlite").resolve().as_uri()+"?mode=ro",uri=True)
+    try:
+        if any(r["handle"]==hold["handle"] and r["section"]=="following" for r in queued_rows(data,conn)):return False
+        scan=conn.execute("SELECT status,finished FROM tiktok_study_scans WHERE handle=? AND section='following'",(hold["handle"],)).fetchone()
+        return bool(scan and scan[0] in ("complete","private") and isinstance(scan[1],(int,float)) and scan[1]>=hold["selectedAt"])
+    finally:conn.close()
+
 def activity(data):
     data=Path(data)
     req=urllib.request.Request("http://127.0.0.1:18765/api/state",headers={
@@ -113,8 +147,16 @@ def pulse(data,path):
         # Requalify the existing running server independently of an active
         # local item, which may legitimately finish during preparation.
         return qualify(data,path,mode)
-    if mode.get("enabled") and local_state=="stopped" and not command and queued<mode["threshold"] and not final_tail_proof(data,mode,queued):
-        return "stopped"
+    if mode.get("enabled") and local_state=="stopped" and not command:
+        if retire_section_batch(data,mode):
+            with (mode_path.parent/"study-burst.lock").open("a") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                if burst._read(mode_path)==mode and retire_section_batch(data,mode):
+                    updated=dict(mode);updated.pop("sectionBatch",None);burst._atomic(mode_path,updated)
+            return "section-batch-complete"
+        section_complete=section_batch_proof(data,mode,queued)
+        if section_complete is False or (section_complete is None and queued<mode["threshold"] and not final_tail_proof(data,mode,queued)):
+            return "stopped"
     if not mode.get("enabled") and local_state=="stopped" and not command:
         close_tunnel(data,mode);return "disabled"
     # Check actual room state before stopping. A prepared .meta remains
@@ -141,7 +183,8 @@ def pulse(data,path):
         if burst._read(mode_path)!=mode:return "mode-changed"
         queued=queued_count(data)
         producer_complete=final_tail_proof(data,mode,queued)
-        desired=desired_for(mode,queued,active,local_state,producer_complete=producer_complete)
+        section_complete=section_batch_proof(data,mode,queued)
+        desired=desired_for(mode,queued,active,local_state,producer_complete=producer_complete,section_complete=section_complete)
         if desired=="stopped" and local_state!="stopped":
             # Durable zero-drain decision precedes readiness/tunnel teardown
             # and any provider read. A newly prepared item cannot turn an
@@ -158,7 +201,7 @@ def pulse(data,path):
     if desired=="stopped" and not active:
         close_tunnel(data,mode)
     if not active or command:
-        state=reconcile(data,path,mode,queued,active,producer_complete=producer_complete)
+        state=reconcile(data,path,mode,queued,active,producer_complete=producer_complete,section_complete=section_complete)
     else:return "analysis-active"
     if state=="blocked":
         burst.opt_out(data,expected=mode);close_tunnel(data,mode);return "blocked"

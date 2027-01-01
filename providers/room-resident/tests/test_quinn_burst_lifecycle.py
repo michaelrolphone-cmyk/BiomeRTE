@@ -17,6 +17,12 @@ class Tests(unittest.TestCase):
   self.assertEqual(desired_for(m,0,False,"stopped",producer_complete=True),"stopped")
   self.assertIsNone(desired_for(m,4,True,"stopped",producer_complete=True))
   self.assertIsNone(desired_for({"enabled":True,"threshold":30},4,False,"stopped",producer_complete=True))
+ def test_section_batch_hold_precedes_threshold(self):
+  m={"enabled":True,"threshold":30,"finalBatch":"resume"}
+  self.assertIsNone(desired_for(m,60,False,"stopped",section_complete=False))
+  self.assertEqual(desired_for(m,20,False,"stopped",section_complete=True),"running")
+  self.assertEqual(desired_for(m,0,False,"running",section_complete=True),"stopped")
+  self.assertEqual(desired_for(m,30,False,"stopped"),"running")
  def test_invalid(self):
   with self.assertRaises(ValueError):desired_for({},-1,False,"running")
 if __name__=="__main__":unittest.main()

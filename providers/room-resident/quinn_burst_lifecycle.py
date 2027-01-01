@@ -49,15 +49,17 @@ def adopt(data,path,instance_id):
             lease.write(actual)
         return actual
 
-def desired_for(mode, queued, analysis_active, state, *, producer_complete=False):
+def desired_for(mode, queued, analysis_active, state, *, producer_complete=False, section_complete=None):
     if type(queued) is not int or queued<0 or type(analysis_active) is not bool:
         raise ValueError("Invalid study queue observation")
     if analysis_active:return None
     if not mode.get("enabled") or queued==0:return "stopped"
-    if state=="stopped" and (queued>=mode["threshold"] or (queued>0 and mode.get("finalBatch")=="resume" and producer_complete is True)):return "running"
+    if state=="stopped":
+        if section_complete is False:return None
+        if queued>0 and (section_complete is True or queued>=mode["threshold"] or (mode.get("finalBatch")=="resume" and producer_complete is True)):return "running"
     return None
 
-def reconcile(data,path,mode,queued,analysis_active,*,producer_complete=False):
+def reconcile(data,path,mode,queued,analysis_active,*,producer_complete=False, section_complete=None):
     """Caller snapshots mode/queue and invalidates readiness under study-burst.lock.
     Provider I/O deliberately runs outside that owner-facing lock. Return state
     only after exact provider reconciliation. Same command is never replayed.
@@ -104,7 +106,7 @@ def reconcile(data,path,mode,queued,analysis_active,*,producer_complete=False):
         # Remove only our settled command; subsequent poll must not rearm.
         (path/"compute-control.json").unlink(missing_ok=True)
         if row.get("computeState")!=state:save_compute_state(lease,inst,state)
-        desired=desired_for(mode,queued,analysis_active,state,producer_complete=producer_complete)
+        desired=desired_for(mode,queued,analysis_active,state,producer_complete=producer_complete,section_complete=section_complete)
         if desired is None or desired==state:return state
         live_mode=_read(data/"quinn-config"/"study-burst-mode.json")
         if live_mode!=mode:return "mode-changed"

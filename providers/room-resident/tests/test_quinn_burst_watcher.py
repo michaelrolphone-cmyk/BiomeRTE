@@ -73,6 +73,29 @@ class Watcher(unittest.TestCase):
    with patch.object(w.vast,'shared_stop_fact',return_value=None),patch.object(w,'queued_count',return_value=1),patch.object(w,'activity',return_value=False),patch.object(w,'reconcile',return_value='stopping') as rec,patch.object(w,'ensure_ready') as qualify:
     self.assertEqual(w.pulse(p,path),'stopping')
     rec.assert_called_once();qualify.assert_not_called()
+ def test_following_hold_uses_exact_terminal_coverage(self):
+  import sqlite3
+  from tiktok_study_prepared import PreparedStore
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d);(p/'quinn-config').mkdir();s=PreparedStore(p)
+   with sqlite3.connect(p/'room.sqlite') as db:
+    db.executescript("CREATE TABLE tiktok_study_items(handle,section,item);CREATE TABLE tiktok_study_requests(handle,added);CREATE TABLE tiktok_study_scans(handle,section,status,finished);")
+    db.execute("INSERT INTO tiktok_study_requests VALUES('sample',1)")
+   m={'enabled':True,'threshold':30,'burst':'a'*32,'sectionBatch':{'handle':'sample','section':'following','burst':'a'*32,'nominationAdded':1,'selectedAt':2}}
+   row=s.put('sample','following',{'key':'one'},None)
+   self.assertIs(w.section_batch_proof(p,m,1),False)
+   s.set_coverage('sample','following','complete',['one','missing'])
+   self.assertIs(w.section_batch_proof(p,m,1),False)
+   s.set_coverage('sample','following','complete',['one'])
+   self.assertIs(w.section_batch_proof(p,m,1),True)
+   self.assertFalse(w.retire_section_batch(p,m))
+   with sqlite3.connect(p/'room.sqlite') as db:
+    db.execute("INSERT INTO tiktok_study_items VALUES('sample','following','one')")
+    db.execute("INSERT INTO tiktok_study_scans VALUES('sample','following','complete',3)")
+   s.remove(row);s.clear_coverage('sample','following')
+   s.put('sample','likes',{'key':'new'},None)
+   self.assertIsNone(w.section_batch_proof(p,m,1))
+   self.assertTrue(w.retire_section_batch(p,m))
  def test_disabled_is_dormant_until_terminal(self):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d); path=p/'run'; path.mkdir()
