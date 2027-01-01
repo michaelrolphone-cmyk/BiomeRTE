@@ -571,7 +571,7 @@ def _following_row_progress(before,after,*,reverse=False):
     return movement>=max(0,pitch-text_extent) and movement>0
 
 
-def _study_scroll_step(region,top,rows,limit=None,*,row_pitch=None,forward=False):
+def _study_scroll_step(region,top,rows,limit=None,*,row_pitch=None,forward=False,thumbnail_floor=None):
     """Keep measured complete interior items available to overlap."""
     import math
     l,t,r,b=region.get('bounds',(0,top,1000,920))
@@ -590,6 +590,10 @@ def _study_scroll_step(region,top,rows,limit=None,*,row_pitch=None,forward=False
         # A recovered overlap must not shrink the next forward gesture to a
         # sub-row tap. The floor is the measured current row spacing.
         step=max(step,min(maximum,math.ceil(row_pitch)))
+    if thumbnail_floor:
+        # An overlap correction must remain a genuine gesture, not
+        # degenerate into a tap inside a clickable thumbnail.
+        step=max(step,min(span,math.ceil(thumbnail_floor)))
     return (l+r)//2,(t+b)//2,step
 
 
@@ -1915,6 +1919,11 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         return pair
 
     def _section_top(self,ui,section,subject):
+        if section in ('likes','reposts'):
+            region=_study_list_region(ui)
+            empty=any(re.fullmatch(EMPTY[section],_label(n)) for n in ui['nodes'])
+            if not empty and (not region or 'grid' not in str(region.get('label','')).lower()):
+                return None
         if _active(ui,section):return _tab(ui,section)['y']
         if section not in ('posts','reposts') or not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):return None
         return (_visual_posts_top(ui,self.last_pair[2],subject,self.visual_posts) if section=='posts' else
@@ -2229,17 +2238,40 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             resolver=getattr(self,'cover_identities',None)
             return resolver.resolve(ui,rows,covers) if resolver else rows
 
+        def wait_grid(snapshot):
+            # A scroll receipt alone does not prove it retained a grid.
+            # Return an actually opened player to the selected profile
+            # without recording or analyzing an unrelated clip.
+            if section not in ('likes','reposts'):return self._wait(snapshot,active)
+            while True:
+                self.check();ui,frame=snapshot
+                if ui['package'] in PACKAGES:
+                    _guard(ui)
+                    if active(ui):return snapshot
+                    player=bool(_movie(ui))
+                    if not player:
+                        labels={_label(n) for n in ui['nodes']}
+                        player=(any(v.startswith('add comment') for v in labels) and
+                                any(re.match(r'^(?:un)?like video\b|^read or add comments\b|^comments?$',v) for v in labels))
+                    if player:return self._return_from_item(ui,section,subject)
+                snapshot=self._read(newer=True)
+
         def advance(snapshot, rows, *, reverse=False, limit=None):
             ui=snapshot[0]
             top=self._section_top(ui,section,subject) if section in TABS else _tab(ui,'friends' if mutual and _active(ui,'friends') else section)['y']
             if top is None:raise StudyUnavailable('Current selected profile tab evidence unavailable')
             pitch=_following_row_pitch(rows) if section=='following' and subject is not None and not mutual else None
-            x,y,step=_study_scroll_step(_study_list_region(ui),top,rows,limit,row_pitch=pitch,forward=not reverse)
+            region=_study_list_region(ui);tile_floor=None
+            if section in ('likes','reposts'):
+                bounds=region.get('bounds')
+                heights=[n['bounds'][3]-n['bounds'][1] for k,n,_ in rows if k and n.get('bounds') and bounds and bounds[1]<=n['bounds'][1]<n['bounds'][3]<=bounds[3]]
+                if heights:tile_floor=max(heights)
+            x,y,step=_study_scroll_step(region,top,rows,limit,row_pitch=pitch,forward=not reverse,thumbnail_floor=tile_floor)
             half=step//2
             start,end=(y-half,y+step-half) if reverse else (y+step-half,y-half)
             point=dict(x=x,y=start,x2=x,y2=end)
             moved=self._send(ui,'swipe',measured_scroll=_measured_study_scroll(ui,_study_list_region(ui),point),**point)
-            moved=self._wait(moved,active)
+            moved=wait_grid(moved)
             return moved,step
 
         def anchor(rows):
@@ -2272,7 +2304,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if basis and set(region.get('nativeActions',())).intersection(('forward','down')):
                 before=pair;before_rows=rows
                 left,top,right,bottom=region['bounds'];point=dict(x=(left+right)//2,y=bottom-1,x2=(left+right)//2,y2=top+1)
-                pair=self._wait(self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point),active)
+                pair=wait_grid(self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point))
                 pair,rows=observed(pair)
                 evidence=self._following_population_receipt(before,before_rows,pair,rows,subject,known)
                 if evidence:
@@ -2296,7 +2328,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 region=_study_list_region(pair[0])
                 left,top,right,bottom=region['bounds']
                 point=dict(x=(left+right)//2,y=top+1,x2=(left+right)//2,y2=bottom-1)
-                pair=self._wait(self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point),active)
+                pair=wait_grid(self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point))
                 pair,observed_rows=observed(pair)
                 after=[(k,n.get('bounds')) for k,n,_ in observed_rows]
                 if before==after and (set(_study_list_region(pair[0]).get('nativeActions',())).intersection(('up','backward')) or section in TABS and (_header(pair[0])!=subject or any(edge=='top' for edge in _clipped_tiles(entries(pair),_study_list_region(pair[0])).values()))):
@@ -2393,7 +2425,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         point=dict(x=x,y=bottom-1,x2=x,y2=top+1)
                         before_full=pair;before_full_rows=after
                         pair=self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point)
-                        pair=self._wait(pair,active)
+                        pair=wait_grid(pair)
                         pair,after=observed(pair)
                         if measured_following:
                             evidence=self._following_population_receipt(before_full,before_full_rows,pair,after,subject,known)
