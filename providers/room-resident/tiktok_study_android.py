@@ -1498,10 +1498,33 @@ class Browser:
         if not android.resident_effect_safe(ui, target, data):
             raise StudyUnavailable('Android control unavailable')
         w = self.service.world
+        # Admission contention is not a failed section or a dispatched input.
+        # Wait for the actual prior operation to release custody, then reopen
+        # navigation from a fresh measured observation rather than stale plan.
+        waited_for_input=False
+        while True:
+            self.check()
+            with w.lock:
+                if w.s.get('paused'):
+                    raise StudyUnavailable('Android in owner use')
+                if not (getattr(w,'study_input',None) or _busy(w) or w.device.manual or w.device.await_next):
+                    break
+                waited_for_input=True
+                ready=self.service.phone_ready
+            self.check()
+            ready.wait(.25)
+        if waited_for_input:
+            if owner_follow:
+                raise StudyUnavailable('Android input was pending; reobserve nominated relationship')
+            raise NavigationReobserve('Android input channel released; reobserve')
         with w.lock:
             self.check()
-            if w.s.get('paused') or getattr(w,'study_input',None) or _busy(w):
-                raise StudyUnavailable('Android input already pending')
+            if w.s.get('paused'):
+                raise StudyUnavailable('Android in owner use')
+            if getattr(w,'study_input',None) or _busy(w) or w.device.manual or w.device.await_next:
+                if owner_follow:
+                    raise StudyUnavailable('Android input already pending')
+                raise NavigationReobserve('Android input already pending; reobserve')
             ticket = dict(id=uid, action='phone', target=target, **plan, generation=w.sleep_generation,
                           session=self.session, bridge=self.bridge,
                           pausedAt=w.s.get('pauseTime'))
@@ -1548,7 +1571,7 @@ class Browser:
                             # actual physical receipt explicitly attests
                             # inputStarted=False, with uncertainty excluded.
                             before_dispatch=(not ticket.get('issued') or ticket.get('notStarted') is True)
-                            stale_navigation=(reason in ('Android focused surface or coordinate mapping changed','Screen changed, inspect it again','Android focused window changed','Android focused modal mapping changed','Observed native modal no longer available','Android modal controls changed','Android observed modal label changed')
+                            stale_navigation=(reason in ('Android input already pending','Android focused surface or coordinate mapping changed','Screen changed, inspect it again','Android focused window changed','Android focused modal mapping changed','Observed native modal no longer available','Android modal controls changed','Android observed modal label changed')
                                 or any(reason==prefix or reason.startswith(prefix+':') for prefix in (
                                     'Observed Android navigation target changed; reobserve',
                                     'Measured Android navigation target changed; reobserve',
