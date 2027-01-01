@@ -1535,8 +1535,12 @@ class Browser:
                         if not ticket['ok']:
                             reason=ticket.get('error') or 'Android declined study navigation'
                             if reason in ('Android focused surface or coordinate mapping changed','Screen changed, inspect it again','Android focused window changed','Android focused modal mapping changed','Observed native modal no longer available','Android modal controls changed','Android observed modal label changed'):
-                                raise StudyUnavailable('Measured Android navigation target changed; reobserve: '+reason)
-                            raise StudyUnavailable(reason)
+                                exc=StudyUnavailable('Measured Android navigation target changed; reobserve: '+reason)
+                                exc.before_dispatch=not ticket.get('issued')
+                                raise exc
+                            exc=StudyUnavailable(reason)
+                            exc.before_dispatch=not ticket.get('issued')
+                            raise exc
                         break
                     ready = self.service.phone_ready
                 self.check()
@@ -2279,7 +2283,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         import tiktok_study_notes as notes
         desired={' '.join(s.casefold().split()) for s in labels}
         nodes=[n for n in ui['nodes'] if ' '.join(_label(n).split()) in desired and not n.get('editable')]
-        if len(nodes)==1 and len(' '.join(_label(nodes[0]).split()).split())==max(len(x.split()) for x in desired):return dict(node=nodes[0])
+        if len(nodes)==1 and len(' '.join(_label(nodes[0]).split()).split())==max(len(x.split()) for x in desired):return dict(node=nodes[0],label=' '.join(_label(nodes[0]).split()))
         # Some real accessibility providers expose a generic parent and
         # separate drawn label lines; bind the unique measured on-screen
         # phrase and its actual local parent/hit region.
@@ -2294,14 +2298,33 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     box={'x1':l/1000,'y1':t/1000,'x2':r/1000,'y2':b/1000})
 
     def _tap_menu_action(self,pair,action,labels):
+        # A predispatch proof rejection means this native action never ran.
+        # Reobserve and bind the same actual visible menu item, rather than
+        # treating a changed surrounding control as unsupported speed/save.
+        # Never repeat a dispatched action on an uncertain native receipt.
         ui,_=pair
-        if action.get('node') is not None:
-            targets={' '.join(s.casefold().split()) for s in labels}
-            return self._tap_public_readonly(ui,action['node'],lambda n:' '.join(_label(n).split()) in targets)
-        import phone_control as android
-        point=action['point'];hit=android.control(ui,'tap',point)
-        if hit and hit.get('editable'):raise StudyUnavailable('Measured menu target overlaps an editor')
-        return self._send(ui,'tap',visual_navigation=True,visual_boxes=[action['box']],**point)
+        exact=action.get('label') or (' '.join(_label(action['node']).split()) if action.get('node') is not None else None)
+        def tap(current,chosen):
+            if chosen.get('node') is not None:
+                targets={' '.join(s.casefold().split()) for s in labels}
+                return self._tap_public_readonly(current,chosen['node'],lambda n:' '.join(_label(n).split()) in targets)
+            import phone_control as android
+            point=chosen['point'];hit=android.control(current,'tap',point)
+            if hit and hit.get('editable'):raise StudyUnavailable('Measured menu target overlaps an editor')
+            return self._send(current,'tap',visual_navigation=True,visual_boxes=[chosen['box']],**point)
+        try:
+            return tap(ui,action)
+        except StudyUnavailable as exc:
+            if not exact or not getattr(exc,'before_dispatch',False) or 'target changed; reobserve' not in str(exc):raise
+            fresh=self._read(newer=True)
+            share,speed,_,_=self._media_sheet(fresh)
+            if fresh[0].get('package')!=ui.get('package') or not (share or speed):raise
+            rebound=self._menu_action(fresh,(exact,))
+            if not rebound:raise
+            print('Room study reobserved native menu action: '+exact,flush=True)
+            # This independent newly paired target may still be unavailable;
+            # let the observed failure drive the next native fallback.
+            return tap(fresh[0],rebound)
 
     def _media_sheet(self,pair):
         """Actual share/speed drawer labels, including native omissions."""

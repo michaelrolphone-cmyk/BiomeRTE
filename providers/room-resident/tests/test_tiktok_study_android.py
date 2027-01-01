@@ -729,3 +729,23 @@ class ActualModalBackProof(unittest.TestCase):
         changed=dict(ui,focusWindow=dict(ui['focusWindow'],windowId=4))
         self.assertEqual(proof.verify(mark,changed,jpeg(240),'back',{})['status'],'rejected')
         self.assertEqual(proof.verify(mark,ui,jpeg(20),'tap',{'x':500,'y':700})['status'],'rejected')
+
+class NativeMenuReobservation(unittest.TestCase):
+    def test_only_rebinds_same_actual_menu_item_before_dispatch(self):
+        from unittest.mock import patch
+        b=study.Browser(None,lambda:None)
+        first=dict(label='Download',x=100,y=100,bounds=[80,80,120,120])
+        fresh=dict(label='Download',x=110,y=110,bounds=[90,90,130,130])
+        old=(dict(package='example',nodes=[first]),b'old')
+        new=(dict(package='example',nodes=[fresh]),b'new')
+        rejection=study.StudyUnavailable('Measured Android navigation target changed; reobserve')
+        rejection.before_dispatch=True
+        with patch.object(b,'_tap_public_readonly',side_effect=[rejection,new]) as tap, patch.object(b,'_read',return_value=new), patch.object(b,'_media_sheet',return_value=(False,True,False,{'download'})):
+            self.assertEqual(b._tap_menu_action(old,dict(node=first,label='download'),('download',)),new)
+            self.assertEqual(tap.call_args.args[1],fresh)
+        rejection.before_dispatch=False
+        with patch.object(b,'_tap_public_readonly',side_effect=rejection) as tap, patch.object(b,'_read') as observe:
+            with self.assertRaises(study.StudyUnavailable):
+                b._tap_menu_action(old,dict(node=first,label='download'),('download',))
+            observe.assert_not_called()
+            self.assertEqual(tap.call_count,1)
