@@ -440,6 +440,62 @@ Combine the supplied already-interpreted passages, field by field. Return the re
     return merged
 
 
+def _whole_text_evidence(item):
+    """Transient chronological OCR observations, including distinct alternate reads."""
+    rows=[]
+    for raw in item.get("wholeClipText") or []:
+        if isinstance(raw,str):
+            value=_content_text(raw)
+            row=value
+        elif isinstance(raw,dict) and isinstance(raw.get("text"),str):
+            value=_content_text(raw["text"])
+            alternatives=list(dict.fromkeys(_content_text(x) for x in (raw.get("alternateReadings") or [])
+                                 if isinstance(x,str) and _content_text(x) and _content_text(x)!=value))
+            row=dict(text=value,alternateReadings=alternatives) if alternatives else value
+        else:
+            continue
+        if value and row not in rows:rows.append(row)
+    # When the visual batches already contain every exact OCR line, a second
+    # text-only pass would merely repeat that evidence. Alternative readings
+    # need their explicit grouping, so never suppress those.
+    selected={_content_text(line) for sample in (item.get("ocrSamples") or [])
+              if isinstance(sample,dict) and isinstance(sample.get("text"),list)
+              for line in sample["text"] if isinstance(line,str)}
+    if rows and all(isinstance(row,str) and row in selected for row in rows):
+        return []
+    return rows
+
+
+WHOLE_TEXT=RULES+"""
+Read the full clip's chronological OCR content independently of its sampled visual frames. Record the specific meaning of every distinct readable creator-authored caption, in-video written statement, list entry and meaningful hashtag, preserving their concrete details and exact meaningful hashtag words. Do not summarize a list simply as a set of traits or topics. A record with alternateReadings contains alternative OCR readings of the same writing; interpret the actual reading where clear instead of counting each spelling as a separate fact. Do not invent missing words or claim multiple facts from alternative spellings. Ignore generic player controls, platform counters and navigation labels; the native interface is not the video's authored message. Record actual displayed track titles, artists, named sounds or original-sound credits separately, without inventing an unreadable title or reproducing lyrics. Return only the requested structured content; no source narration."""
+
+
+def _interpret_whole_text(service,check,config,label,rows):
+    """Interpret whole-clip written evidence once, with context-bound splits."""
+    import brain
+    schema=_object(dict(authoredStatements=dict(type="array",items=dict(type="string")),
+                        soundChoice=dict(type="string")))
+    def study(part):
+        check()
+        try:
+            answer=_ask(service,check,config,WHOLE_TEXT,
+                        dict(source=label,wholeClipText=part),schema,routine=True)
+        except (_TooLarge,brain.TruncatedResponse):
+            if len(part)<2:raise
+            mid=len(part)//2
+            left,right=study(part[:mid]),study(part[mid:])
+            return (list(dict.fromkeys(left[0]+right[0])),
+                    list(dict.fromkeys(left[1]+right[1])))
+        if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
+            raise ValueError("Unexpected whole-clip text response fields")
+        if not isinstance(answer["authoredStatements"],list) or any(not isinstance(x,str) for x in answer["authoredStatements"]):
+            raise ValueError("Unexpected whole-clip authored statements")
+        points=list(dict.fromkeys(v for x in answer["authoredStatements"] if (v:=_content_text(x))))
+        sound=_content_text(answer["soundChoice"])
+        return points,[sound] if sound else []
+    return study(rows) if rows else ([],[])
+
+
 def analyze(service, handle, section, item, check):
     """Study all sampled frames, retaining evidence through actual context/output retries."""
     import brain
@@ -460,6 +516,9 @@ def analyze(service, handle, section, item, check):
     # before requesting visual batches; images supplement, not replace it.
     if speech_segments:
         audio=_interpret_speech(service,check,config,(*fields,"tone"),audio,speech_segments)
+    # OCR covers the full clip; its meaning survives even when the selected
+    # keyframes do not contain particular written statements.
+    text_points,text_sounds=_interpret_whole_text(service,check,config,label,_whole_text_evidence(item))
     content_fields=("description",*fields)
     if section!="following":content_fields+=("mood","atmosphere","tone")
     field_meanings = {"description": "Concrete subject, actions, setting and specific communicated meaning of the video; not descriptions of player chrome or generic screen text.",
@@ -533,8 +592,9 @@ def analyze(service, handle, section, item, check):
     row,objects=study(list(range(len(frames))))
     # Keep the specific communicated details in the natural semantic description,
     # with no new durable fields or model-supplied transport labels.
-    points=row.pop("authoredStatements")
-    sound=row.pop("soundChoice","")
+    points=list(dict.fromkeys(text_points+row.pop("authoredStatements")))
+    visual_sound=row.pop("soundChoice","")
+    sound="; ".join(dict.fromkeys(text_sounds+([visual_sound] if visual_sound else [])))
     if points:
         detail="; ".join(p.rstrip(".; ") for p in points)
         if detail:row["description"]=" ".join(x for x in (row["description"],detail+".") if x)

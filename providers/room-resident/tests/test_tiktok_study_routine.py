@@ -112,3 +112,47 @@ class ProfileRoutineInference(TestCase):
         self.complete.return_value={"description":""}
         fallback=notes._merge_descriptions(self.service,self.check,self.cfg,{},segments,field_schema,("description","tone"))
         for segment in segments:self.assertIn(segment["description"],fallback["description"])
+
+    def test_whole_clip_ocr_survives_visual_cap_and_runs_once(self):
+        self.fake.read_config=lambda p:self.cfg
+        # Only the first written statement is available in the single kept
+        # frame; the other captions were observed elsewhere in the clip.
+        current=dict(frames=["data:image/jpeg;base64,YQ=="],
+            ocrSamples=[dict(frame=0,text=["Blue glaze"])],
+            wholeClipText=["Blue glaze",{"text":"I painted a red mug","alternateReadings":["I painted a red muq"]},"#ceramics"])
+        def reply(body,headers):
+            evidence=json.loads(body["messages"][1]["content"][0]["text"])
+            if "wholeClipText" in evidence:
+                self.assertEqual(evidence["wholeClipText"],current["wholeClipText"])
+                self.assertEqual(body["reasoning_effort"],"none")
+                return dict(authoredStatements=["Blue glaze","Painted a red mug","#ceramics"],soundChoice="Named instrumental")
+            self.assertNotIn("wholeClipText",evidence)
+            self.assertEqual(body["reasoning_effort"],"high")
+            return dict(description="A bowl appears.",interests="Ceramics",mood="Calm",
+                atmosphere="Workshop",tone="Friendly",authoredStatements=["Blue glaze"],
+                soundChoice="Named instrumental",depictedPhysicalItems=[])
+        self.complete.side_effect=reply
+        row=notes.analyze(self.service,"@friend","likes",current,self.check)
+        self.assertEqual(self.complete.call_count,2)
+        self.assertIn("Painted a red mug",row["description"])
+        self.assertIn("#ceramics",row["description"])
+        self.assertEqual(row["description"].count("Blue glaze"),1)
+        self.assertEqual(row["description"].count("Named instrumental"),1)
+        self.assertNotIn("muq",str(row))
+        self.assertNotIn("wholeClipText",row)
+
+    def test_text_coverage_dedup_and_measured_split_keeps_distinct_lines(self):
+        present=dict(wholeClipText=["A","B","A"],ocrSamples=[dict(frame=0,text=["A","B"])])
+        self.assertEqual(notes._whole_text_evidence(present),[])
+        lines=["One","Two",{"text":"Three","alternateReadings":["Threc"]},"Four","Five"]
+        calls=[]
+        def reply(service,check,config,guide,data,schema,frames=(),**kw):
+            self.assertTrue(kw["routine"])
+            group=data["wholeClipText"];calls.append(group)
+            if len(group)>2:raise notes._TooLarge("actual measured overflow")
+            return dict(authoredStatements=[x["text"] if isinstance(x,dict) else x for x in group],soundChoice="")
+        with patch.object(notes,"_ask",side_effect=reply):
+            result=notes._interpret_whole_text(self.service,self.check,self.cfg,"Posted video",lines)
+        self.assertEqual(result,(["One","Two","Three","Four","Five"],[]))
+        self.assertEqual(calls[0],lines)
+        self.assertEqual([x for group in calls if len(group)<=2 for x in group],lines)
