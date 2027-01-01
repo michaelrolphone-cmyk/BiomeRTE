@@ -517,3 +517,39 @@ class ExactParallelOCR(unittest.TestCase):
         worker._frames={a:0,b:1,c:2};worker._results={0:[dict(text='First')],2:[]}
         result=worker.finish([(13,c),(12,b),(11,a)],lambda:None)
         self.assertEqual(result,{c:[],a:[dict(text='First')]})
+
+
+class WholeClipOCR(unittest.TestCase):
+    def test_distinct_authored_text_survives_owner_visual_maximum(self):
+        captions=['Love the rainy morning','My favorite green sweater','Started painting today',
+                  'Remember how lucky we are','The city at dawn','Meet the new puppy',
+                  'Fresh bread smells wonderful','Looking forward to summer','Learning another dance',
+                  'Tried a new hairstyle','Always take the scenic route','Finished the big assignment']
+        player=study._Playback(0)
+        player.frames=[(i,jpeg(60+i)) for i in range(2*len(captions))]
+        player.last=player.frames[-1][0]
+        rows=[[line] for line in captions for _ in range(2)]
+        native={i:dict(visibleText=[line],interfaceControls=[]) for i,line in enumerate(v for v in captions for _ in range(2))}
+        with patch.object(study,'_keyframe_text_observations',return_value=rows):
+            selected=player.keyframes(native,{})
+        self.assertLessEqual(len(selected),8)
+        self.assertEqual(player.whole_clip_text,captions)
+        self.assertGreater(len(player.whole_clip_text),len(player.selected_ocr))
+
+    def test_alternate_readings_group_without_losing_fleeting_actual_text(self):
+        frames=[(1,b'first'),(2,b'second'),(3,b'third')]
+        native={2:dict(visibleText=['Real native statement!','Share'],interfaceControls=['Share'])}
+        found=[['Keep #Hope!'],['Keep #H0pe!','A fleeting original caption.'],['Keep #Hope!']]
+        result=study._whole_clip_text(frames,native,found)
+        self.assertEqual(result,[{'text':'Keep #Hope!','alternateReadings':['Keep #H0pe!']},
+                                 'A fleeting original caption.','Real native statement!'])
+
+    def test_actual_ocr_spelling_and_order_are_retained_when_requested(self):
+        import json
+        a=jpeg(10)
+        rows=[[dict(text='Second statement.',x=20,y=800),dict(text='First #Caption!',x=30,y=100)]]
+        proc=Mock(returncode=0)
+        proc.communicate.return_value=(json.dumps(rows),'')
+        with patch('sys.platform','darwin'),patch('subprocess.Popen',return_value=proc):
+            result=study._keyframe_text_observations([(1,a)],{},lambda:None,preserve_spelling=True)
+        self.assertEqual(result,[['First #Caption!','Second statement.']])

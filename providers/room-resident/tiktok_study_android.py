@@ -916,10 +916,10 @@ queue.waitUntilAllOperationsAreFinished()
         self._frames.clear();self._results.clear()
 
 
-def _keyframe_text_observations(frames,controls_by_time,check,raw_by_frame=None):
+def _keyframe_text_observations(frames,controls_by_time,check,raw_by_frame=None,*,preserve_spelling=False):
     import tempfile,subprocess,json,sys
     from pathlib import Path
-    if sys.platform!='darwin':return [set() for _ in frames]
+    if sys.platform!='darwin':return [[] if preserve_spelling else set() for _ in frames]
     swift=_VISION_RECOGNIZE_SWIFT+r'''
 import Dispatch
 let paths=Array(CommandLine.arguments.dropFirst(2))
@@ -984,13 +984,15 @@ print(String(data:try JSONSerialization.data(withJSONObject:result),encoding:.ut
             if decoded is None or len(decoded)!=len(paths):decoded=[[] for _ in paths]
             decoded=[raw_by_frame[frame] if index is None else decoded[index] for (_,frame),index in zip(frames,original_indices)]
     except (OSError,ValueError):decoded=[raw_by_frame.get(frame,[]) for _,frame in frames]
-    if len(decoded)!=len(frames):return [set() for _ in frames]
+    if len(decoded)!=len(frames):return [[] if preserve_spelling else set() for _ in frames]
     result=[]
     for (stamp,_),rows in zip(frames,decoded):
         controls=controls_by_time.get(stamp,())
-        text=set()
+        text=set();actual=[]
+        if preserve_spelling:rows=sorted(rows,key=lambda row:(row.get('y',0),row.get('x',0)))
         for row in rows:
-            label=' '.join(str(row['text']).casefold().split())
+            original=' '.join(str(row['text']).split())
+            label=original.casefold()
             if not label:continue
             tokens=set(re.findall(r'\w+',label))
             native=False
@@ -1000,9 +1002,75 @@ print(String(data:try JSONSerialization.data(withJSONObject:result),encoding:.ut
                 own=' '.join(str(control.get('label','')).casefold().split())
                 if label==own or tokens and tokens<=set(re.findall(r'\w+',own)):
                     native=True;break
-            if not native:text.add(label)
-        result.append(text)
+            if not native and label not in text:
+                text.add(label);actual.append(original)
+        result.append(actual if preserve_spelling else text)
     return result
+
+
+
+def _ocr_line_tokens(value):
+    import unicodedata
+    return tuple(re.findall(r'\w+',unicodedata.normalize('NFKC',value).casefold()))
+
+
+def _same_ocr_line(a,b):
+    # For selection, repeated/cropped lines and single-character recognition
+    # variants aren't a new visual event. The full text evidence keeps
+    # distinct actual readings even when a visual frame is not selected.
+    if not a or not b:return False
+    if a==b:return True
+    short,long=sorted((a,b),key=len)
+    if any(long[j:j+len(short)]==short for j in range(len(long)-len(short)+1)):return True
+    x,y=' '.join(a),' '.join(b)
+    if abs(len(x)-len(y))>1:return False
+    if len(x)==len(y):return sum(p!=q for p,q in zip(x,y))<=1
+    x,y=sorted((x,y),key=len)
+    return any(y[:j]+y[j+1:]==x for j in range(len(y)))
+
+
+def _whole_clip_text(frames,text_by_time,found):
+    """Distinct actual text evidence across the clip, independent of image count."""
+    import unicodedata
+    def original(value):return ' '.join(value.split()) if isinstance(value,str) else ''
+    def normalized(value):return unicodedata.normalize('NFKC',original(value)).casefold()
+    records={};per_frame=[]
+    for i,((stamp,_),image_text) in enumerate(zip(frames,found)):
+        source=text_by_time.get(stamp) or {}
+        if isinstance(source,dict):
+            controls={normalized(x) for x in source.get('interfaceControls',[])}
+            native=[x for x in source.get('visibleText',[]) if normalized(x) not in controls]
+        else:native=[source] if isinstance(source,str) else []
+        native_keys={normalized(x) for x in native if normalized(x)}
+        seen=set()
+        # Vision readings are in measured reading order; supplement with
+        # actual native visible text unavailable to OCR. Known native action
+        # labels are already excluded, not invented/filtered by topic.
+        for value in [*image_text,*native]:
+            key=normalized(value)
+            if not key or key in seen:continue
+            seen.add(key)
+            row=records.setdefault(key,dict(text=original(value),frames=set(),native=False,alternate=[]))
+            row['frames'].add(i)
+            row['native'] |= key in native_keys
+        per_frame.append(seen)
+    folded=set()
+    # Only associate an isolated, similar OCR reading with a single exact
+    # line observed on BOTH adjacent frames. Never delete the alternative
+    # text, and never fold an actual native reading or repeated new line.
+    # Ambiguous or fleeting unrelated text remains its own evidence.
+    for key,row in records.items():
+        if row['native'] or len(row['frames'])!=1:continue
+        i=next(iter(row['frames']))
+        if i==0 or i+1==len(per_frame):continue
+        tokens=_ocr_line_tokens(key)
+        matches=[k for k in per_frame[i-1]&per_frame[i+1] if k!=key and
+                 _same_ocr_line(tokens,_ocr_line_tokens(k))]
+        if len(matches)==1:
+            records[matches[0]]['alternate'].append(row['text'])
+            folded.add(key)
+    return [dict(text=row['text'],alternateReadings=row['alternate']) if row['alternate'] else row['text']
+            for key,row in records.items() if key not in folded]
 
 
 class _Playback:
@@ -1110,8 +1178,9 @@ class _Playback:
         check=check or (lambda:None)
         n=len(self.frames)
         if n<3:
-            found=_keyframe_text_observations(self.frames,controls_by_time or {},check,raw_by_frame)
-            self.selected_ocr={stamp:sorted(text) for (stamp,_),text in zip(self.frames,found)}
+            found=_keyframe_text_observations(self.frames,controls_by_time or {},check,raw_by_frame,preserve_spelling=True)
+            self.whole_clip_text=_whole_clip_text(self.frames,text_by_time,found)
+            self.selected_ocr={stamp:list(text) for (stamp,_),text in zip(self.frames,found)}
             return list(self.frames)
         # Coarse full-frame color distributions ignore the position of a
         # moving subject; spatial medians additionally distinguish a major
@@ -1179,24 +1248,13 @@ class _Playback:
         # Only text matching a measured native control's own region is
         # excluded from the transition signal; no pixels are hidden or
         # changed for analysis. OCR is transient, never profile memory.
-        found=_keyframe_text_observations(self.frames,native_controls,check,raw_by_frame)
-        def line_tokens(value):
-            import unicodedata
-            return tuple(re.findall(r'\w+',unicodedata.normalize('NFKC',value).casefold()))
+        found=_keyframe_text_observations(self.frames,native_controls,check,raw_by_frame,preserve_spelling=True)
+        self.whole_clip_text=_whole_clip_text(self.frames,text_by_time,found)
+        line_tokens=_ocr_line_tokens
         def meaningful(value):
             value=normalized(value)
             return value and not re.fullmatch(r'(?:[\d.,]+[kmb]?|\d+[ ]*(?:s|m|h|d|days?|hours?|minutes?) ago)',value)
-        def same_text(a,b):
-            # Repeated/cropped lines and single-character recognition variants
-            # represent the same visible content, not fresh authored statements.
-            if a==b:return True
-            short,long=sorted((a,b),key=len)
-            if any(long[j:j+len(short)]==short for j in range(len(long)-len(short)+1)):return True
-            x,y=' '.join(a),' '.join(b)
-            if abs(len(x)-len(y))>1:return False
-            if len(x)==len(y):return sum(p!=q for p,q in zip(x,y))<=1
-            x,y=sorted((x,y),key=len)
-            return any(y[:j]+y[j+1:]==x for j in range(len(y)))
+        same_text=_same_ocr_line
         for i,text in enumerate(found):
             words[i].update(normalized(v) for v in text if meaningful(v))
         lines=[{line_tokens(v) for v in row if line_tokens(v)} for row in words]
@@ -1242,7 +1300,7 @@ class _Playback:
                 i=max(remaining,key=lambda i:(score.get(i,0),min(abs(i-j) for j in kept),-i))
                 kept.add(i)
             chosen=kept
-        self.selected_ocr={self.frames[i][0]:sorted(found[i]) for i in sorted(chosen)}
+        self.selected_ocr={self.frames[i][0]:list(found[i]) for i in sorted(chosen)}
         return [self.frames[i] for i in sorted(chosen)]
 
 
