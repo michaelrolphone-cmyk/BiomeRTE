@@ -2315,6 +2315,22 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
 
     def _comments_unavailable(self,ui):
         if any(re.fullmatch(r'(?:comments (?:are |have been )?(?:turned off|disabled|unavailable)|no comments(?: yet)?|0 comments|comments are limited|add 1st|add first comment)',_label(n)) for n in ui['nodes']):return True
+        # A native empty discussion sheet can show a generic "Comments"
+        # heading and a stale forward action. Its actual explicit empty
+        # message, not a blank viewport or a disabled swipe, establishes
+        # that no messages exist. Bind the wording to the measured drawer
+        # so unrelated authored video text cannot qualify it.
+        if self._comments_panel(ui):
+            region=self._comment_list_region(ui)
+            if region and _comment_advertised_count(ui) in (None,0):
+                rows=_comment_region_nodes(ui,region)
+                if not _comment_message_actions([(_label(n),n["bounds"]) for n in rows]):
+                    empty=r"(?:enjoy this post\?\s*)?be the first to comment[.!]?"
+                    if any(re.fullmatch(empty,_label(n)) for n in rows):return True
+                    labels=("enjoy this post? be the first to comment.",
+                            "enjoy this post? be the first to comment",
+                            "be the first to comment.","be the first to comment")
+                    if self._visible_navigation(ui,labels,region["bounds"],return_box=True):return True
         # TikTok's actual empty discussion button reads 'Add 1st' on
         # the player. Accessibility may omit this visible label. Read
         # the unchanged full paired screen using the existing local OCR.
