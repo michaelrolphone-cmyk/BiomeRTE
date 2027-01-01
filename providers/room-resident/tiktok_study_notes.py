@@ -836,6 +836,9 @@ def _analyze_profile_or_thumbnail(service,handle,section,item,check):
     import brain
     label,fields=SECTIONS[section]
     profile=section=="following"
+    if profile and item.get("studyScope")=="profile-unavailable":
+        check()
+        return semantic_analysis(dict(description=f'{item["followed"]}: TikTok reports account not found.',connections=""))
     schema=_object({k:dict(type="string") for k in ("description",*fields)})
     if profile:
         guide=RULES+"""

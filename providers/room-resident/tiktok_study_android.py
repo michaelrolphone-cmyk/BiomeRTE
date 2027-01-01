@@ -333,6 +333,17 @@ def _guard(ui, *, search=False, private_profile=None):
     names = {_label(n) for n in ui['nodes']}
     if any(HIDDEN.fullmatch(v) for v in names) and not (private_profile and _header(ui)==private_profile):
         raise Hidden('TikTok reports a private profile or list')
+    # A deleted/unavailable account can be displayed as an ordinary row
+    # inside a still-scrollable Following list. Its title is not an app-wide
+    # attention state. Keep actual whole-screen errors and other blocks.
+    if 'account not found' in names and _active(ui,'following'):
+        region=_study_list_region(ui)
+        bounds=region.get('bounds')
+        unavailable=[n for n in ui['nodes'] if _label(n)=='account not found']
+        if bounds and region.get('nativeActions') and unavailable and all(
+                n.get('bounds') and bounds[0]<=n['x']<=bounds[2] and bounds[1]<n['y']<bounds[3]
+                for n in unavailable):
+            names.discard('account not found')
     blocked=next((v for v in sorted(names) if BLOCKED.fullmatch(v)),None)
     if blocked:
         raise StudyUnavailable('TikTok reports an attention/unavailable state: '+blocked[:120])
@@ -1916,8 +1927,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         for i,button in enumerate(buttons):
             lo=top if i==0 else (buttons[i-1]['y']+button['y'])/2
             hi=bottom if i==len(buttons)-1 else (button['y']+buttons[i+1]['y'])/2
-            # Existing positively identified native row owns this card.
-            if any(lo<n['y']<hi for _,n,_ in native):continue
+            # The actual list title may report that this account no longer
+            # exists; capture its measured username without opening it.
+            unavailable=any(lo<n['y']<hi and _label(n)=='account not found'
+                            and n['bounds'][2]<button['bounds'][0] for n in rows)
+            # Existing positively identified native row owns this card,
+            # except when actual visible row metadata reports unavailable.
+            if not unavailable and any(lo<n['y']<hi for _,n,_ in native):continue
             candidates=sorted([n for n in rows if lo<n['y']<hi
                                and n['bounds'][2]<button['bounds'][0]
                                and _label(n) not in actions|{'follows you'}],key=lambda n:n['y'])
@@ -1950,6 +1966,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 result.append((None,button,None));continue
             handle='@'+_label(node).lstrip('@')
             row=dict(node,_visualContact=True)
+            if unavailable:
+                row['_unavailableContact']=True
+                result=[r for r in result if not lo<r[1]['y']<hi]
             result.append((_hash(handle),row,handle))
         return sorted(result,key=lambda r:r[1]['y'])
 
@@ -3441,6 +3460,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if visual:return pair,visual
             if top is not None or visual_top is not None:
                 raise StudyUnavailable('Opened profile has no unambiguous visible account identity')
+            if not _active(ui,'following') and any(_label(n)=='account not found' for n in ui['nodes']):
+                return pair,None
             _guard(ui)
             pair=self._read(newer=True)
 
@@ -3492,17 +3513,25 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 pair=self._wait(self._tap_readonly_profile(pair,handle,section,tab),lambda v:_active(v,section))
         incomplete = False
         for page, (key,node,followed) in self._pages(pair, section, subject=handle, known=known):
+            if section=='following' and followed and node.get('_unavailableContact'):
+                yield dict(key=key,followed=followed,text=['account not found'],frames=[],
+                           capturedAt=page[0]['capturedAt'],studyScope='profile-unavailable')
+                continue
             opened = (self._tap_readonly_profile(page,handle,section,node,key=key)
                       if section in TABS else self._tap_following_profile(page,node))
             try:
                 if followed:
                     (profile,frame),actual=self._opened_followed_profile(opened)
-                    if actual==handle or (_label(node).startswith('@') and actual!=followed):
-                        raise StudyUnavailable('Opened profile differs from the measured following row')
-                    # The opened measured profile supplies the canonical
-                    # identity even when a list nickname/verified badge
-                    # differs. Producer deduplicates exact known keys.
-                    item=self._followed_profile_item(profile,frame,_hash(actual),actual)
+                    if actual is None:
+                        item=dict(key=key,followed=followed,text=['account not found'],frames=[],
+                                  capturedAt=profile['capturedAt'],studyScope='profile-unavailable')
+                    else:
+                        if actual==handle or (_label(node).startswith('@') and actual!=followed):
+                            raise StudyUnavailable('Opened profile differs from the measured following row')
+                        # The opened measured profile supplies the canonical
+                        # identity even when a list nickname/verified badge
+                        # differs. Producer deduplicates exact known keys.
+                        item=self._followed_profile_item(profile,frame,_hash(actual),actual)
                 elif section in ('likes','reposts'):
                     profile,item=self._thumbnail_item(page,node,opened,key)
                 else:
