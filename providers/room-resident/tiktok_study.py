@@ -354,6 +354,16 @@ class Study:
                 item["audio"]=audio.transcribe(captured,Path.home()/".local/share/biome-room/auxiliary-speech/v1.9.6",self.check_analysis)
             notes.prepare_visual_ocr(item,self.check_analysis)
             return item
+        def cleanup_saved(item):
+            # A native creator-enabled Save is private acquisition custody,
+            # not semantic memory. Only invoke after durable cache or fact
+            # commit. A failed cleanup retains the exact journal and row.
+            receipt=item.get("_nativeSavedReceipt")
+            if receipt is None:return
+            import tiktok_study_audio as audio
+            try:audio.cleanup_native_saved_receipt(service,receipt,self.check_analysis)
+            except Exception as exc:
+                print("Room study native save cleanup deferred:",type(exc).__name__,flush=True)
         def begin(section):
             with self.transaction() as db:
                 db.execute("""INSERT INTO tiktok_study_scans VALUES(?,?,'pending',?,NULL)
@@ -380,7 +390,14 @@ class Study:
                     known,identities=begin(section)
                     cached=store.records(handle,section)
                     for meta in cached:
-                        if meta["key"] in known:store.remove(meta)
+                        if meta["key"] in known:
+                            # An earlier durable fact already owns this item.
+                            # Recover cleanup after interruption before dropping
+                            # the redundant private prepared cache.
+                            try:old_item,_=store.load(meta)
+                            except (OSError,ValueError):pass
+                            else:cleanup_saved(old_item)
+                            store.remove(meta)
                     cached=store.records(handle,section)
                     with self.world.lock:
                         fallback=getattr(service,"tiktok_study_ready_capture",{}).get((self.night["id"],handle,section),{})
@@ -451,6 +468,7 @@ class Study:
                                                 present=self.world.db.execute("SELECT 1 FROM tiktok_study_requests WHERE handle=?",(handle,)).fetchone()
                                             if not present:store.remove(meta)
                                         raise
+                                    cleanup_saved(item)
                                     out.put(("item",meta))
                                 phone_known.add(key)
                                 refresh_queue()
@@ -580,6 +598,9 @@ class Study:
                             # keep capturing more raw material after a failed model.
                             stop.set();raise
                     else:
+                        # Includes memory-only fallback: retain() returned
+                        # only after the exact semantic fact committed.
+                        cleanup_saved(item)
                         if meta:store.remove(meta)
                         if ack:
                             with self.world.lock:
