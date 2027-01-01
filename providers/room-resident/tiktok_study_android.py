@@ -1211,7 +1211,7 @@ def _comment_message_actions(rows):
     spans=[]
     for text,b in sorted(rows,key=lambda row:row[1][1]):
         if not (re.fullmatch(r'reply(?: to .+)?',text) or
-                re.fullmatch(r'(?:\\d{1,2}[-/]\\d{1,2}(?:[-/]\\d{2,4})?|\\d+(?:s|m|h|d|w|y)(?: ago)?) reply',text)):continue
+                re.fullmatch(r'(?:\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?|\d+(?:s|m|h|d|w|y)(?: ago)?) reply',text)):continue
         if spans and b[1]<spans[-1][1]:
             spans[-1]=(min(spans[-1][0],b[1]),max(spans[-1][1],b[3]))
         else:spans.append((b[1],b[3]))
@@ -1237,6 +1237,55 @@ def _comment_advertised_count(ui):
         m=re.fullmatch(r'([\d,]+) comments?',label)
         if m:counts.add(int(m.group(1).replace(',','')))
     return next(iter(counts)) if len(counts)==1 else None
+
+
+def _comment_anchored_total(layouts):
+    """Count distinct measured message rows across coherent adjacent views.
+
+    A Reply action may move farther than its body when a clipped row expands.
+    Use its actual preceding message-text anchor, not only translated action
+    coordinates; identical text on separate rows is not globally deduplicated.
+    """
+    import tiktok_study_notes as notes
+    if not layouts or not all(layouts):return None
+    stitched=notes._comment_stitch(layouts)
+    if not stitched:return None
+    _,placed=stitched
+    def controls(text):
+        return bool(re.fullmatch(r'reply(?: to .+)?',text) or re.fullmatch(r'(?:\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?|\d+(?:s|m|h|d|w|y)(?: ago)?) reply',text))
+    parent=[];prior=[]
+    def root(i):
+        while parent[i]!=i:
+            parent[i]=parent[parent[i]];i=parent[i]
+        return i
+    for rows in placed:
+        action_groups=[]
+        for t,b in sorted(rows,key=lambda v:v[1][1]):
+            if not controls(t):continue
+            if action_groups and b[1]<action_groups[-1][3]:
+                a=action_groups[-1];action_groups[-1]=(min(a[0],b[0]),min(a[1],b[1]),max(a[2],b[2]),max(a[3],b[3]))
+            else:action_groups.append(b)
+        current=[];last=None
+        for a in action_groups:
+            candidates=[(t,b) for t,b in rows if b[3]<=a[1] and (last is None or b[1]>=last[3])
+                        and not notes._comment_structure_label(t) and not re.fullmatch(r"[\d.,]+ comments?\s*=?",t) and b[0]<=a[2]]
+            last=a
+            if not candidates:continue
+            y=max(b[3] for _,b in candidates)
+            nearest=[(t,b) for t,b in candidates if b[3]==y]
+            if len(nearest)!=1:continue
+            text,b=nearest[0]
+            ident=len(parent);parent.append(ident)
+            current.append((ident,text,b))
+        # Only shared uniquely observed anchors in adjacent views may
+        # identify a repeated message. No cross-thread global text dedup.
+        for ident,text,b in current:
+            if sum(t==text for _,t,_ in current)!=1:continue
+            matching=[(j,bb) for j,t,bb in prior if t==text and max(b[0],bb[0])<min(b[2],bb[2]) and
+                      max(b[1],bb[1])<min(b[3],bb[3])]
+            if len(matching)==1:parent[root(ident)]=root(matching[0][0])
+        prior=current
+    return len({root(i) for i in range(len(parent))})
 
 
 def _comment_exact_coverage(ui,region,frames):
@@ -1276,9 +1325,20 @@ def _comment_scroll_points(ui,region,*,reverse=False,limit=None):
         if limit is not None and hi-lo>limit:
             mid=(lo+hi)//2;lo=mid-limit//2;hi=lo+limit
         if not t<lo<hi<b:continue
-        for x in cols:
+        y,y2=(lo,hi) if reverse else (hi,lo)
+        # Actual unoccupied horizontal gaps at the touch origin can
+        # avoid a nested media card/control which consumes a drag.
+        intervals=sorted((max(l,n["bounds"][0]),min(r,n["bounds"][2]))
+                         for n in _comment_region_nodes(ui,region)
+                         if n["bounds"][1]<=y<=n["bounds"][3] and (n["bounds"][0]>l or n["bounds"][2]<r))
+        gaps=[];edge=l
+        for left,right in intervals:
+            if left>edge:gaps.append((edge,left))
+            edge=max(edge,right)
+        if edge<r:gaps.append((edge,r))
+        routes=cols+[(a+b)//2 for a,b in sorted(gaps,key=lambda v:v[1]-v[0],reverse=True) if b>a]
+        for x in routes:
             if not l<x<r:continue
-            y,y2=(lo,hi) if reverse else (hi,lo)
             key=(x,y,y2)
             if key in seen:continue
             seen.add(key)
@@ -1669,9 +1729,36 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         from android import interaction_proof
         box_schema=notes._object({k:dict(type='number',minimum=0,maximum=1) for k in ('x1','y1','x2','y2')})
         schema=notes._object(dict(state=dict(type='string',enum=['selected','unselected','unknown']),box=box_schema))
-        answer=notes._ask(self.service,self.check,brain.read_config(self.service.data),
-            'Locate the actual Posts grid tab on this TikTok profile. Return its actual visible normalized rectangle and selected state (selected, unselected, or unknown).',
-            dict(field='visible Posts profile tab',exactProfile=handle),schema,[_url(frame)],lane='tiktok-study-navigation',routine=True)
+        class GridReady(Exception):pass
+        recovered={}
+        inspected=ui.get("frameSequence")
+        def check_fresh_grid():
+            nonlocal inspected
+            self.check()
+            service=self.service;world=service.world
+            with world.lock:
+                now=time.time();dev=world.device;current=dev.current(now)
+                if (not _eligible(current) or current.get("frameSequence")==inspected
+                        or _header(current)!=handle or current.get("bridgeInstance")!=self.bridge
+                        or dev.session!=self.session or dev.manual or dev.await_next
+                        or service.screen_view!=current.get("view") or service.screen_at!=current.get("capturedAt")):return
+                fresh_frame=service.display(now)
+                inspected=current.get("frameSequence")
+            observed=_observed_selected_grid(current,fresh_frame)
+            if observed:
+                recovered.update(ui=current,frame=fresh_frame,observed=observed)
+                raise GridReady()
+        try:
+            answer=notes._ask(self.service,check_fresh_grid,brain.read_config(self.service.data),
+                'Locate the actual Posts grid tab on this TikTok profile. Return its actual visible normalized rectangle and selected state (selected, unselected, or unknown).',
+                dict(field='visible Posts profile tab',exactProfile=handle),schema,[_url(frame)],lane='tiktok-study-navigation',routine=True)
+        except GridReady:
+            fresh_ui,fresh_frame=recovered["ui"],recovered["frame"]
+            observed=recovered["observed"]
+            self.sequence=fresh_ui["frameSequence"]
+            self.last_pair=(fresh_ui["view"],fresh_ui["capturedAt"],fresh_frame)
+            self.visual_posts=dict(handle=handle,mode="observed-grid-structure",region=observed["region"],surface=observed["surface"])
+            return fresh_ui,fresh_frame
         if not isinstance(answer,dict) or answer.get('state') not in ('selected','unselected'):return None
         box=answer.get('box')
         if not isinstance(box,dict) or not all(isinstance(box.get(k),(int,float)) and 0<=box[k]<=1 for k in ('x1','y1','x2','y2')):return None
@@ -2374,9 +2461,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 stitched=notes._comment_stitch(layouts) if layouts and all(layouts) else None
                 counts=[_comment_message_actions(x) for x in layouts]
                 joined=_comment_message_actions(stitched[0]) if stitched else None
-                if count is not None and (count in counts or joined==count):break
+                anchored=_comment_anchored_total(layouts)
+                if count is not None and (count in counts or joined==count or anchored==count):break
                 sr=region(pair[0]) or {}
-                print("Room study comment endpoint unresolved: advertised=%s viewReplyRows=%s joinedReplyRows=%s nativeActions=%s region=%s"%(count,counts,joined,sr.get("nativeActions"),sr.get("bounds")),flush=True)
+                print("Room study comment endpoint unresolved: advertised=%s viewReplyRows=%s joinedReplyRows=%s anchoredMessages=%s nativeActions=%s region=%s"%(count,counts,joined,anchored,sr.get("nativeActions"),sr.get("bounds")),flush=True)
                 raise StudyUnavailable('Public comment viewport unchanged after measured interior scroll; endpoint unverified')
             after=anchor(pair[0],(region(pair[0]) or {}).get('bounds'))
             if before and after and not before.intersection(after):
