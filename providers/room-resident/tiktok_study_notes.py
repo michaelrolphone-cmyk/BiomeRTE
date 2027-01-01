@@ -559,10 +559,35 @@ Combine the supplied already-interpreted passages, field by field. Return the re
     return merged
 
 
-def _whole_text_evidence(item):
-    """Transient chronological OCR observations, including distinct alternate reads."""
+def _study_frame_indices(item, section):
+    """One actual midpoint video image; photos retain the authored pages."""
+    frames=item["frames"]
+    if len(frames)<2 or section=="following" or item.get("playback")=="authored photo post":
+        return list(range(len(frames)))
+    # Older prepared items may preserve frame timing. Prefer the nearest
+    # captured image to the clip's temporal midpoint, not a synthetic view.
+    sources=item.get("frameSources") or []
+    duration=item.get("watchedSeconds")
+    offsets={}
+    if isinstance(duration,(int,float)) and math.isfinite(duration) and duration>=0:
+        for source in sources:
+            if not isinstance(source,dict):continue
+            i,t=source.get("index"),source.get("offsetSeconds")
+            if type(i) is int and 0<=i<len(frames) and isinstance(t,(int,float)) and math.isfinite(t):
+                offsets[i]=t
+    if len(offsets)==len(frames):
+        return [min(offsets,key=lambda i:(abs(offsets[i]-duration/2),i))]
+    # Legacy selected frames are ordered but generally lack actual timestamps.
+    # Keep one middle retained image rather than repeat playback or fabricate
+    # a temporal position. Operational log only, not a semantic memory.
+    print("Room study legacy midpoint fallback: selected %d of %d retained images"%(len(frames)//2+1,len(frames)),flush=True)
+    return [len(frames)//2]
+
+
+def _whole_text_evidence(item, indices=None):
+    """Chronological text evidence independent of the visual input count."""
     rows=[]
-    for raw in item.get("wholeClipText") or []:
+    def append(raw):
         if isinstance(raw,str):
             value=_content_text(raw)
             row=value
@@ -572,14 +597,32 @@ def _whole_text_evidence(item):
                                  if isinstance(x,str) and _content_text(x) and _content_text(x)!=value))
             row=dict(text=value,alternateReadings=alternatives) if alternatives else value
         else:
-            continue
+            return
         if value and row not in rows:rows.append(row)
-    # When the visual batches already contain every exact OCR line, a second
-    # text-only pass would merely repeat that evidence. Alternative readings
-    # need their explicit grouping, so never suppress those.
-    selected={_content_text(line) for sample in (item.get("ocrSamples") or [])
-              if isinstance(sample,dict) and isinstance(sample.get("text"),list)
-              for line in sample["text"] if isinstance(line,str)}
+
+    for raw in item.get("wholeClipText") or []:
+        append(raw)
+    # Legacy prepared captures retain OCR/native samples even when their
+    # associated images are no longer sent. Preserve the observed wording.
+    selected=set()
+    for sample in item.get("ocrSamples") or []:
+        if not isinstance(sample,dict) or not isinstance(sample.get("text"),list):continue
+        kept=indices is None or sample.get("frame") in indices
+        for line in sample["text"]:
+            if isinstance(line,str):
+                if kept:selected.add(_content_text(line))
+                else:append(line)
+    if indices is not None:
+        for sample in item.get("visibleTextSamples") or []:
+            if not isinstance(sample,dict) or sample.get("frame") in indices:continue
+            native=sample.get("text")
+            if isinstance(native,str):append(native)
+            elif isinstance(native,dict):
+                controls={_content_text(x) for x in native.get("interfaceControls",[]) if isinstance(x,str)}
+                for line in native.get("visibleText",[]):
+                    if isinstance(line,str) and _content_text(line) not in controls:append(line)
+    # Skip a duplicate request only when every distinct OCR line is already
+    # included with the retained images. Grouped alternative readings matter.
     if rows and all(isinstance(row,str) and row in selected for row in rows):
         return []
     return rows
@@ -637,7 +680,8 @@ def analyze(service, handle, section, item, check):
         audio=_interpret_speech(service,check,config,(*fields,"tone"),audio,speech_segments)
     # OCR covers the full clip; its meaning survives even when the selected
     # keyframes do not contain particular written statements.
-    text_points,text_sounds=_interpret_whole_text(service,check,config,label,_whole_text_evidence(item))
+    indices=_study_frame_indices(item,section)
+    text_points,text_sounds=_interpret_whole_text(service,check,config,label,_whole_text_evidence(item,indices))
     content_fields=("description",*fields)
     if section!="following":content_fields+=("mood","atmosphere","tone")
     field_meanings = {"description": "Concrete subject, actions, setting and specific communicated meaning of the video; not descriptions of player chrome or generic screen text.",
@@ -708,7 +752,7 @@ def analyze(service, handle, section, item, check):
         row=descriptions({k:v for k,v in answer.items() if k!="depictedPhysicalItems"})
         return row,objects
 
-    row,objects=study(list(range(len(frames))))
+    row,objects=study(indices)
     # Keep the specific communicated details in the natural semantic description,
     # with no new durable fields or model-supplied transport labels.
     points=list(dict.fromkeys(text_points+row.pop("authoredStatements")))

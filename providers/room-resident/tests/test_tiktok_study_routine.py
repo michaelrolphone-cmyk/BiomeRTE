@@ -156,3 +156,35 @@ class ProfileRoutineInference(TestCase):
         self.assertEqual(result,(["One","Two","Three","Four","Five"],[]))
         self.assertEqual(calls[0],lines)
         self.assertEqual([x for group in calls if len(group)<=2 for x in group],lines)
+
+    def test_legacy_single_midpoint_retains_unselected_written_evidence(self):
+        frames=["data:image/jpeg;base64,"+v for v in ("YQ==","Yg==","Yw==","ZA==")]
+        item=dict(frames=frames,watchedSeconds=32,
+            frameSources=[dict(index=i,offsetSeconds=t) for i,t in enumerate((0,15,27,32))],
+            ocrSamples=[dict(frame=i,text=[f"caption {i}"]) for i in range(4)],
+            visibleTextSamples=[dict(frame=0,text=dict(visibleText=["A native statement","Like video"],
+                interfaceControls=["Like video"]))],wholeClipText=["independent caption"])
+        indices=notes._study_frame_indices(item,"likes")
+        self.assertEqual(indices,[1])
+        self.assertEqual(notes._whole_text_evidence(item,indices),
+            ["independent caption","caption 0","caption 2","caption 3","A native statement"])
+        self.assertEqual(notes._study_frame_indices(dict(frames=frames),"likes"),[2])
+        self.assertEqual(notes._study_frame_indices(dict(frames=frames,playback="authored photo post"),"likes"),[0,1,2,3])
+        self.fake.read_config=lambda p:self.cfg
+        calls=[]
+        def reply(body,headers):
+            content=body["messages"][1]["content"]
+            data=json.loads(content[0]["text"]);calls.append(content)
+            if "wholeClipText" in data:
+                return dict(authoredStatements=data["wholeClipText"],soundChoice="")
+            self.assertEqual(content[1]["image_url"]["url"],frames[1])
+            self.assertEqual(len(content),2)
+            return dict(description="Actual midpoint scene.",interests="Scene",mood="Calm",
+                atmosphere="Workshop",tone="Friendly",authoredStatements=["caption 1"],
+                soundChoice="",depictedPhysicalItems=[])
+        self.complete.side_effect=reply
+        row=notes.analyze(self.service,"@friend","likes",item,self.check)
+        self.assertEqual(len(calls),2)
+        for text in ["independent caption","caption 0","caption 1","caption 2","caption 3","A native statement"]:
+            self.assertIn(text,row["description"])
+        self.assertNotIn("Like video",row["description"])
