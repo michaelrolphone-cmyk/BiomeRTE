@@ -489,7 +489,10 @@ def _semantic_body(analysis,title):
     if analysis.get("commentReplies"):
         entries=[]
         for exchange in analysis["commentReplies"]:
-            entries.append("Comment: "+exchange.get("comment","")+"\nCreator reply: "+exchange.get("reply","")+"\nTone: "+exchange.get("tone","")+" · Comment type: "+exchange.get("topic",""))
+            entry="Comment: "+exchange.get("comment","")+"\nCreator reply: "+exchange.get("reply","")
+            qualities=[label+exchange[key] for key,label in (("tone","Tone: "),("topic","Comment type: ")) if exchange.get(key)]
+            if qualities:entry+="\n"+" · ".join(qualities)
+            entries.append(entry)
         lines.append("Creator responses\n"+"\n\n".join(entries))
     for field in FIELDS:
         if analysis.get(field):lines.append(f"{HEADINGS[field]}\n{analysis[field]}")
