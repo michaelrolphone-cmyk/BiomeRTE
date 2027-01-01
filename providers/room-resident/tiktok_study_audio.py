@@ -137,6 +137,75 @@ def start_for_study(service, ui, identity):
     except (OSError,ValueError,KeyError,subprocess.SubprocessError):
         return None
 
+class NativeSavedVideo:
+    """Only new ordinary MediaStore video rows from the matched app.
+
+    No TikTok private paths, caches, network URL, or broad storage scan.
+    """
+    URI="content://media/external/video/media"
+    def __init__(self,service,ui):
+        if (ui.get("device"),ui.get("physical"))!=("physical",True) or ui.get("package") not in PACKAGES:
+            raise ValueError("No paired TikTok device")
+        path=Path(service.data)/"tiktok-study-audio.json"
+        st=path.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode & 0o077 or path.is_symlink():
+            raise ValueError("Unverified physical device configuration")
+        config=json.loads(path.read_text())
+        if config.get("package")!=ui["package"]:raise ValueError("Wrong package")
+        self.adb=config["adb"];self.serial=config["serial"];self.package=config["package"]
+        serial=subprocess.run([self.adb,"-d","get-serialno"],capture_output=True,text=True,check=True,timeout=4).stdout.strip()
+        if serial!=self.serial:raise ValueError("Wrong USB device")
+        self.before=self.rows()
+    def command(self,*args,**kwargs):
+        return subprocess.run([self.adb,"-s",self.serial,"shell","content",*args],check=True,**kwargs)
+    def rows(self):
+        # Quote SQL for the Android shell; package comes from the exact allowlisted app.
+        q=self.command("query","--uri",self.URI,"--projection","_id:is_pending:_size",
+                       "--where",f"\"owner_package_name='{self.package}'\"",
+                       capture_output=True,text=True,timeout=4)
+        rows={}
+        for line in q.stdout.splitlines():
+            m=re.search(r"_id=(\d+), is_pending=(\d+), _size=(\d+)",line)
+            if m:rows[int(m[1])]=(int(m[2]),int(m[3]))
+        return rows
+    def new_ready(self):
+        rows=self.rows()
+        new={k:v for k,v in rows.items() if k not in self.before}
+        if len(new)!=1:return None
+        key,(pending,size)=next(iter(new.items()))
+        return key if not pending and size>0 else None
+    def read(self,key,path):
+        if key in self.before or self.new_ready()!=key:raise ValueError("Unbound saved media")
+        with open(path,"wb") as out:
+            self.command("read","--uri",f"{self.URI}/{key}",stdout=out,stderr=subprocess.PIPE)
+        size=self.rows().get(key,(1,0))[1]
+        if not size or Path(path).stat().st_size!=size:raise ValueError("Incomplete saved media")
+    def remove(self,key):
+        if key not in self.before and self.new_ready()==key:
+            self.command("delete","--uri",f"{self.URI}/{key}",capture_output=True,timeout=4)
+            if key in self.rows():raise ValueError("Native saved media still present")
+
+def inspect_saved_video(path,check=lambda:None):
+    """Read original video midpoint and audio from a creator-enabled local file."""
+    import shutil
+    ffmpeg=shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+    ffprobe=shutil.which("ffprobe") or "/opt/homebrew/bin/ffprobe"
+    check()
+    probe=subprocess.run([ffprobe,"-v","error","-show_entries","format=duration:stream=codec_type","-of","json",str(path)],
+                         capture_output=True,text=True,check=True)
+    info=json.loads(probe.stdout);duration=float(info["format"]["duration"])
+    if not math.isfinite(duration) or duration<=0:raise ValueError("Invalid saved video duration")
+    midpoint=subprocess.run([ffmpeg,"-hide_banner","-loglevel","error","-ss",str(duration/2),"-i",str(path),
+                             "-map","0:v:0","-frames:v","1","-f","image2pipe","-vcodec","mjpeg","pipe:1"],
+                            capture_output=True,check=True).stdout
+    if not midpoint.startswith(b"\xff\xd8"):raise ValueError("No saved video midpoint")
+    audio=None
+    if any(row.get("codec_type")=="audio" for row in info.get("streams",[])):
+        audio=subprocess.run([ffmpeg,"-hide_banner","-loglevel","error","-i",str(path),"-map","0:a:0",
+                              "-ac","1","-ar","48000","-f","s16le","pipe:1"],capture_output=True,check=True).stdout
+    return duration,midpoint,audio
+
+
 def _speech_spans(windows):
     """Use actual speech label evidence, preserving overlapping music/speech."""
     spans=[]
@@ -148,6 +217,19 @@ def _speech_spans(windows):
     return spans
 
 
+def _normal_tempo(pcm, speed):
+    """Return pitch-preserved PCM at normal media tempo before speech analysis."""
+    if speed == 1:return pcm
+    if speed != 2:raise ValueError("Unverified playback speed")
+    import shutil
+    ffmpeg=shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+    run=subprocess.run([ffmpeg,"-hide_banner","-loglevel","error","-f","s16le","-ar","48000","-ac","1",
+                        "-i","pipe:0","-af","atempo=0.5","-f","s16le","pipe:1"],
+                       input=pcm,capture_output=True,check=True)
+    if not run.stdout:raise ValueError("No normal-tempo audio")
+    return run.stdout
+
+
 def transcribe(capture, tools_dir, check=lambda:None):
     """Local-only transient speech; if classification or ASR fails, unavailable."""
     if capture is None:return dict(status="unavailable",reason="no consented paired playback audio")
@@ -155,6 +237,9 @@ def transcribe(capture, tools_dir, check=lambda:None):
     with tempfile.TemporaryDirectory(prefix="room-study-speech-") as t:
         t=Path(t);wavepath=t/"playback.wav"
         pcm=capture.pop("pcm")
+        try:pcm=_normal_tempo(pcm,capture.pop("playbackSpeed",1))
+        except (OSError,ValueError,subprocess.SubprocessError):
+            return dict(status="unavailable",reason="playback tempo restoration failed")
         capture["pcmDurationSeconds"]=len(pcm)/96000
         with wave.open(str(wavepath),"wb") as w:
             w.setparams((1,2,48000,0,"NONE",""));w.writeframes(pcm)
@@ -186,5 +271,5 @@ def transcribe(capture, tools_dir, check=lambda:None):
                 for file in (segment,native,out.with_suffix(".json")):file.unlink(missing_ok=True)
         except (OSError,ValueError,KeyError,subprocess.SubprocessError):
             return dict(status="unavailable",reason="local speech processing failed")
-        return dict(status="speech" if text else "unavailable",source="app-uid-media-playback/local-asr",
+        return dict(status="speech" if text else "unavailable",source=capture.pop("source","app-uid-media-playback/local-asr"),
                     reason=None if text else "no recognized speech",segments=text,soundLabels=sound_labels,**capture)

@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import re
+import subprocess
 import time
 import uuid
 
@@ -2217,6 +2218,179 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         return current[0],dict(key=key,text=texts[0]['text'],frames=frames,visibleTextSamples=texts,
            mediaLabels=_player_media_labels(current[0]),playback='authored photo post',audio=dict(status='not-applicable'))
 
+    @staticmethod
+    def _saved_audio_eligible(ui):
+        # Named tracks are deliberately not acquired from an external
+        # source. Original sound or no named track leaves ordinary video
+        # analysis available; speech classification excludes music/singing.
+        for label in _player_media_labels(ui):
+            name=str(label).casefold()
+            if re.search(r'\b(?:sound|music|audio)\b',name) and 'original sound' not in name:
+                return False
+        return True
+
+    def _try_native_saved_video(self,pair,key):
+        import tiktok_study_audio as audio
+        import tempfile,shutil
+        ui,frame=pair;identity,text=_movie(ui)
+        if not self._saved_audio_eligible(ui):return pair,None
+        try:storage=audio.NativeSavedVideo(self.service,ui)
+        except (OSError,ValueError,KeyError,subprocess.SubprocessError):return pair,None
+        share=lambda n:bool(re.fullmatch(r'(?:share|share video|share this video)',_label(n)))
+        share_node=_one(n for n in ui['nodes'] if share(n))
+        if not share_node:return pair,None
+        # Match the actual existing paired observation cadence, not an
+        # imposed frame budget. The saved file is decoded locally.
+        previous=ui
+        fresh=self._read(newer=True)
+        if not _movie(fresh[0]) or _movie(fresh[0])[0]!=identity:return fresh,None
+        pair=fresh;ui,frame=pair
+        elapsed=ui['capturedAt']-previous['capturedAt']
+        sequences=ui['frameSequence']-previous['frameSequence']
+        rate=getattr(self,'_study_capture_rate',None) or (sequences/elapsed if elapsed>0 and sequences>0 else None)
+        if rate is None:return pair,None
+        share_node=_one(n for n in ui['nodes'] if share(n))
+        if not share_node:return pair,None
+        try:pair=self._tap_public_readonly(ui,share_node,share)
+        except StudyUnavailable as exc:
+            if 'target changed; reobserve' not in str(exc):raise
+            return self._read(newer=True),None
+        ui,frame=pair
+        save=lambda n:bool(re.fullmatch(r'(?:save video|download video)',_label(n)))
+        button=_one(n for n in ui['nodes'] if save(n))
+        if not button:
+            # Creator has not exposed Save video in the observed share sheet.
+            # Never substitute another download mechanism or private path.
+            if any(re.fullmatch(r'(?:share to|send to|copy link)',_label(n)) for n in ui['nodes']):
+                pair=self._send(ui,'back')
+            if not _movie(pair[0]) or _movie(pair[0])[0]!=identity:raise StudyUnavailable('Original player changed during download inspection')
+            return pair,None
+        started=time.time();self._study_operation('saving creator-enabled native video')
+        pair=self._tap_public_readonly(ui,button,save)
+        key_id=None
+        try:
+            while True:
+                self.check()
+                key_id=storage.new_ready()
+                if key_id is not None:break
+                ui,frame=pair
+                # Wait only for actual native download progress or a
+                # MediaStore row in flight, never an invented success.
+                new_rows={k:v for k,v in storage.rows().items() if k not in storage.before}
+                if len(new_rows)>1:break
+                pending=bool(new_rows)
+                saving=any(re.search(r'\b(?:saving|downloading)\b',_label(n)) for n in ui['nodes'])
+                if not pending and not saving:break
+                pair=self._read(newer=True)
+            if key_id is None:
+                if not _movie(pair[0]) or _movie(pair[0])[0]!=identity:pair=self._send(pair[0],'back')
+                if not _movie(pair[0]) or _movie(pair[0])[0]!=identity:raise StudyUnavailable('Original player changed after native save')
+                return pair,None
+            if not _movie(pair[0]) or _movie(pair[0])[0]!=identity:pair=self._send(pair[0],'back')
+            if not _movie(pair[0]) or _movie(pair[0])[0]!=identity:raise StudyUnavailable('Original player changed after native save')
+            with tempfile.TemporaryDirectory(prefix='room-study-native-save-') as t:
+                from pathlib import Path
+                dest=Path(t)/'video.mp4';storage.read(key_id,dest)
+                duration,middle,pcm=audio.inspect_saved_video(dest,self.check)
+                self._study_operation('processing locally saved authored video')
+                # Read the original decoded video imagery without the app's
+                # chrome. The same actual device observation rate is
+                # sufficient to preserve existing temporal text fidelity.
+                ffmpeg=shutil.which('ffmpeg') or '/opt/homebrew/bin/ffmpeg'
+                outdir=Path(t)/'frames';outdir.mkdir()
+                subprocess.run([ffmpeg,'-hide_banner','-loglevel','error','-i',str(dest),'-map','0:v:0',
+                                '-vf',f'fps={rate}','-q:v','2',str(outdir/'frame-%09d.jpg')],
+                               capture_output=True,check=True)
+                files=sorted(outdir.glob('frame-*.jpg'))
+                frames=[(i/rate,f.read_bytes()) for i,f in enumerate(files)]
+                if not frames:raise ValueError('No saved video OCR frames')
+                rows=_keyframe_text_observations(frames,{},self.check,preserve_spelling=True)
+                whole=_whole_clip_text(frames,{},rows)
+                midpoint_rows=_keyframe_text_observations([(duration/2,middle)],{},self.check,preserve_spelling=True)
+                capture_id=hashlib.sha256(repr((key,identity,self.bridge,self.session)).encode()).hexdigest()
+                ended=time.time()
+                received=(dict(pcm=pcm,started=started,ended=ended,identity=capture_id,
+                               timing='native saved file media timestamps',source='creator-enabled-native-save/local-asr') if pcm else None)
+                print('Room study native save: duration=%.3f preparedSeconds=%.3f OCRFrames=%d selected=1'%(duration,ended-started,len(frames)),flush=True)
+                return pair,dict(key=key,text=text,frames=[_url(middle)],visibleTextSamples=[],
+                    ocrSamples=[dict(frame=0,text=midpoint_rows[0])],wholeClipText=whole,
+                    mediaLabels=_player_media_labels(pair[0]),audio=dict(status='unavailable'),
+                    _audioCapture=received,audioIdentity=capture_id,audioClipEnd=ended,
+                    playback='creator-enabled native Save video',watchedSeconds=duration,capturedAt=started)
+        except (OSError,ValueError,subprocess.SubprocessError) as exc:
+            print('Room study native save preparation unavailable: '+type(exc).__name__,flush=True)
+            return pair,None
+        finally:
+            if key_id is not None:
+                try:storage.remove(key_id)
+                except (OSError,ValueError,subprocess.SubprocessError):
+                    print('Room study native saved media cleanup could not be confirmed',flush=True)
+
+    @staticmethod
+    def _playback_speed_node(ui, speed):
+        pattern=rf"(?:playback speed[: ]+)?{speed}(?:\.0)?\s*[x×](?:\s*[,·-]?\s*(?:selected|checked))?"
+        return _one(n for n in ui['nodes'] if re.fullmatch(pattern,_label(n)))
+
+    @staticmethod
+    def _speed_selected(node):
+        return bool(node and (node.get('selected') or node.get('checked')
+                             or re.search(r'\b(?:selected|checked)$',_label(node))))
+
+    def _speed_menu(self,pair,identity):
+        ui,frame=pair
+        heading=lambda n:bool(re.fullmatch(r'(?:playback speed|speed)(?:[: ]+[\d.]+[x×])?',_label(n)))
+        share=lambda n:bool(re.fullmatch(r'(?:share|share video|share this video)',_label(n)))
+        if self._playback_speed_node(ui,2) and self._playback_speed_node(ui,1):return pair
+        node=_one(n for n in ui['nodes'] if heading(n))
+        if not node:
+            node=_one(n for n in ui['nodes'] if share(n))
+            if not node:return None
+            pair=self._tap_public_readonly(ui,node,share)
+            ui,frame=pair
+            node=_one(n for n in ui['nodes'] if heading(n))
+            if not node:
+                # Share opens a menu, not a send action. Close only that
+                # observed sheet, leaving the actual original movie intact.
+                if _movie(ui) and _movie(ui)[0]==identity and not any(re.fullmatch(r'(?:share to|send to|save video)',_label(n)) for n in ui['nodes']):return None
+                restored=self._send(ui,'back')
+                if not _movie(restored[0]) or _movie(restored[0])[0]!=identity:raise StudyUnavailable('Original video not restored from share menu')
+                return None
+        return self._tap_public_readonly(ui,node,heading)
+
+    def _observed_playback_speed(self,pair):
+        """Use only a genuinely observed native speed option and readback."""
+        ui,frame=pair;identity=_movie(ui)[0]
+        # If the app does not expose a speed choice, continue native playback.
+        menu=self._speed_menu(pair,identity)
+        if menu is None:
+            latest=self._read()
+            if not _movie(latest[0]) or _movie(latest[0])[0]!=identity:raise StudyUnavailable('Original video changed during speed inspection')
+            return latest,1
+        ui,_=menu
+        two=self._playback_speed_node(ui,2)
+        one=self._playback_speed_node(ui,1)
+        # Never select an unlabeled or ambiguous speed control. If native
+        # selection evidence is omitted, do not guess a playback rate.
+        if not two or not one or not (self._speed_selected(two) or self._speed_selected(one)):
+            restored=self._send(ui,'back')
+            if not _movie(restored[0]) or _movie(restored[0])[0]!=identity:raise StudyUnavailable('Original video not restored from speed menu')
+            return restored,1
+        if self._speed_selected(two):
+            restored=self._send(ui,'back')
+            if not _movie(restored[0]) or _movie(restored[0])[0]!=identity:raise StudyUnavailable('Original video not restored from speed menu')
+            return restored,2
+        is_two=lambda n:self._playback_speed_node(dict(nodes=[n]),2) is not None
+        chosen=self._tap_public_readonly(ui,two,is_two)
+        if self._speed_selected(self._playback_speed_node(chosen[0],2)):
+            restored=self._send(chosen[0],'back') if self._playback_speed_node(chosen[0],1) else chosen
+        else:
+            confirm=self._speed_menu(chosen,identity)
+            if confirm is None or not self._speed_selected(self._playback_speed_node(confirm[0],2)):
+                raise StudyUnavailable('Native playback speed change was not verified')
+            restored=self._send(confirm[0],'back')
+        if not _movie(restored[0]) or _movie(restored[0])[0]!=identity:raise StudyUnavailable('Original video not restored from speed menu')
+        return restored,2
+
     def _watch(self, pair, key):
         import tiktok_study_audio as audio
         ui, frame = self._wait(pair, _movie)
@@ -2226,6 +2400,16 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if _clock(ui) is None and _visual_seek_clock(ui,frame) is None:
             photo=self._photo_post((ui,frame),key)
             if photo:return photo
+        # Speed inspection is a native read-only navigation operation. Keep
+        # the full clip audio/visual observations after the chosen speed.
+        (ui,frame),saved=self._try_native_saved_video((ui,frame),key)
+        if saved is not None:return ui,saved
+        try:(ui,frame),speed=self._observed_playback_speed((ui,frame))
+        except StudyUnavailable as exc:
+            if 'target changed; reobserve' not in str(exc):raise
+            ui,frame=self._read(newer=True)
+            if not _movie(ui):raise
+            speed=1
         identity, text = _movie(ui)
         playback = _Playback(ui['capturedAt']); visible={};media={};controls={}
         audio_id=hashlib.sha256(repr((key,identity,self.bridge,self.session)).encode()).hexdigest()
@@ -2253,8 +2437,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 controls[stamp]=[dict(label=n.get('label',''),bounds=n.get('bounds')) for n in ui['nodes'] if n.get('clickable') or n.get('editable')]
                 if evidence:
                     received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last,wrap_at=getattr(playback,'wrap_at',None)) if capture else None
+                    if received is not None:received["playbackSpeed"]=speed
                     capture=None
                     raw_count=len(playback.frames);selection_started=time.monotonic()
+                    if playback.last>playback.start:self._study_capture_rate=raw_count/(playback.last-playback.start)
                     retained_media=list(dict.fromkeys(label for t,_ in playback.frames for label in media.get(t,())))
                     selection_check=getattr(self,"capture_check",None) or self.check
                     self._study_operation('processing captured playback text')
@@ -2270,7 +2456,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                     mediaLabels=retained_media,
                                     audio=dict(status='unavailable',reason='no paired digital speech source'),
                                     _audioCapture=received,audioIdentity=audio_id,audioClipEnd=playback.last,
-                                    playback=evidence, watchedSeconds=round(playback.last-playback.start,3),
+                                    playback=evidence, playbackSpeed=speed, watchedSeconds=round(playback.last-playback.start,3),
                                     capturedAt=playback.start)
                 ui, frame = self._read(newer=True)
         finally:

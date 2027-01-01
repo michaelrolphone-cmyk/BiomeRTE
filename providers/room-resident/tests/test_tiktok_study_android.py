@@ -597,3 +597,13 @@ class PostsNavigationEfficiency(unittest.TestCase):
         b._send.assert_called_once()
         self.assertEqual(b._send.call_args.args[1],'swipe')
         self.assertEqual(b.visual_posts['mode'],'observed-grid-structure')
+
+
+class ObservedPlaybackSpeed(unittest.TestCase):
+    def test_speed_requires_actual_selected_ui(self):
+        player=study.AndroidBrowser if hasattr(study,'AndroidBrowser') else next(c for c in vars(study).values() if isinstance(c,type) and hasattr(c,'_playback_speed_node'))
+        ui=dict(nodes=[dict(label='2x',selected=False),dict(label='1.0×',checked=True),dict(label='2x video views')])
+        self.assertFalse(player._speed_selected(player._playback_speed_node(ui,2)))
+        self.assertTrue(player._speed_selected(player._playback_speed_node(ui,1)))
+        ui['nodes'].append(dict(label='2x',selected=True))
+        self.assertIsNone(player._playback_speed_node(ui,2))

@@ -44,3 +44,28 @@ class SpeechFactTests(unittest.TestCase):
         self.assertEqual(_speech_source(dict(item,audioIdentity="b"*64),"posts")[0]["status"],"unavailable")
         self.assertEqual(_speech_source(dict(item,audioClipEnd=102),"posts")[0]["status"],"unavailable")
         self.assertEqual(_speech_source(item,"following")[0]["status"],"not-applicable")
+
+
+class TempoRestoreTests(unittest.TestCase):
+    def test_normal_no_copy_and_double_speed_restores_pcm_duration(self):
+        from tiktok_study_audio import _normal_tempo
+        import math,array
+        raw=array.array("h",(round(12000*math.sin(i*2*math.pi*440/48000)) for i in range(48000))).tobytes()
+        self.assertIs(_normal_tempo(raw,1),raw)
+        restored=_normal_tempo(raw,2)
+        self.assertGreater(len(restored),len(raw)*1.8)
+        self.assertLess(len(restored),len(raw)*2.2)
+        with self.assertRaises(ValueError):_normal_tempo(raw,1.5)
+
+
+class NativeSavedVideoTests(unittest.TestCase):
+    def test_new_media_must_be_unique_and_complete(self):
+        from tiktok_study_audio import NativeSavedVideo
+        from unittest.mock import Mock
+        store=NativeSavedVideo.__new__(NativeSavedVideo);store.before={11:(0,100)}
+        store.rows=Mock(return_value={11:(0,100),12:(1,50)})
+        self.assertIsNone(store.new_ready())
+        store.rows.return_value={11:(0,100),12:(0,50)}
+        self.assertEqual(store.new_ready(),12)
+        store.rows.return_value={11:(0,100),12:(0,50),13:(0,100)}
+        self.assertIsNone(store.new_ready())

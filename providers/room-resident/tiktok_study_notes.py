@@ -596,10 +596,10 @@ def _speech_source(item,section):
         reason=raw.get("reason")
         if isinstance(reason,str):unavailable["reason"]=reason
         return unavailable,[]
-    if (raw.get("source")!="app-uid-media-playback/local-asr" or
+    if (raw.get("source") not in ("app-uid-media-playback/local-asr","creator-enabled-native-save/local-asr") or
             not isinstance(raw.get("identity"),str) or len(raw["identity"])!=64 or
             raw["identity"]!=item.get("audioIdentity") or
-            raw.get("timing")!="host-receive estimate; not exact media timestamps"):
+            raw.get("timing")!=("native saved file media timestamps" if raw.get("source")=="creator-enabled-native-save/local-asr" else "host-receive estimate; not exact media timestamps")):
         return unavailable,[]
     start,end,clip_start,clip_end=(raw.get("started"),raw.get("ended"),item.get("capturedAt"),item.get("audioClipEnd"))
     if (not all(type(v) in (int,float) and math.isfinite(v) for v in (start,end,clip_start,clip_end))
