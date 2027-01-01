@@ -2008,6 +2008,20 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         def anchor(rows):
             return {k for k,_,_ in rows if k}
 
+        def observed(snapshot):
+            # A selected tab can appear before its native list and labels
+            # settle, especially immediately after returning from a profile.
+            # Every consumer of Following rows must use the same populated
+            # paired observation, including reverse/forward scroll and endpoint.
+            while True:
+                rows=entries(snapshot)
+                if section!='following' or subject is None or mutual or any(k for k,_,_ in rows):
+                    return snapshot,rows
+                if any(re.fullmatch(EMPTY[section],_label(n)) for n in snapshot[0]['nodes']):
+                    return snapshot,rows
+                self._study_operation('waiting for measured Following rows')
+                snapshot=self._wait(self._read(newer=True),active)
+
         # A profile page can retain its previous scroll offset across
         # navigation, a restarted study, or a new section attempt. Begin
         # at the measured native upper endpoint, not whichever items are
@@ -2015,15 +2029,16 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         pair=self._wait(pair,active)
         while True:
             self.check()
+            pair,rows=observed(pair)
             ui=pair[0]
             region=_study_list_region(ui)
             backward=bool(set(region.get('nativeActions',())).intersection(('up','backward')))
-            rows=entries(pair)
             first_visible=(section not in TABS or _header(ui)==subject and not any(edge=='top' for edge in _clipped_tiles(rows,region).values()))
             if not backward and first_visible:break
             before=[(k,n.get('bounds')) for k,n,_ in rows]
             pair,_=advance(pair,rows,reverse=True)
-            after=[(k,n.get('bounds')) for k,n,_ in entries(pair)]
+            pair,observed_rows=observed(pair)
+            after=[(k,n.get('bounds')) for k,n,_ in observed_rows]
             if before==after and (set(_study_list_region(pair[0]).get('nativeActions',())).intersection(('up','backward')) or section in TABS and (_header(pair[0])!=subject or any(edge=='top' for edge in _clipped_tiles(entries(pair),_study_list_region(pair[0])).values()))):
                 # Use the actual full measured reverse extent when the
                 # smaller overlapping gesture did not move the viewport.
@@ -2031,7 +2046,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 left,top,right,bottom=region['bounds']
                 point=dict(x=(left+right)//2,y=top+1,x2=(left+right)//2,y2=bottom-1)
                 pair=self._wait(self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point),active)
-                after=[(k,n.get('bounds')) for k,n,_ in entries(pair)]
+                pair,observed_rows=observed(pair)
+                after=[(k,n.get('bounds')) for k,n,_ in observed_rows]
                 if before==after and (set(_study_list_region(pair[0]).get('nativeActions',())).intersection(('up','backward')) or section in TABS and (_header(pair[0])!=subject or any(edge=='top' for edge in _clipped_tiles(entries(pair),_study_list_region(pair[0])).values()))):
                     raise StudyUnavailable('Native reverse movement did not expose the actual profile beginning')
         # Observe the actual same measured grid twice before assigning
@@ -2046,25 +2062,14 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         while True:
             self.check()
             pair = self._wait(pair, active)
+            pair,rows=observed(pair)
             ui = pair[0]
             names = {_label(n) for n in ui['nodes']}
             actual = 'friends' if mutual and _active(ui,'friends') else section
             if any(re.fullmatch(EMPTY[actual], v) for v in names):
                 return
-            rows = entries(pair)
             keys = [row[0] for row in rows if row[0]]
             if not keys:
-                if section=='following' and subject is not None and not mutual:
-                    region=_study_list_region(ui)
-                    forward=set((region or {}).get('nativeActions',())).intersection(('forward','down'))
-                    if region is None or forward:
-                        # Selected Following can precede RecyclerView rows
-                        # becoming accessible/visible. The current native
-                        # region still offers more content; wait for a real
-                        # newer paired observation, not a false empty/end.
-                        self._study_operation('waiting for measured Following rows')
-                        pair=self._read(newer=True)
-                        continue
                 raise StudyUnavailable('No identifiable list entries or explicit empty marker')
             if section=='following' and subject is not None and not mutual:
                 self._study_operation('reading followed profile list')
@@ -2104,7 +2109,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     continue
                 yield pair, current
                 pair = self._wait(self._read(), active)
-                current_rows = entries(pair)
+                pair,current_rows = observed(pair)
             ui = pair[0]
             if not set(keys).intersection(row[0] for row in current_rows):
                 partial.add('list position changed after returning')
@@ -2121,7 +2126,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             previous=[(k,n['y']) for k,n,_ in current_rows]
             prior=anchor(current_rows)
             pair,step=advance(pair,current_rows,limit=scroll_limit)
-            after=entries(pair)
+            pair,after=observed(pair)
             if previous==[(k,n['y']) for k,n,_ in after]:
                 # Re-observe the actual available scroll extent; a larger
                 # native swipe is a different operation, never a fake end.
@@ -2133,7 +2138,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         point=dict(x=x,y=bottom-1,x2=x,y2=top+1)
                         pair=self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point)
                         pair=self._wait(pair,active)
-                        after=entries(pair)
+                        pair,after=observed(pair)
 
             if prior.intersection(anchor(after)):
                 continue
@@ -2147,7 +2152,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 if not reverse_actions.intersection(('up','backward')):break
                 before_reverse=[(k,n['y']) for k,n,_ in after]
                 pair,actual_step=advance(pair,after,reverse=True,limit=min(remaining,correction))
-                after=entries(pair)
+                pair,after=observed(pair)
                 remaining-=actual_step
                 if before_reverse==[(k,n['y']) for k,n,_ in after]:break
             if prior.intersection(anchor(after)):
