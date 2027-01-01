@@ -16,7 +16,7 @@ import resident_sleep
 import resident_priority
 import tiktok_study_notes as notes
 
-SECTIONS = ("posts", "likes", "reposts", "following")
+SECTIONS = ("posts", "following", "likes", "reposts")
 HANDLE = re.compile(r"@[\w.]+",re.UNICODE)
 TABLES = ("tiktok_study_follow_requests", "tiktok_study_requests", "tiktok_study_items", "tiktok_study_item_identity", "tiktok_study_scans", "tiktok_study_profiles", "tiktok_study_cache")
 
@@ -730,7 +730,7 @@ class Study:
                     "SELECT section,status,attempted FROM tiktok_study_scans WHERE handle=?", (handle,))}
             # Resume the first unresolved section; previous verified coverage
             # remains usable. Refresh a fully covered profile in the same
-            # Posts, Likes, Reposts, Following order.
+            # Posts, Following, Likes, Reposts order.
             first = next((i for i,s in enumerate(SECTIONS)
                           if progress.get(s,("new",0))[0] not in terminal),None)
             if first is None:

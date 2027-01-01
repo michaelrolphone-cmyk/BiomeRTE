@@ -3261,6 +3261,56 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 pair=self._read(newer=True)
         return pair
 
+    @staticmethod
+    def _thumbnail(page,node):
+        # Actual measured grid cell; never use a later player frame
+        # or reconstruct a thumbnail from unseen media.
+        ui,frame=page
+        bounds=node.get('bounds')
+        if not bounds:raise NavigationReobserve('Measured post thumbnail unavailable')
+        with Image.open(io.BytesIO(frame)) as image:
+            x1,y1,x2,y2=[round(v*d/1000) for v,d in zip(bounds,image.size*2)]
+            x1,y1=max(0,x1),max(0,y1);x2,y2=min(image.width,x2),min(image.height,y2)
+            if x2<=x1 or y2<=y1:raise NavigationReobserve('Measured post thumbnail unavailable')
+            out=io.BytesIO();image.crop((x1,y1,x2,y2)).convert('RGB').save(out,format='JPEG')
+        return out.getvalue()
+
+    def _thumbnail_item(self,page,node,opened,key):
+        # One immediate native player observation supplies title/caption,
+        # hashtags and displayed credit. No playback loop, download, audio
+        # capture, comment traversal, or video-content reconstruction.
+        self._study_operation('reading post thumbnail and caption')
+        profile,frame=self._wait(opened,_movie)
+        identity,text=_movie(profile)
+        thumbnail=self._thumbnail(page,node)
+        observed=_keyframe_text_observations([(0,frame)],{},self.check,preserve_spelling=True)
+        return profile,dict(key=key,text=text,frames=[_url(thumbnail)],
+                            metadataOCR=list(observed[0]) if observed else [],
+                            mediaLabels=_player_media_labels(profile),
+                            capturedAt=profile['capturedAt'],studyScope='thumbnail')
+
+    def _followed_profile_item(self,profile,frame,key,followed):
+        # The account's own profile header/metadata only. Never enter its
+        # authored grid or interpret any of its visible post thumbnails.
+        tabs=[_tab(profile,section) for section in TABS]
+        tabs=[n for n in tabs if n and n.get('bounds')]
+        edge=min((n['bounds'][1] for n in tabs),default=None)
+        if edge is None:
+            # Existing verified profile-header observation (no post image).
+            labels=[n['label'] for n in profile['nodes'] if n.get('label') and n['y']<550]
+            frames=[];ocr=[]
+        else:
+            labels=[n['label'] for n in profile['nodes'] if n.get('label') and n['y']<edge]
+            with Image.open(io.BytesIO(frame)) as image:
+                out=io.BytesIO()
+                image.crop((0,0,image.width,round(edge*image.height/1000))).convert('RGB').save(out,format='JPEG')
+            header=out.getvalue()
+            frames=[_url(header)]
+            observed=_keyframe_text_observations([(0,header)],{},self.check,preserve_spelling=True)
+            ocr=list(observed[0]) if observed else []
+        return dict(key=key,followed=followed,text=labels,frames=frames,
+                    metadataOCR=ocr,capturedAt=profile['capturedAt'],studyScope='profile')
+
     def items(self, handle, section, known, *, requested=False):
         if not re.fullmatch(HANDLE, handle) or section not in (*TABS,'following'):
             raise ValueError('Invalid study subject or section')
@@ -3282,12 +3332,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             try:
                 if followed:
                     profile, frame = self._wait(opened,lambda v:_header(v) == followed)
-                    text = '\n'.join(n['label'] for n in profile['nodes'] if n['y'] < 650)
-                    item = dict(key=key, followed=followed, text=text, frames=[_url(frame)],
-                                frameSources=[dict(index=0,capturedAt=profile['capturedAt'],offsetSeconds=0.,
-                                                   sha256=hashlib.sha256(frame).hexdigest())],
-                                visibleTextSamples=[dict(frame=0,text=text)],audio=dict(status='not-applicable'),
-                                capturedAt=profile['capturedAt'])
+                    item=self._followed_profile_item(profile,frame,key,followed)
+                elif section in ('likes','reposts'):
+                    profile,item=self._thumbnail_item(page,node,opened,key)
                 else:
                     pending=getattr(self.service,'tiktok_study_pending_capture',None)
                     if pending is None:

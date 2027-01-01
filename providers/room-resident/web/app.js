@@ -1427,7 +1427,7 @@ function mountTikTokStudy(api){
   const username=$('#profiles-username'),picker=$('#profiles-account'),question=$('#profiles-question');
   const refresh=$('#profiles-refresh'),remove=$('#profiles-remove'),send=$('#profiles-send');
   const status=$('#profiles-status'),feedback=$('#profiles-feedback'),replyState=$('#profiles-reply-state');
-  const labels={posts:'Posts',likes:'Likes',reposts:'Reposts',following:'Following'};
+  const labels={posts:'Posts',following:'Following',likes:'Likes',reposts:'Reposts'};
   const bulkRow=document.createElement('p'),bulkLabel=document.createElement('span'),bulkLocal=document.createElement('button'),bulkEnable=document.createElement('button');
   bulkRow.hidden=true;bulkLocal.type=bulkEnable.type='button';bulkLocal.textContent='Use local Quinn instead';bulkEnable.textContent='Enable retained GPU bursts';
   bulkRow.append(bulkLabel,document.createTextNode(' '),bulkLocal,bulkEnable);status.after(bulkRow);
