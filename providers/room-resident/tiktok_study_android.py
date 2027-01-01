@@ -1109,6 +1109,10 @@ class _Playback:
                 self.wrap_index=None
                 self.pending_wrap=None
                 self.pending_end=None
+                self.cycle_origin_clock=None
+                self.next_wrap_index=None
+                self.next_wrap_clock=None
+                self.cycle_pending_end=None
                 self.wrap_at=None
                 self.clock_progress=False
             elif previous[0]!=clock[0]:
@@ -1125,7 +1129,12 @@ class _Playback:
                     # the low phase corroborates the wrap. A one-frame
                     # erroneous low estimate returning high does not.
                     if phase!=low and phase>=low and advance<reverse:
-                        self.wrap_index=index
+                        if self.wrap_index is None:
+                            self.wrap_index=index
+                            self.cycle_origin_clock=low
+                        else:
+                            self.next_wrap_index=index
+                            self.next_wrap_clock=low
                         self.pending_wrap=None
                         confirmed_wrap=True
                     elif phase>low and advance>=reverse:
@@ -1135,12 +1144,28 @@ class _Playback:
                 if phase>prior and forward<backward:
                     self.clock_progress=True
                 elif (phase<prior and (forward<backward or prior==total and phase==0) and self.clock_progress
-                      and self.wrap_index is None and self.pending_wrap is None):
+                      and self.next_wrap_index is None and self.pending_wrap is None):
                     # Choose the shorter direction on the actual cyclic
                     # seek scale, rather than requiring a noisy sample to
                     # equal its historical maximum at the endpoint.
                     self.pending_wrap=(phase,len(self.frames)-1)
-                if self.wrap_index is not None:
+                if self.next_wrap_index is not None:
+                    # The first measured phase may never be visible again
+                    # near an occluded seek endpoint. A second independently
+                    # corroborated wrap supplies a measured, low-phase
+                    # origin instead: retain exactly that complete cycle.
+                    origin=self.cycle_origin_clock
+                    if confirmed_wrap and phase>=origin:
+                        end=self.next_wrap_index if self.next_wrap_clock>=origin else len(self.frames)-1
+                        return self._complete_observed_interval(end)
+                    if self.cycle_pending_end is not None:
+                        edge,index=self.cycle_pending_end
+                        if phase>edge and (phase-edge)%total<(edge-phase)%total:
+                            return self._complete_observed_interval(index)
+                        elif phase<origin:self.cycle_pending_end=None
+                    if self.cycle_pending_end is None and prior<origin<=phase and phase>prior and forward<backward:
+                        self.cycle_pending_end=(phase,len(self.frames)-1)
+                elif self.wrap_index is not None:
                     if confirmed_wrap and phase>=self.first_clock:
                         return self._complete_cycle('playback clock full cycle')
                     if self.pending_end is not None:
@@ -1164,6 +1189,18 @@ class _Playback:
                 if period is not None:
                     self.visual_period=period
                     return 'visual loop (estimated; repeated ordered visual states)'
+    def _complete_observed_interval(self,end_index):
+        """A real wrap-to-wrap phase interval when original closure was missed."""
+        start_index=self.wrap_index
+        second_wrap=self.next_wrap_index
+        self.start=self.frames[start_index][0]
+        self.last=self.frames[end_index][0]
+        self.frames=self.frames[start_index:end_index+1]
+        self.wrap_index=second_wrap-start_index
+        # Existing rotation and audio trimming use this exact second
+        # observed wrap, not a synthesized beginning or estimated duration.
+        return self._complete_cycle('playback clock full cycle')
+
     def midpoint(self,text_by_time,media_by_time,controls_by_time=None,check=None,raw_by_frame=None):
         """One unmodified observed in-video frame nearest the temporal midpoint.
 
@@ -2228,6 +2265,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last,wrap_at=getattr(playback,'wrap_at',None)) if capture else None
                     capture=None
                     raw_count=len(playback.frames);selection_started=time.monotonic()
+                    retained_media=list(dict.fromkeys(label for t,_ in playback.frames for label in media.get(t,())))
                     selection_check=getattr(self,"capture_check",None) or self.check
                     prepared=ocr.finish(playback.frames,selection_check)
                     print("Room study playback OCR: captured=%d reused=%d"%(len(playback.frames),sum(frame in prepared for _,frame in playback.frames)),flush=True)
@@ -2238,7 +2276,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                     visibleTextSamples=captions,
                                     ocrSamples=[dict(frame=i,text=getattr(playback,"selected_ocr",{}).get(t,[])) for i,(t,_) in enumerate(playback.frames)],
                                     wholeClipText=playback.whole_clip_text,
-                                    mediaLabels=list(dict.fromkeys(label for values in media.values() for label in values)),
+                                    mediaLabels=retained_media,
                                     audio=dict(status='unavailable',reason='no paired digital speech source'),
                                     _audioCapture=received,audioIdentity=audio_id,audioClipEnd=playback.last,
                                     playback=evidence, watchedSeconds=round(playback.last-playback.start,3),
