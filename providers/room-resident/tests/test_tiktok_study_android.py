@@ -607,3 +607,16 @@ class ObservedPlaybackSpeed(unittest.TestCase):
         self.assertTrue(player._speed_selected(player._playback_speed_node(ui,1)))
         ui['nodes'].append(dict(label='2x',selected=True))
         self.assertIsNone(player._playback_speed_node(ui,2))
+
+class ObservedShareSheet(unittest.TestCase):
+    def test_actual_share_hint_without_save_control(self):
+        browser=study.Browser(None,lambda:None)
+        from unittest.mock import patch
+        ui=dict(nodes=[dict(label='Copy link')])
+        visible=[dict(label='Send to'),dict(label='Press and hold a post to find playback speed and more'),dict(label='Share as GIF')]
+        with patch('tiktok_study_notes._comment_ocr',return_value=visible):
+            share,speed,hint,labels=browser._media_sheet((ui,b'jpeg'))
+        self.assertTrue(share)
+        self.assertTrue(hint)
+        self.assertFalse(speed)
+        self.assertNotIn('save video',labels)

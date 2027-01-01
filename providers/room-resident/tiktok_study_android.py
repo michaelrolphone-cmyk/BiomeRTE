@@ -1463,7 +1463,7 @@ class Browser:
                     or not _is_profile_url(data.get('url',''))):
                 raise StudyUnavailable('Not an exact public TikTok profile link and installed handler')
             _guard(ui,search=True)
-        elif ui['package'] not in PACKAGES or target not in ('back','tap','swipe','query'):
+        elif ui['package'] not in PACKAGES or target not in ('back','tap','hold','swipe','query'):
             raise StudyUnavailable('Outside TikTok navigation')
         elif target != 'back':
             _guard(ui, search=search, private_profile=owner_follow['handle'] if owner_follow else None)
@@ -1533,7 +1533,10 @@ class Browser:
                 with w.lock:
                     if 'ok' in ticket:
                         if not ticket['ok']:
-                            raise StudyUnavailable(ticket.get('error') or 'Android declined study navigation')
+                            reason=ticket.get('error') or 'Android declined study navigation'
+                            if reason=='Android focused surface or coordinate mapping changed':
+                                raise StudyUnavailable('Measured Android navigation target changed; reobserve: '+reason)
+                            raise StudyUnavailable(reason)
                         break
                     ready = self.service.phone_ready
                 self.check()
@@ -2246,6 +2249,56 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         return current[0],dict(key=key,text=texts[0]['text'],frames=frames,visibleTextSamples=texts,
            mediaLabels=_player_media_labels(current[0]),playback='authored photo post',audio=dict(status='not-applicable'))
 
+    def _media_sheet(self,pair):
+        """Actual share/speed drawer labels, including native omissions."""
+        ui,frame=pair
+        import tiktok_study_notes as notes
+        labels={_label(n) for n in ui['nodes']}
+        ocr=notes._comment_ocr({'frame':_url(frame)})
+        visible={_label(n) for n in ocr}
+        all_labels=labels|visible
+        share=any(re.fullmatch(r'(?:send to|share to|copy link|share as gif)',x) for x in all_labels)
+        hold_hint=any('press and hold a post' in x and 'playback speed' in x for x in all_labels)
+        speed=bool(self._playback_speed_node(ui,1) and self._playback_speed_node(ui,2) or ('not interested' in all_labels and 'report' in all_labels))
+        return share,speed,hold_hint,visible
+
+    def _restore_movie(self,pair,identity):
+        ui,frame=pair
+        share,speed,hint,_=self._media_sheet(pair)
+        if hint:self._study_hold_hint=True
+        if share or speed:
+            pair=self._send(ui,'back')
+        actual=_movie(pair[0])
+        if not actual or actual[0]!=identity:raise StudyUnavailable('Original authored player not restored after native media menu')
+        return pair
+
+    def _hold_media_point(self,ui):
+        """Bind a real media-area native control, not an arbitrary rail tap."""
+        import phone_control as android
+        candidates=[]
+        for n in ui['nodes']:
+            label=_label(n);box=n.get('bounds')
+            if not box or n.get('editable') or not n.get('clickable'):continue
+            if re.search(r'\b(?:video player|media player|play video|pause video|playback|video content)\b',label):
+                if not re.search(r'\b(?:like|share|comment|save|report|follow|send)\b',label):
+                    candidates.append(n)
+        if not candidates:
+            # The actual video canvas occupies the space before the measured
+            # player side rail. Long-press its interior only after the app
+            # itself displayed the long-press instruction; the normal
+            # local target proof still validates the actual selected frame.
+            rail=[n for n in ui['nodes'] if re.match(r'(?:un)?like video|read or add comments|share video',_label(n)) and n.get('bounds')]
+            if not rail:return None
+            right=min(n['bounds'][0] for n in rail)
+            top=min(n['bounds'][1] for n in rail)
+            if right<=0:return None
+            point=dict(x=right//2,y=top if top>0 else 500)
+            hit=android.control(ui,'hold',point)
+            if hit and re.search(r'\b(?:like|share|comment|save|report|follow|send|profile)\b',_label(hit)):return None
+            return point
+        node=max(candidates,key=lambda n:(n['bounds'][2]-n['bounds'][0])*(n['bounds'][3]-n['bounds'][1]))
+        return dict(x=node['x'],y=node['y'])
+
     @staticmethod
     def _saved_audio_eligible(ui):
         # Named tracks are deliberately not acquired from an external
@@ -2283,18 +2336,21 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         except StudyUnavailable as exc:
             if 'target changed; reobserve' not in str(exc):raise
             return self._read(newer=True),None
+        pair=self._read(newer=True)
         ui,frame=pair
+        sheet,_,hint,visible=self._media_sheet(pair)
+        if hint:self._study_hold_hint=True
         save=lambda n:bool(re.fullmatch(r'(?:save video|download video)',_label(n)))
         button=_one(n for n in ui['nodes'] if save(n))
-        if not button:
+        if not button or not sheet or not any(re.fullmatch(r'(?:save video|download video)',x) for x in visible):
             # Creator has not exposed Save video in the observed share sheet.
             # Never substitute another download mechanism or private path.
-            if any(re.fullmatch(r'(?:share to|send to|copy link)',_label(n)) for n in ui['nodes']):
-                pair=self._send(ui,'back')
-            if not _movie(pair[0]) or _movie(pair[0])[0]!=identity:raise StudyUnavailable('Original player changed during download inspection')
-            return pair,None
+            return self._restore_movie(pair,identity),None
         started=time.time();self._study_operation('saving creator-enabled native video')
-        pair=self._tap_public_readonly(ui,button,save)
+        try:pair=self._tap_public_readonly(ui,button,save)
+        except StudyUnavailable as exc:
+            if 'target changed; reobserve' not in str(exc):raise
+            return self._restore_movie(self._read(newer=True),identity),None
         key_id=None
         try:
             while True:
@@ -2369,12 +2425,29 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         heading=lambda n:bool(re.fullmatch(r'(?:playback speed|speed)(?:[: ]+[\d.]+[x×])?',_label(n)))
         share=lambda n:bool(re.fullmatch(r'(?:share|share video|share this video)',_label(n)))
         if self._playback_speed_node(ui,2) and self._playback_speed_node(ui,1):return pair
+        if getattr(self,'_study_hold_hint',False):
+            point=self._hold_media_point(ui)
+            if not point:return None
+            try:menu=self._send(ui,'hold',visual_navigation=True,**point)
+            except StudyUnavailable as exc:
+                if 'target changed; reobserve' not in str(exc) and 'pixels changed; reobserve' not in str(exc):raise
+                return None
+            ui,frame=menu;pair=menu
+            if self._playback_speed_node(ui,2) and self._playback_speed_node(ui,1):return pair
+            if not _one(n for n in ui['nodes'] if heading(n)):
+                self._restore_movie(pair,identity)
+                return None
         node=_one(n for n in ui['nodes'] if heading(n))
         if not node:
             node=_one(n for n in ui['nodes'] if share(n))
             if not node:return None
             pair=self._tap_public_readonly(ui,node,share)
-            ui,frame=pair
+            pair=self._read(newer=True);ui,frame=pair
+            sheet,_,hint,_=self._media_sheet(pair)
+            if hint:
+                self._study_hold_hint=True
+                restored=self._restore_movie(pair,identity)
+                return self._speed_menu(restored,identity)
             node=_one(n for n in ui['nodes'] if heading(n))
             if not node:
                 # Share opens a menu, not a send action. Close only that
@@ -2435,10 +2508,11 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         try:(ui,frame),speed=self._observed_playback_speed((ui,frame))
         except StudyUnavailable as exc:
             if 'target changed; reobserve' not in str(exc):raise
-            ui,frame=self._read(newer=True)
-            if not _movie(ui):raise
+            ui,frame=self._restore_movie(self._read(newer=True),_movie(ui)[0])
             speed=1
         identity, text = _movie(ui)
+        print('Room study observed playback mode: speed=%d'%speed,flush=True)
+        media_duration=None
         playback = _Playback(ui['capturedAt']); visible={};media={};controls={}
         audio_id=hashlib.sha256(repr((key,identity,self.bridge,self.session)).encode()).hexdigest()
         capture=audio.start_for_study(self.service,ui,audio_id)
@@ -2452,6 +2526,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 if ui['package'] not in PACKAGES or not movie or movie[0] != identity:
                     raise StudyUnavailable('Player identity changed')
                 stamp=ui['capturedAt']
+                for n in ui['nodes']:
+                    clock_match=re.fullmatch(r'(?:playback |video )?(?:progress[,:]? )?(\d+):([0-5]\d)\s*(?:/|of)\s*(\d+):([0-5]\d)',_label(n))
+                    if clock_match:
+                        media_duration=int(clock_match[3])*60+int(clock_match[4]);break
                 visual_clock=_visual_seek_clock(ui,frame)
                 if visual_clock is not None:playback.using_visual_clock=True
                 # Retain the same clock scale across momentary endpoint
@@ -2465,6 +2543,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 controls[stamp]=[dict(label=n.get('label',''),bounds=n.get('bounds')) for n in ui['nodes'] if n.get('clickable') or n.get('editable')]
                 if evidence:
                     received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last,wrap_at=getattr(playback,'wrap_at',None)) if capture else None
+                    if media_duration and playback.last>playback.start:
+                        print('Room study observed playback slope: selected=%d secondsMedia=%.3f secondsWall=%.3f ratio=%.3f'%(speed,media_duration,playback.last-playback.start,media_duration/(playback.last-playback.start)),flush=True)
                     if received is not None:received["playbackSpeed"]=speed
                     capture=None
                     raw_count=len(playback.frames);selection_started=time.monotonic()
