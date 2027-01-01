@@ -799,36 +799,79 @@ def _keyframe_text_observations(frames,controls_by_time,check):
     swift=r'''
 import Foundation
 import Vision
-var result=[[[String:Any]]]()
-for file in CommandLine.arguments.dropFirst() {
- let req=VNRecognizeTextRequest()
- do {
-  try VNImageRequestHandler(url:URL(fileURLWithPath:file)).perform([req])
-  result.append((req.results ?? []).compactMap { row in
-   guard let t=row.topCandidates(1).first?.string else{return nil}
-   let b=row.boundingBox
-   return ["text":t,"x":Double(b.midX)*1000,"y":Double(1-b.midY)*1000]
-  })
- } catch { result.append([]) }
+import Dispatch
+let paths=Array(CommandLine.arguments.dropFirst(2))
+let workers=min(paths.count,max(1,Int(CommandLine.arguments[1]) ?? ProcessInfo.processInfo.activeProcessorCount))
+var result=[[[String:Any]]](repeating: [],count:paths.count)
+var failed=[Int]()
+let lock=NSLock()
+func recognize(_ path:String) -> [[String:Any]]? {
+ return autoreleasepool {
+  let req=VNRecognizeTextRequest()
+  do {
+   try VNImageRequestHandler(url:URL(fileURLWithPath:path)).perform([req])
+   return (req.results ?? []).compactMap { row in
+    guard let t=row.topCandidates(1).first?.string else{return nil}
+    let b=row.boundingBox
+    return ["text":t,"x":Double(b.midX)*1000,"y":Double(1-b.midY)*1000]
+   }
+  } catch { return nil }
+ }
 }
+// Every worker has its own Vision request and image handler, and writes
+// into the original index under a lock. Utility QoS leaves interactive
+// work to the host's scheduler rather than enforcing a frame limit.
+if workers>0 {
+ DispatchQueue.global(qos:.utility).sync {
+  DispatchQueue.concurrentPerform(iterations:workers) { worker in
+   for i in stride(from:worker,to:paths.count,by:workers) {
+    let rows=recognize(paths[i])
+    lock.lock()
+    if let rows=rows {result[i]=rows} else {failed.append(i)}
+    lock.unlock()
+   }
+  }
+ }
+}
+// If any simultaneous Vision request failed, try that exact image in
+// isolation before returning the same empty observation as the old path.
+for i in failed {result[i]=recognize(paths[i]) ?? []}
 print(String(data:try JSONSerialization.data(withJSONObject:result),encoding:.utf8)!)
 '''
     try:
         with tempfile.TemporaryDirectory() as directory:
             paths=[]
-            for i,(_,frame) in enumerate(frames):
+            by_frame={}
+            original_indices=[]
+            # Reuse OCR only for identical JPEG bytes (dict equality checks
+            # the full source). Never infer text continuity from motion or
+            # a changed thumbnail. Native controls are matched separately
+            # for each original timestamp after expanding these results.
+            for _,frame in frames:
                 check()
-                p=Path(directory)/f'{i}.jpg';p.write_bytes(frame);paths.append(str(p))
-            work=subprocess.Popen(['/usr/bin/swift','-e',swift,*paths],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
-            try:
-                while True:
-                    check()
-                    try:out,err=work.communicate(timeout=.5);break
-                    except subprocess.TimeoutExpired:continue
-            finally:
-                if work.poll() is None:work.terminate();work.communicate()
-            if work.returncode:return [set() for _ in frames]
-            decoded=json.loads(out)
+                index=by_frame.get(frame)
+                if index is None:
+                    index=len(paths);by_frame[frame]=index
+                    p=Path(directory)/f'{index}.jpg';p.write_bytes(frame);paths.append(str(p))
+                original_indices.append(index)
+            if not paths:return []
+            import os
+            workers=min(len(paths),os.cpu_count() or 1)
+            def recognize(worker_count):
+                work=subprocess.Popen(['/usr/bin/swift','-e',swift,str(worker_count),*paths],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                try:
+                    while True:
+                        check()
+                        try:out,err=work.communicate(timeout=.5);break
+                        except subprocess.TimeoutExpired:continue
+                finally:
+                    if work.poll() is None:work.terminate();work.communicate()
+                return None if work.returncode else json.loads(out)
+            decoded=recognize(workers)
+            if (decoded is None or len(decoded)!=len(paths)) and workers>1:
+                check();decoded=recognize(1)
+            if decoded is None or len(decoded)!=len(paths):return [set() for _ in frames]
+            decoded=[decoded[i] for i in original_indices]
     except (OSError,ValueError):return [set() for _ in frames]
     if len(decoded)!=len(frames):return [set() for _ in frames]
     result=[]

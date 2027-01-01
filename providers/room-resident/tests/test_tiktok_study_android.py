@@ -458,3 +458,38 @@ class StudyAndroid(unittest.TestCase):
         self.assertFalse(hasattr(self.bridge.world,'study_input'))
         self.assertFalse(self.bridge.trace)
 
+
+
+class ExactParallelOCR(unittest.TestCase):
+    def test_identical_frames_reuse_actual_ocr_but_filter_each_timestamp(self):
+        import json
+        from pathlib import Path
+        a,b=jpeg(20),jpeg(240)
+        rows=[[dict(text='Native caption',x=500,y=500)],
+              [dict(text='New visible words',x=250,y=250)]]
+        def spawn(args,**kwargs):
+            self.assertEqual([a,b],[Path(p).read_bytes() for p in args[4:]])
+            proc=Mock(returncode=0)
+            proc.communicate.return_value=(json.dumps(rows),'')
+            return proc
+        controls={2:[dict(label='Native caption',bounds=[450,450,550,550])]}
+        with patch('sys.platform','darwin'),patch('os.cpu_count',return_value=8),patch('subprocess.Popen',side_effect=spawn) as process:
+            observed=study._keyframe_text_observations([(1,a),(2,a),(3,b),(4,a)],controls,lambda:None)
+        self.assertEqual([{'native caption'},set(),{'new visible words'},{'native caption'}],observed)
+        self.assertEqual(process.call_count,1)
+
+    def test_parallel_process_failure_retries_exact_unique_frames_in_isolation(self):
+        import json
+        from pathlib import Path
+        a,b=jpeg(10),jpeg(90)
+        attempts=[]
+        def spawn(args,**kwargs):
+            attempts.append(int(args[3]))
+            self.assertEqual([a,b],[Path(p).read_bytes() for p in args[4:]])
+            proc=Mock(returncode=1 if len(attempts)==1 else 0)
+            proc.communicate.return_value=(json.dumps([[dict(text='Original',x=0,y=0)],[]]),'')
+            return proc
+        with patch('sys.platform','darwin'),patch('os.cpu_count',return_value=8),patch('subprocess.Popen',side_effect=spawn):
+            observed=study._keyframe_text_observations([(1,a),(2,b),(3,a)],{},lambda:None)
+        self.assertEqual(attempts,[2,1])
+        self.assertEqual(observed,[{'original'},set(),{'original'}])
