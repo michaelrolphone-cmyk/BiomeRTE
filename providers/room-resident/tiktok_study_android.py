@@ -1210,7 +1210,8 @@ def _comment_message_actions(rows):
     """Distinct actual Reply action lines, not OCR counts or generic buttons."""
     spans=[]
     for text,b in sorted(rows,key=lambda row:row[1][1]):
-        if not re.fullmatch(r'reply(?: to .+)?',text):continue
+        if not (re.fullmatch(r'reply(?: to .+)?',text) or
+                re.fullmatch(r'(?:\\d{1,2}[-/]\\d{1,2}(?:[-/]\\d{2,4})?|\\d+(?:s|m|h|d|w|y)(?: ago)?) reply',text)):continue
         if spans and b[1]<spans[-1][1]:
             spans[-1]=(min(spans[-1][0],b[1]),max(spans[-1][1],b[3]))
         else:spans.append((b[1],b[3]))
@@ -2356,7 +2357,26 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             before=anchor(v,bounds)
             pair,moved=advance(pair)
             if not moved:
+                collect(pair)
                 if _comment_exact_coverage(pair[0],region(pair[0]),frames):break
+                # Accessibility may omit the Reply action on a visible
+                # comment, while OCR observes the actual date/Reply line.
+                # Reuse the original captured views, merge measured text
+                # rectangles, and require the exact displayed native total.
+                # No additional swipe, guessed end, or raw memory metadata.
+                import tiktok_study_notes as notes
+                layouts=[]
+                for page in frames:
+                    self.check()
+                    if "ocrNodes" not in page:page["ocrNodes"]=notes._comment_ocr(page)
+                    layouts.append(notes._comment_layout([*(page.get("nodes") or []),*(page.get("ocrNodes") or [])]))
+                count=_comment_advertised_count(pair[0])
+                stitched=notes._comment_stitch(layouts) if layouts and all(layouts) else None
+                counts=[_comment_message_actions(x) for x in layouts]
+                joined=_comment_message_actions(stitched[0]) if stitched else None
+                if count is not None and (count in counts or joined==count):break
+                sr=region(pair[0]) or {}
+                print("Room study comment endpoint unresolved: advertised=%s viewReplyRows=%s joinedReplyRows=%s nativeActions=%s region=%s"%(count,counts,joined,sr.get("nativeActions"),sr.get("bounds")),flush=True)
                 raise StudyUnavailable('Public comment viewport unchanged after measured interior scroll; endpoint unverified')
             after=anchor(pair[0],(region(pair[0]) or {}).get('bounds'))
             if before and after and not before.intersection(after):

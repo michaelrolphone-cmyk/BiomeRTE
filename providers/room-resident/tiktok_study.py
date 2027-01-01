@@ -233,11 +233,19 @@ class Study:
             self.check_phone()
             try:ui,frame=browser._read(newer=True)
             except android.StudyUnavailable:return None
-            if (ui.get("package") not in android.PACKAGES or not android._eligible(ui)
-                    or android._header(ui)!=handle):
+            if ui.get("package") not in android.PACKAGES or not android._eligible(ui):
                 return None
+            header=android._header(ui)
+            if header not in (None,handle):return None
+            # A real returned mid-scroll grid does not display the full
+            # account statistics that _header uses at the upper endpoint.
+            # The retry only reopens the requested profile through its
+            # existing exact-identity route, never accepts this grid as
+            # another account or as completed coverage.
+            bound=(section in android.TABS and browser._section_top(ui,section,handle) is not None)
             grid=android._active(ui,section) or (section=="posts" and android._observed_selected_grid(ui,frame))
-            if not grid:return None
+            pending=any(k[:2]==(handle,section) for k in getattr(self.service,"tiktok_study_pending_capture",{}))
+            if not (header==handle and grid or bound or pending and (grid or android._movie(ui))):return None
             region=android._study_list_region(ui) or {}
             focus=ui.get("focusWindow") or {}
             signature=(str(exc),ui.get("package"),ui.get("view"),ui.get("surface"),
@@ -258,7 +266,7 @@ class Study:
                 status=getattr(self.service,"tiktok_study_status",None)
                 if isinstance(status,dict):status["pipeline"]=dict(self.pipeline)
         if type(sequence) is not int or type(stamp) not in (int,float):return False
-        while self.pipeline is not None and self.pipeline.get("analysisActive"):
+        while self.pipeline is not None and (self.pipeline.get("analysisActive") or self.pipeline.get("queued")):
             self.check_phone()
             # Browser._read itself waits for another paired frame and has
             # its documented transport timeout; no synthetic frame or
@@ -270,9 +278,9 @@ class Study:
                 else:return False
                 continue
             current,new_sequence,new_stamp,new_bridge=fresh
-            if (new_bridge!=bridge or current!=signature
-                    or type(new_sequence) is int and type(new_stamp) in (int,float)
-                    and new_sequence>sequence and new_stamp>stamp):
+            # New pixels alone do not prove a changed navigation state.
+            # Wait for an actual new view/bridge while Quinn consumes items.
+            if new_bridge!=bridge or current!=signature:
                 seen.add(current)
                 return True
             ready=getattr(self.service,"phone_ready",None)
