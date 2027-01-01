@@ -540,33 +540,45 @@ class Study:
                 with self.world.lock:
                     retained=self.world.db.execute("SELECT count(*) FROM tiktok_study_items WHERE handle=? AND section=?",(handle,section)).fetchone()[0]
                 import quinn_study_burst
-                if meta is not None:
-                    update(analysisStage="waiting for approved burst")
-                    quinn_study_burst.wait_for_ready(service.data,self.check_analysis,True)
-                update(analysisActive=True,analysisStartedAt=time.time(),analysisSection=section)
-                self.status("analyzing",friend=position,section=section,retained=retained)
-                try:
-                    with quinn_study_burst.prepared_item(service.data,handle,section,item['key'],meta is not None):
-                        self.retain(handle,section,item,identity)
-                except Interrupted:raise
-                except Exception as exc:
-                    self.failed(exc);self.section_errors.setdefault(handle,{})[section]=self.last_error
-                    analysis_failed=True
-                    if meta is None:
-                        # Actual disk pressure and no durable record: do not
-                        # keep capturing more raw material after a failed model.
-                        stop.set();raise
-                else:
-                    if meta:store.remove(meta)
-                    if ack:
-                        with self.world.lock:
-                            fallback=getattr(service,"tiktok_study_ready_capture",{})
-                            scope=(self.night["id"],handle,section)
-                            rows=fallback.get(scope,{})
-                            rows.pop(item["key"],None)
-                            if not rows:fallback.pop(scope,None)
-                        ack.set()
-                finally:update(analysisActive=False,analysisStage=None)
+                while True:
+                    if meta is not None:
+                        update(analysisStage="waiting for approved burst")
+                        # A not-yet-admitted analysis owns no model runtime.
+                        # Phone/owner pause may yield it with the durable
+                        # prepared bytes intact.
+                        quinn_study_burst.wait_for_ready(service.data,self.check,True)
+                    update(analysisActive=True,analysisStartedAt=time.time(),analysisSection=section)
+                    self.status("analyzing",friend=position,section=section,retained=retained)
+                    try:
+                        with quinn_study_burst.prepared_item(service.data,handle,section,item['key'],meta is not None):
+                            self.retain(handle,section,item,identity)
+                    except Interrupted:raise
+                    except quinn_study_burst.BurstRequalifying:
+                        # No semantic commit occurred. Keep the exact durable
+                        # prepared item and release this admission so the
+                        # watcher can recover the approved retained lease.
+                        # Producer capture and already-admitted work stay independent.
+                        if meta is None:raise
+                        continue
+                    except Exception as exc:
+                        self.failed(exc);self.section_errors.setdefault(handle,{})[section]=self.last_error
+                        analysis_failed=True
+                        if meta is None:
+                            # Actual disk pressure and no durable record: do not
+                            # keep capturing more raw material after a failed model.
+                            stop.set();raise
+                    else:
+                        if meta:store.remove(meta)
+                        if ack:
+                            with self.world.lock:
+                                fallback=getattr(service,"tiktok_study_ready_capture",{})
+                                scope=(self.night["id"],handle,section)
+                                rows=fallback.get(scope,{})
+                                rows.pop(item["key"],None)
+                                if not rows:fallback.pop(scope,None)
+                            ack.set()
+                    finally:update(analysisActive=False,analysisStage=None)
+                    break
                 refresh_queue()
                 self.replan_if_changed()
                 self.status("browsing",friend=position,section=section,retained=retained+(not analysis_failed))

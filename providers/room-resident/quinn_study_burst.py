@@ -25,6 +25,10 @@ PORT = 18778
 _receipt = ContextVar("quinn_study_burst", default=None)
 
 
+class BurstRequalifying(RuntimeError):
+    """The same durable item can retry after its approved route recovers."""
+
+
 def receipt_path(data):
     return Path(data) / "quinn-config" / "study-burst.json"
 
@@ -247,6 +251,7 @@ def _request(req, ticket):
         raise ValueError("Unexpected burst endpoint")
     conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=None)
     sock = None
+    phase, status, started = "connect", None, time.monotonic()
     try:
         if ticket is not None:
             ticket.check()
@@ -254,19 +259,25 @@ def _request(req, ticket):
         sock = conn.sock
         if ticket is not None:
             ticket.bind(sock)
+        phase = "send"
         conn.request("POST", "/v1/chat/completions", body=req.data,
                      headers=dict(req.header_items()))
+        phase = "response-headers"
         with conn.getresponse() as response:
-            raw, status = response.read(), response.status
+            status = response.status
+            phase = "response-body"
+            raw = response.read()
             if ticket is not None:
                 ticket.check()
             if status >= 300:
                 raise HTTPError(req.full_url, status, response.reason,
                                 response.headers, io.BytesIO(raw))
             return status, raw
-    except (OSError, http.client.HTTPException):
+    except (OSError, http.client.HTTPException) as exc:
         if ticket is not None:
             ticket.check()
+        print("Room study burst wire failure phase=%s status=%s error=%s errno=%s elapsed=%.3f" %
+              (phase,status,type(exc).__name__,getattr(exc,"errno",None),time.monotonic()-started),flush=True)
         raise
     finally:
         if sock is not None and ticket is not None:
@@ -287,7 +298,7 @@ def complete(body, headers):
     if not _enabled(current) or current.get("burst") != mode.get("burst"):
         return brain._complete(body, headers)
     if not _ready(current, receipt):
-        raise ConnectionError("Selected burst is awaiting service requalification")
+        raise BurstRequalifying("Selected burst is awaiting service requalification")
     mode = current
     start = time.monotonic()
     try:
@@ -329,6 +340,6 @@ def complete(body, headers):
             if _read(mode_path(data)) == mode and _read(receipt_path(data)) == receipt:
                 _atomic(receipt_path(data), None)
         print("Room study burst transport unavailable: %s; awaiting requalification" % type(exc).__name__, flush=True)
-        # Leave durable prepared ownership intact; the existing item retry
-        # releases analysisActive so the same-lease watcher can requalify.
-        raise
+        # Leave durable prepared ownership intact; the same item retries
+        # after analysisActive is released and the watcher requalifies.
+        raise BurstRequalifying(type(exc).__name__) from exc
