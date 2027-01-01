@@ -1644,9 +1644,45 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 ui,frame=pair
                 observed=_observed_selected_grid(ui,frame)
             else:return None
+        # A retained mid-scroll profile may hide the tab strip entirely.
+        # Classifying that image cannot establish selection. Return the
+        # actual vertical grid to its measured upper endpoint first, while
+        # keeping the exact profile/window and native scroll proof.
+        while not observed and allow_navigation and not _tab(ui,'posts'):
+            region=_study_list_region(ui)
+            if not (region and 'grid' in str(region.get('label','')).lower()
+                    and set(region.get('nativeActions',())).intersection(('up','backward'))):
+                break
+            left,top,right,bottom=region['bounds']
+            point=dict(x=(left+right)//2,y=top+1,x2=(left+right)//2,y2=bottom-1)
+            scroll=_measured_study_scroll(ui,region,point)
+            if not scroll:raise StudyUnavailable('Measured profile reverse scroll unavailable')
+            before=(region['bounds'],tuple(region.get('nativeActions',())),
+                    tuple((n.get('label'),n.get('bounds')) for n in ui['nodes']))
+            window=(ui.get('focusWindow') or {}).get('windowId')
+            pair=self._send(ui,'swipe',measured_scroll=scroll,**point)
+            ui,frame=pair
+            if (_header(ui)!=handle or (ui.get('focusWindow') or {}).get('windowId')!=window
+                    or ui.get('package') not in PACKAGES):
+                raise StudyUnavailable('Profile identity changed during measured reverse scroll')
+            if _active(ui,'posts'):
+                self.visual_posts=None
+                return pair
+            observed=_observed_selected_grid(ui,frame)
+            region=_study_list_region(ui)
+            if not observed and region and before==(region['bounds'],tuple(region.get('nativeActions',())),
+                    tuple((n.get('label'),n.get('bounds')) for n in ui['nodes'])):
+                raise StudyUnavailable('Native reverse movement did not expose the profile tab')
         if observed:
             self.visual_posts=dict(handle=handle,mode='observed-grid-structure',region=observed['region'],surface=observed['surface'])
             return pair
+        if _active(ui,'posts'):
+            self.visual_posts=None
+            return pair
+        native_tab=_tab(ui,'posts')
+        if native_tab and allow_navigation:
+            opened=self._tap_readonly_profile(pair,handle,'posts',native_tab)
+            return self._observe_default_posts(opened,handle,allow_navigation=False)
         import brain
         import tiktok_study_notes as notes
         from android import interaction_proof
@@ -1654,7 +1690,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         schema=notes._object(dict(state=dict(type='string',enum=['selected','unselected','unknown']),box=box_schema))
         answer=notes._ask(self.service,self.check,brain.read_config(self.service.data),
             'Locate the actual Posts grid tab on this TikTok profile. Return its actual visible normalized rectangle and selected state (selected, unselected, or unknown).',
-            dict(field='visible Posts profile tab',exactProfile=handle),schema,[_url(frame)],lane='tiktok-study-navigation')
+            dict(field='visible Posts profile tab',exactProfile=handle),schema,[_url(frame)],lane='tiktok-study-navigation',routine=True)
         if not isinstance(answer,dict) or answer.get('state') not in ('selected','unselected'):return None
         box=answer.get('box')
         if not isinstance(box,dict) or not all(isinstance(box.get(k),(int,float)) and 0<=box[k]<=1 for k in ('x1','y1','x2','y2')):return None

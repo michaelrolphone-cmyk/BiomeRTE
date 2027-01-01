@@ -553,3 +553,22 @@ class WholeClipOCR(unittest.TestCase):
         with patch('sys.platform','darwin'),patch('subprocess.Popen',return_value=proc):
             result=study._keyframe_text_observations([(1,a)],{},lambda:None,preserve_spelling=True)
         self.assertEqual(result,[['First #Caption!','Second statement.']])
+
+class PostsNavigationEfficiency(unittest.TestCase):
+    def test_mid_scroll_reanchors_before_model(self):
+        b=study.Browser(None,lambda:None)
+        def frame(backward,bounds,seq):
+            return dict(package=next(iter(study.PACKAGES)),nodes=profile('@ari'),
+                focusWindow={'windowId':22},scrollRegions=[dict(id='grid',label='GridView',
+                    bounds=bounds,nativeActions=['forward','backward'] if backward else ['forward'])],
+                frameSequence=seq,surface='same'),jpeg(220)
+        mid=frame(True,[0,156,1000,948],1)
+        top=frame(False,[0,500,1000,948],2)
+        b._read=Mock(side_effect=[mid,mid])
+        b._send=Mock(return_value=top)
+        observed=dict(region='grid',surface='same')
+        with patch.object(study,'_observed_selected_grid',side_effect=[None,None,observed]), patch.object(study,'_measured_study_scroll',return_value={'regionId':'grid'}):
+            self.assertEqual(b._observe_default_posts(mid,'@ari'),top)
+        b._send.assert_called_once()
+        self.assertEqual(b._send.call_args.args[1],'swipe')
+        self.assertEqual(b.visual_posts['mode'],'observed-grid-structure')
