@@ -1097,9 +1097,6 @@ class _Playback:
         if stamp <= self.last and self.frames:
             return
         self.last = stamp
-        sample = _sample(frame)
-        self.sample = sample
-        self.samples_by_time[stamp]=sample
         self.frames.append((stamp,frame))
         if clock:
             previous=self.clock
@@ -1109,7 +1106,6 @@ class _Playback:
                 self.first_clock=clock[0]
                 self.start=stamp
                 self.frames=[(stamp,frame)]
-                self.samples_by_time={stamp:sample}
                 self.wrap_index=None
                 self.pending_wrap=None
                 self.pending_end=None
@@ -1160,149 +1156,41 @@ class _Playback:
                     return 'playback clock end'
             self.clock=clock
         if not self.clock_progress:
+            sample=_sample(frame)
+            self.sample=sample
             if not self.visual_history or self.visual_history[-1][1]!=sample:
                 self.visual_history.append((stamp,sample))
                 period=_recurrent_visual_cycle(self.visual_history)
                 if period is not None:
+                    self.visual_period=period
                     return 'visual loop (estimated; repeated ordered visual states)'
-    def keyframes(self,text_by_time,media_by_time,controls_by_time=None,check=None,raw_by_frame=None):
-        """Retain original full frames at major scene and authored-text changes.
+    def midpoint(self,text_by_time,media_by_time,controls_by_time=None,check=None,raw_by_frame=None):
+        """One unmodified observed in-video frame nearest the temporal midpoint.
 
-        A sustained change in the scene's color/layout distribution is
-        different from the usual movement within that scene. Estimate the
-        normal variation from this clip, not a fixed count/duration/cutoff.
+        All captured text is retained independently of this visual choice.
+        A wrapped capture is ordered by actual playback phase, not wall-clock
+        capture order. No scene histograms or synthetic image are needed.
         """
-        import numpy as np
-        from statistics import median
         if not self.frames:return []
         check=check or (lambda:None)
-        n=len(self.frames)
-        if n<3:
-            found=_keyframe_text_observations(self.frames,controls_by_time or {},check,raw_by_frame,preserve_spelling=True)
-            self.whole_clip_text=_whole_clip_text(self.frames,text_by_time,found)
-            self.selected_ocr={stamp:list(text) for (stamp,_),text in zip(self.frames,found)}
-            return list(self.frames)
-        # Coarse full-frame color distributions ignore the position of a
-        # moving subject; spatial medians additionally distinguish a major
-        # framing/layout change with similar colors. Downsampling is for
-        # selection only. Every model input remains the unmodified JPEG.
-        hist=[];layout=[]
-        for _,frame in self.frames:
-            check()
-            with Image.open(io.BytesIO(frame)) as image:
-                small=np.asarray(image.convert('RGB').resize((32,32),Image.Resampling.BOX),dtype=np.float64)/255
-            channels=[]
-            for k in range(3):
-                values=np.histogram(small[:,:,k],bins=16,range=(0,1))[0].astype(float)
-                channels.extend(np.sqrt(values/values.sum()))
-            hist.append(channels)
-            layout.append(np.median(small.reshape(4,8,4,8,3),axis=(1,3)).ravel())
-        hist=np.asarray(hist);layout=np.asarray(layout)
-        # Compare the median scene on each side of an actual transition.
-        # A clip-dependent window suppresses transient motion/animated
-        # controls while retaining sustained edits and reframing.
-        width=max(1,round(np.sqrt(n)))
-        def contrasts(features):
-            return np.asarray([np.linalg.norm(np.median(features[max(0,i-width):i],axis=0)-
-                         np.median(features[i:min(n,i+width)],axis=0)) for i in range(1,n)])
-        def exceptional(values):
-            center=float(np.median(values))
-            mad=float(np.median(np.abs(values-center)))
-            # Robust universal noise threshold (MAD estimates Gaussian
-            # scale; sqrt(2 log n) is the sample-dependent noise bound).
-            cutoff=center+1.4826*mad*np.sqrt(2*np.log(len(values)))
-            return values>cutoff
-        colors=contrasts(hist);spatial=contrasts(layout)
-        # A scene cut changes both broad color and spatial arrangement.
-        # Consolidate each sustained transition into a single representative
-        # boundary. An isolated pose-driven layout peak is not a new scene.
-        chosen={0,n-1}
-        importance={}
-        candidates=exceptional(colors)&exceptional(spatial)
-        start=None
-        for j,yes in enumerate(np.r_[candidates,False]):
-            if yes and start is None:start=j
-            if not yes and start is not None:
-                peak=start+int(np.argmax(colors[start:j]*spatial[start:j]))
-                chosen.add(peak+1)
-                importance[peak+1]=float(colors[peak]*spatial[peak]);start=None
-        # The native UI's actual clickable/editor labels must not act as
-        # captions. Meaningful visible text and actual content media
-        # changes are independent evidence, including burned-in text.
-        def normalized(value):
-            return " ".join(str(value).casefold().split())
-        words=[]
-        native_controls=controls_by_time or {}
-        for stamp,_ in self.frames:
-            value=text_by_time.get(stamp) or {}
-            if isinstance(value,dict):
-                controls={normalized(v) for v in value.get('interfaceControls',[])}
-                text={normalized(v) for v in value.get('visibleText',[]) if normalized(v) not in controls}
-            else:text={normalized(value)} if value else set()
-            # Timestamp/counter-only player metadata is not a content
-            # transition. Full original native text still accompanies
-            # each selected image when it is analyzed.
-            text={v for v in text if v and not re.fullmatch(r'(?:[\d.,]+[kmb]?|\d+[ ]*(?:s|m|h|d|days?|hours?|minutes?) ago)',v)}
-            words.append(text)
-        # Read the original whole images in one local OCR invocation.
-        # Only text matching a measured native control's own region is
-        # excluded from the transition signal; no pixels are hidden or
-        # changed for analysis. OCR is transient, never profile memory.
-        found=_keyframe_text_observations(self.frames,native_controls,check,raw_by_frame,preserve_spelling=True)
+        found=_keyframe_text_observations(self.frames,controls_by_time or {},check,raw_by_frame,preserve_spelling=True)
         self.whole_clip_text=_whole_clip_text(self.frames,text_by_time,found)
-        line_tokens=_ocr_line_tokens
-        def meaningful(value):
-            value=normalized(value)
-            return value and not re.fullmatch(r'(?:[\d.,]+[kmb]?|\d+[ ]*(?:s|m|h|d|days?|hours?|minutes?) ago)',value)
-        same_text=_same_ocr_line
-        for i,text in enumerate(found):
-            words[i].update(normalized(v) for v in text if meaningful(v))
-        lines=[{line_tokens(v) for v in row if line_tokens(v)} for row in words]
-        prior_lines=set(lines[0])
-        # Native labels and neighboring OCR observations corroborate a new
-        # line. A transient OCR spelling change cannot cause a scene cut.
-        # Preserve genuinely new native text even if fleeting.
-        text_importance={}
-        for i in range(1,n):
-            current=lines[i]
-            native=text_by_time.get(self.frames[i][0]) or {}
-            if isinstance(native,dict):
-                native={line_tokens(v) for v in native.get('visibleText',[]) if meaningful(v) and v not in native.get('interfaceControls',[])}
-            else:native={line_tokens(native)} if meaningful(native) else set()
-            observed=lines[i-1]|(lines[i+1] if i+1<n else set())
-            novel={v for v in current if not any(same_text(v,k) for k in prior_lines)
-                   and (v in native or any(same_text(v,k) for k in observed))}
-            # Media metadata can change independently of the actual content;
-            # retain it via the separate full observation inventory, not a
-            # redundant visual keyframe.
-            if novel:
-                chosen.add(i)
-                text_importance[i]=sum(len(v) for v in novel)
-            prior_lines.update(novel)
-        # Owner-requested duration budget: eight in the first minute plus
-        # two per additional started minute of actual complete playback. Preserve actual endpoints; rank meaningful
-        # text and coherent scenery changes rather than selecting motion.
-        # Relative ranks make the independent signal units comparable.
-        import math
-        limit=8+2*max(0,math.ceil((self.last-self.start)/60)-1)
-        if len(chosen)>limit:
-            score={}
-            for signal in (importance,text_importance):
-                ordered=sorted(signal,key=lambda i:signal[i])
-                for rank,i in enumerate(ordered,1):
-                    score[i]=score.get(i,0)+rank/len(ordered)
-            kept={0,n-1}
-            while len(kept)<limit:
-                remaining=chosen-kept
-                if not remaining:break
-                # For equal content value prefer the distinct interval
-                # furthest from a retained visual observation.
-                i=max(remaining,key=lambda i:(score.get(i,0),min(abs(i-j) for j in kept),-i))
-                kept.add(i)
-            chosen=kept
-        self.selected_ocr={self.frames[i][0]:list(found[i]) for i in sorted(chosen)}
-        return [self.frames[i] for i in sorted(chosen)]
+        wrap=getattr(self,'wrap_at',None)
+        elapsed=self.last-self.start
+        ordered_times=[stamp+(elapsed if wrap is not None and stamp<wrap else 0)
+                       for stamp,_ in self.frames]
+        # An observed repeated visual cycle provides a real period even
+        # without a seek clock. Select within that last complete cycle.
+        period=getattr(self,'visual_period',None)
+        start=ordered_times[-1]-period if period is not None else ordered_times[0]
+        target=(start+ordered_times[-1])/2
+        chosen=min(range(len(self.frames)),key=lambda i:abs(ordered_times[i]-target))
+        stamp,frame=self.frames[chosen]
+        self.selected_ocr={stamp:list(found[chosen])}
+        return [(stamp,frame)]
 
+    # Compatibility for callers/tests of the existing private adapter API.
+    keyframes=midpoint
 
 
 def _comment_region_nodes(ui, region):
@@ -2249,32 +2137,19 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 visible[stamp]=movie[1];media[stamp]=_player_media_labels(ui)
                 controls[stamp]=[dict(label=n.get('label',''),bounds=n.get('bounds')) for n in ui['nodes'] if n.get('clickable') or n.get('editable')]
                 if evidence:
-                    # Aggregate count only, for operational comparison.
-                    prior_samples=[playback.samples_by_time[t] for t,_ in playback.frames]
-                    adjacent=[_distance(a,b) for a,b in zip(prior_samples,prior_samples[1:])]
-                    from statistics import median
-                    normal=median(adjacent) if adjacent else 0
-                    legacy=[0]
-                    for i in range(1,len(playback.frames)-1):
-                        t=playback.frames[i][0];previous=playback.frames[i-1][0]
-                        words=(visible.get(t),media.get(t));old=(visible.get(previous),media.get(previous))
-                        delta=_distance(prior_samples[legacy[-1]],prior_samples[i])
-                        peak=adjacent[i-1]>normal and adjacent[i-1]>=adjacent[i]
-                        if words!=old or delta>normal or peak:
-                            if delta or words!=old:legacy.append(i)
-                    if len(playback.frames)>1 and legacy[-1]!=len(playback.frames)-1:legacy.append(len(playback.frames)-1)
                     received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last,wrap_at=getattr(playback,'wrap_at',None)) if capture else None
                     capture=None
                     raw_count=len(playback.frames);selection_started=time.monotonic()
                     selection_check=getattr(self,"capture_check",None) or self.check
                     prepared=ocr.finish(playback.frames,selection_check)
                     print("Room study playback OCR: captured=%d reused=%d"%(len(playback.frames),sum(frame in prepared for _,frame in playback.frames)),flush=True)
-                    playback.frames=playback.keyframes(visible,media,controls,selection_check,prepared)
-                    print("Room study keyframes: raw=%d prior selection=%d major selection=%d selectorSeconds=%.3f"%(raw_count,len(legacy),len(playback.frames),time.monotonic()-selection_started),flush=True)
+                    playback.frames=playback.midpoint(visible,media,controls,selection_check,prepared)
+                    print("Room study midpoint: raw=%d selected=%d wholeText=%d selectionSeconds=%.3f"%(raw_count,len(playback.frames),len(playback.whole_clip_text),time.monotonic()-selection_started),flush=True)
                     captions=[dict(frame=i,text=visible[t]) for i,(t,_) in enumerate(playback.frames) if t in visible]
                     return ui, dict(key=key, text=text, frames=[_url(jpeg) for _,jpeg in playback.frames],
                                     visibleTextSamples=captions,
                                     ocrSamples=[dict(frame=i,text=getattr(playback,"selected_ocr",{}).get(t,[])) for i,(t,_) in enumerate(playback.frames)],
+                                    wholeClipText=playback.whole_clip_text,
                                     mediaLabels=list(dict.fromkeys(label for values in media.values() for label in values)),
                                     audio=dict(status='unavailable',reason='no paired digital speech source'),
                                     _audioCapture=received,audioIdentity=audio_id,audioClipEnd=playback.last,

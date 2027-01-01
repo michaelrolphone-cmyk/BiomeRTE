@@ -531,10 +531,35 @@ class WholeClipOCR(unittest.TestCase):
         rows=[[line] for line in captions for _ in range(2)]
         native={i:dict(visibleText=[line],interfaceControls=[]) for i,line in enumerate(v for v in captions for _ in range(2))}
         with patch.object(study,'_keyframe_text_observations',return_value=rows):
-            selected=player.keyframes(native,{})
-        self.assertLessEqual(len(selected),8)
+            selected=player.midpoint(native,{})
+        self.assertEqual(selected,[player.frames[11]])
         self.assertEqual(player.whole_clip_text,captions)
         self.assertGreater(len(player.whole_clip_text),len(player.selected_ocr))
+
+    def test_midpoint_uses_actual_elapsed_time_and_retains_exact_image(self):
+        player=study._Playback(0)
+        player.frames=[(0,b'opening'),(1,b'near start'),(5,b'actual middle'),
+                       (9,b'near end'),(10,b'endpoint')]
+        player.last=10
+        with patch.object(study,'_keyframe_text_observations',return_value=[[]]*5):
+            self.assertEqual(player.midpoint({},{}),[(5,b'actual middle')])
+
+    def test_midpoint_follows_wrapped_media_order_not_wall_capture_order(self):
+        player=study._Playback(10)
+        player.last=20
+        player.wrap_at=16
+        player.frames=[(16,b'start'),(19,b'early'),(10,b'near middle'),(11,b'middle'),
+                       (14,b'near end'),(15,b'end')]
+        with patch.object(study,'_keyframe_text_observations',return_value=[[]]*6):
+            self.assertEqual(player.midpoint({},{}),[(10,b'near middle')])
+
+    def test_visual_only_cycle_selects_within_last_observed_period(self):
+        player=study._Playback(0)
+        player.last=10
+        player.visual_period=4
+        player.frames=[(i,bytes([i])) for i in range(11)]
+        with patch.object(study,'_keyframe_text_observations',return_value=[[]]*11):
+            self.assertEqual(player.midpoint({},{}),[(8,b'\x08')])
 
     def test_alternate_readings_group_without_losing_fleeting_actual_text(self):
         frames=[(1,b'first'),(2,b'second'),(3,b'third')]
