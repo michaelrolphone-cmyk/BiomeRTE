@@ -2989,13 +2989,22 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         self._study_operation('opening public comments')
         movie=_movie(ui)
         if not movie:raise StudyUnavailable('The authored video is not currently observed')
-        if self._comments_unavailable(ui):return ui,[]
         tried=set()
         pair=self._read()
         while True:
             v,frame=pair
+            # Native Save can finish its local processing long before a
+            # delayed Android share drawer appears or closes. The retained
+            # item belongs to the observed original player; dismiss an actual
+            # media overlay from the newly paired frame, not the stale player
+            # passed in before offline preparation. No replay of its video.
+            share,speed,_,_=self._media_sheet(pair)
+            if share or speed:
+                pair=self._restore_movie(pair,movie[0]);v,frame=pair
             actual=_movie(v)
             if not actual or actual[0]!=movie[0]:
+                if v.get('package') in PACKAGES:
+                    raise NavigationReobserve('Original authored player needs reobservation before public comments')
                 raise StudyUnavailable('Original authored player is not observed')
             if self._comments_unavailable(v):return v,[]
             candidates=[n for n in v['nodes'] if self._comment_button_label(n)]

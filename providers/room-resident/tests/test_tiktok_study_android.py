@@ -768,3 +768,15 @@ class NativeSpeedFreshReadback(unittest.TestCase):
         submenu=(dict(view='selected-menu'),b'menu')
         with patch.object(b,'_read',side_effect=[player,submenu]), patch.object(b,'_speed_options',side_effect=lambda pair:pair==submenu), patch.object(b,'_speed_menu',return_value=transition):
             self.assertEqual(b._confirmed_speed_menu(player,('creator',())),submenu)
+
+class SavedVideoCommentsOverlay(unittest.TestCase):
+    def test_actual_share_overlay_dismissed_without_replaying_video(self):
+        from unittest.mock import patch
+        b=study.Browser(None,lambda:None)
+        stale=dict(package='com.zhiliaoapp.musically',nodes=[])
+        overlay=(dict(package='com.zhiliaoapp.musically',nodes=[]),b'modal')
+        player=(dict(package='com.zhiliaoapp.musically',nodes=[]),b'player')
+        ident=('creator',('sound',))
+        with patch.object(study,'_movie',side_effect=lambda ui:(ident,'') if ui is stale or ui is player[0] else None), patch.object(b,'_study_operation'), patch.object(b,'_read',return_value=overlay), patch.object(b,'_media_sheet',return_value=(True,False,False,{'share to'})), patch.object(b,'_restore_movie',return_value=player) as restore, patch.object(b,'_comments_unavailable',return_value=True):
+            self.assertEqual(b._public_creator_comments(stale,'creator'),(player[0],[]))
+            restore.assert_called_once_with(overlay,ident)
