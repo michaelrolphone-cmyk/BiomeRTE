@@ -660,6 +660,25 @@ class MediaHoldProof(unittest.TestCase):
         self.assertEqual(proof.create(ui,jpeg(20),'hold',point,media=True)['version'],7)
         browser=study.Browser(None,lambda:None)
         self.assertEqual(browser._hold_media_point(ui),point)
+    def test_inline_editor_and_passive_labels_outside_media_do_not_block_hold(self):
+        from android import interaction_proof as proof
+        def n(label,x,y,b,click=False,editable=False):
+            return dict(label=label,x=x,y=y,bounds=b,clickable=click,editable=editable)
+        ui=dict(device='physical',physical=True,package='example.media',surface='app',view='old',
+                focusWindow=dict(kind='resumed-activity',package='example.media',windowId=3,windowType=1,rotation=0),
+                nodes=[n('@creator',100,700,[40,680,160,720]),
+                       n('Like video',930,420,[880,380,980,460]),n('Comments',930,535,[880,495,980,575]),
+                       n('Share',930,650,[880,610,980,690]),
+                       n('Add comment...',190,923,[54,915,329,931],True,True),
+                       n('Copy link',250,100,[220,90,280,110])])
+        diagnostic={}
+        point,_=proof.media_hold_binding(ui,diagnostic=diagnostic)
+        self.assertEqual(diagnostic['editableNodes'],1)
+        self.assertEqual(diagnostic['reason'],'measured native media canvas')
+        mark=proof.create(ui,jpeg(20),'hold',point,media=True)
+        self.assertEqual(mark['version'],7)
+        overlay=n('Editable field',point['x'],point['y'],[point['x']-10,point['y']-10,point['x']+10,point['y']+10],True,True)
+        self.assertEqual(proof.verify(mark,dict(ui,nodes=[*ui['nodes'],overlay]),jpeg(240),'hold',point)['status'],'rejected')
 
 class EffectivePlaybackSlope(unittest.TestCase):
     def test_verified_absolute_and_normalized_slopes_not_button_claim(self):

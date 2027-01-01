@@ -187,22 +187,29 @@ def media_hold_binding(ui,coords=None,diagnostic=None):
     stacked media action rail, creator/sound identity, actual geometry and
     current app focus. Unrelated taps keep their original proof contract.
     """
+    if diagnostic is not None:diagnostic.update(reason='no authenticated native surface')
     if not ui or ui.get('blocked') or ui.get('sensitive'):return None
     nodes=ui.get('nodes',())
-    if any(n.get('editable') for n in nodes):return None
+    if diagnostic is not None:diagnostic.update(reason='measuring media canvas',
+        editableNodes=sum(bool(n.get('editable')) for n in nodes),
+        focusedEditors=sum(bool(n.get('editable') and n.get('focused')) for n in nodes))
     def label(n):return ' '.join(str(n.get('label','')).casefold().split())
     def role(n):
         value=label(n)
         m=re.match(r'((?:un)?like(?: video)?|read or add comments?|comments?|share(?: this)? video|share|(?:un)?save video|add to favorites|remove from favorites|favorites?)(?:$|[ ,:.])',value)
         return m[1] if m else None
-    # A real modal/discussion layer must not inherit media-canvas authority.
-    if any(re.fullmatch(r'(?:close comments|close comments panel|send to|share to|copy link|playback speed|download video)',label(n)) for n in nodes):return None
+    # Do not infer an open modal from an unrelated label. The real player
+    # can expose its inline composer and passive controls while its canvas
+    # remains available. Current window mapping and actual geometrically
+    # overlapping native controls establish the hold target instead.
     def author(n):return label(n).endswith(' profile') or bool(re.fullmatch(r'@[\w.]+',label(n)))
     anchors=[n for n in nodes if author(n) or label(n).startswith(('sound','original sound'))]
     if diagnostic is not None:
         diagnostic.update(nativeRailRoles=sorted({role(n) for n in nodes if role(n)}),
                           authorAnchor=any(author(n) for n in anchors),soundAnchor=any(label(n).startswith(('sound','original sound')) for n in anchors))
-    if not any(author(n) for n in anchors):return None
+    if not any(author(n) for n in anchors):
+        if diagnostic is not None:diagnostic['reason']='no actual native media author anchor'
+        return None
     rails=[]
     for right in (True,False):
         rail=[n for n in nodes if role(n) and isinstance(n.get('bounds'),list)
@@ -218,7 +225,8 @@ def media_hold_binding(ui,coords=None,diagnostic=None):
         y=(top+bottom)//2
         def blocker(n):
             bb=n.get('bounds')
-            if not n.get('clickable') or not bb:return False
+            if not (n.get('clickable') or n.get('editable')) or not bb:return False
+            if n.get('editable'):return True
             if not n.get('editable') and re.fullmatch(r'(?:video|video player|media player|play video|pause video|video content|playback)',label(n)):
                 return False
             if not n.get('editable') and not label(n) and bb[1]<=top and bb[3]>=bottom and (bb[0]<=bounds[0] or bb[2]>=bounds[2]):return False
@@ -246,7 +254,7 @@ def media_hold_binding(ui,coords=None,diagnostic=None):
             rails.append((point,dict(bounds=bounds,
                 rail=digest(sorted((role(n),n['bounds'],bool(n.get('selected')),bool(n.get('checked'))) for n in rail)),
                 identity=digest(sorted((label(n),n.get('bounds')) for n in anchors)))))
-    if diagnostic is not None:diagnostic['candidateCount']=len(rails)
+    if diagnostic is not None:diagnostic.update(candidateCount=len(rails),reason='measured native media canvas' if len(rails)==1 else 'no unique unobstructed media canvas')
     return rails[0] if len(rails)==1 else None
 
 
