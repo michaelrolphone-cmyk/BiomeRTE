@@ -1428,6 +1428,19 @@ function mountTikTokStudy(api){
   const refresh=$('#profiles-refresh'),remove=$('#profiles-remove'),send=$('#profiles-send');
   const status=$('#profiles-status'),feedback=$('#profiles-feedback'),replyState=$('#profiles-reply-state');
   const labels={posts:'Posts',likes:'Likes',reposts:'Reposts',following:'Following'};
+  const bulkRow=document.createElement('p'),bulkLabel=document.createElement('span'),bulkLocal=document.createElement('button');
+  bulkRow.hidden=true;bulkLocal.type='button';bulkLocal.textContent='Use local Quinn instead';
+  bulkRow.append(bulkLabel,document.createTextNode(' '),bulkLocal);status.after(bulkRow);
+  function renderBulk(mode){
+    bulkRow.hidden=!mode?.enabled;
+    bulkLabel.textContent=mode?.remoteReady?'Profile bulk mode: rented GPU.':'Profile bulk mode: waiting for the prepared queue (resumes at 30).';
+  }
+  bulkLocal.onclick=async()=>{
+    bulkLocal.disabled=true;
+    try{const data=await call('burst-local');renderBulk(data.profileBurst);feedback.textContent='Profile analysis returned to local Quinn.'}
+    catch(e){feedback.textContent=e.reported?e.message:'Could not confirm the change.'}
+    finally{bulkLocal.disabled=false}
+  };
   const chats=new Map();
   let active=false,selected='',retained=0,revision=0,saving=false,refreshTimer,replyTimer;
 
@@ -1588,6 +1601,7 @@ function mountTikTokStudy(api){
       if(action!=='detail'){
         const data=await call(action,edit?{handle}:{});
         if(version!==revision)return;
+        renderBulk(data.profileBurst);
         const added='@'+handle.replace(/^@/,'').toLowerCase();
         if(action==='add'){
           if(!data.accounts.some(a=>a.handle===added&&a.requested))throw Error('Unconfirmed');

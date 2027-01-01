@@ -188,6 +188,10 @@ class Replies:
 def handle(service, data):
     """Only the existing authenticated owner branch in server.py calls this."""
     action = data.get("action")
+    if action == "burst-local":
+        import quinn_study_burst as burst
+        burst.opt_out(service.data)
+        return dict(profileBurst=dict(enabled=False,remoteReady=False))
     if action not in ("list", "detail", "add", "remove", "ask", "result"):
         return dict(error="Unknown profile action.")
     try:
@@ -207,6 +211,11 @@ def handle(service, data):
                 return replies.ask(name, data.get("question"))
             return replies.read(name, data.get("ticket"))
         result = _accounts(service, name if action == "detail" else None)
+        if action != "detail":
+            import quinn_study_burst as burst
+            mode=burst._read(burst.mode_path(service.data))
+            result["profileBurst"]=dict(enabled=bool(burst._enabled(mode)),
+                remoteReady=bool(burst._ready(mode,burst._read(burst.receipt_path(service.data)))))
         if action == "detail" and data.get("displayTicket") and "error" not in result:
             # Recheck a displayed answer when returning from editing Memory.
             replies = getattr(service, "tiktok_replies", None)
