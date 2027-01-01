@@ -2,7 +2,7 @@
 The retained lease guardian remains independent and enforces the budget floor.
 """
 from pathlib import Path
-import fcntl,json,math,os,sqlite3,subprocess,sys,time,urllib.request,urllib.error
+import fcntl,json,math,os,sqlite3,subprocess,sys,time,urllib.request,urllib.error,uuid
 import quinn_study_burst as burst
 from quinn_burst_lifecycle import reconcile,desired_for
 from quinn_burst_remote import ensure_ready,close_tunnel,_api
@@ -143,7 +143,16 @@ def pulse(data,path):
         producer_complete=final_tail_proof(data,mode,queued)
         desired=desired_for(mode,queued,active,local_state,producer_complete=producer_complete)
         if desired=="stopped" and local_state!="stopped":
-            ready_path.unlink(missing_ok=True)
+            # Durable zero-drain decision precedes readiness/tunnel teardown
+            # and any provider read. A newly prepared item cannot turn an
+            # already authorized stop into an accidental warm restart.
+            with (path/"compute-control.lock").open("a+") as control_lock:
+                fcntl.flock(control_lock,fcntl.LOCK_EX)
+                request=path/"compute-control.json"
+                if not request.exists() and local_state=="running":
+                    atomic_json(request,dict(schema=1,id=uuid.uuid4().hex,instanceId=row["id"],
+                        desired="stopped",requestedAt=time.time()))
+                ready_path.unlink(missing_ok=True)
     # Cloud I/O is deliberately outside study-burst.lock. The consumer can
     # observe immediate owner opt-out; mode is rechecked by lifecycle.
     if desired=="stopped" and not active:

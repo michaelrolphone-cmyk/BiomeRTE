@@ -17,7 +17,7 @@ class Watcher(unittest.TestCase):
     self.assertEqual(w.pulse(p,path),'starting');rec.assert_called_once()
    write('running'); ready=p/'quinn-config/study-burst.json';ready.write_text('{}')
    def verify(*args,**kwargs):
-    self.assertFalse(ready.exists());return 'stopping'
+    self.assertFalse(ready.exists());self.assertEqual(json.loads((path/'compute-control.json').read_text())['desired'],'stopped');return 'stopping'
    with patch.object(w.vast,'shared_stop_fact',return_value=None),patch.object(w,'queued_count',return_value=0),patch.object(w,'activity',return_value=False),patch.object(w,'close_tunnel'),patch.object(w,'reconcile',side_effect=verify):
     self.assertEqual(w.pulse(p,path),'stopping')
  def test_final_tail_proof_rechecks_scope(self):
@@ -61,6 +61,18 @@ class Watcher(unittest.TestCase):
    with patch.object(w,'ensure_ready',side_effect=RuntimeError('Retained Quinn service failed without new qualified progress')),patch.object(w.burst,'opt_out') as opt,patch.object(w,'close_tunnel'):
     self.assertEqual(w.qualify(p,p,mode),'service-failed')
     opt.assert_called_once()
+ def test_zero_stop_survives_provider_delay_and_new_preparation(self):
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d);(p/'quinn-config').mkdir();path=p/'run';path.mkdir()
+   mode={'enabled':True,'lease':123,'burst':'a'*32,'model':'qwen3.5-9b','threshold':30}
+   (p/'quinn-config/study-burst-mode.json').write_text(json.dumps(mode))
+   (path/'vast-lease.json').write_text(json.dumps({'id':123,'state':'active','computeState':'running'}))
+   with patch.object(w.vast,'shared_stop_fact',return_value=None),patch.object(w,'queued_count',return_value=0),patch.object(w,'activity',return_value=False),patch.object(w,'close_tunnel'),patch.object(w,'reconcile',side_effect=w.vast.TransientCloudUnavailable('delay')):
+    with self.assertRaises(w.vast.TransientCloudUnavailable):w.pulse(p,path)
+   self.assertEqual(json.loads((path/'compute-control.json').read_text())['desired'],'stopped')
+   with patch.object(w.vast,'shared_stop_fact',return_value=None),patch.object(w,'queued_count',return_value=1),patch.object(w,'activity',return_value=False),patch.object(w,'reconcile',return_value='stopping') as rec,patch.object(w,'ensure_ready') as qualify:
+    self.assertEqual(w.pulse(p,path),'stopping')
+    rec.assert_called_once();qualify.assert_not_called()
  def test_disabled_is_dormant_until_terminal(self):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d); path=p/'run'; path.mkdir()
