@@ -689,3 +689,27 @@ class EffectivePlaybackSlope(unittest.TestCase):
         self.assertTrue(verify((3.5,4.5,'fraction',1000),(1.8,2.2,'fraction',1000)))
         self.assertFalse(verify((3.5,4.5,'fraction',1000),None))
         self.assertFalse(verify((1.8,2.2,'fraction',1000),(1.8,2.2,'fraction',1000)))
+
+class ActualPlaybackMenu(unittest.TestCase):
+    def test_measured_split_label_and_normal_alias(self):
+        browser=study.Browser(None,lambda:None)
+        rows=[dict(label='Playback',bounds=[196,580,319,594]),
+              dict(label='speed',bounds=[212,597,296,610]),
+              dict(label='Report',bounds=[54,581,145,593])]
+        from unittest.mock import patch
+        with patch.object(browser,'_menu_ocr_rows',return_value=rows):
+            action=browser._menu_action((dict(nodes=[]),b'jpeg'),('playback speed','speed'))
+        # Whole measured phrase rather than an unrelated partial word.
+        self.assertTrue(action and action.get('point'))
+        normal=dict(label='Normal',selected=True)
+        self.assertEqual(browser._playback_speed_node(dict(nodes=[normal]),1),normal)
+        self.assertTrue(browser._speed_selected(normal))
+
+    def test_actual_menu_split_phrase_is_combined_within_its_column(self):
+        rows=[dict(label='Playback',bounds=[196,580,319,594]),
+              dict(label='speed',bounds=[212,597,296,610]),
+              dict(label='Clear',bounds=[383,581,454,591]),
+              dict(label='display',bounds=[367,597,464,610])]
+        groups=study.Browser._joined_menu_rows(rows)
+        self.assertIn(('playback speed',[196,580,319,610]),groups)
+        self.assertNotIn(('playback display',[196,580,464,610]),groups)
