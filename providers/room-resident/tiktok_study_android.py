@@ -1101,85 +1101,85 @@ class _Playback:
         if clock:
             previous=self.clock
             if not previous or previous[1]!=clock[1]:
-                # Start at a directly measured phase. A later confirmed
-                # modulo wrap can recover the whole real cyclic interval.
                 self.first_clock=clock[0]
                 self.start=stamp
                 self.frames=[(stamp,frame)]
                 self.wrap_index=None
                 self.pending_wrap=None
-                self.pending_end=None
-                self.cycle_origin_clock=None
-                self.next_wrap_index=None
-                self.next_wrap_clock=None
-                self.cycle_pending_end=None
                 self.wrap_at=None
                 self.clock_progress=False
+                self.phase_epoch=0
+                self.phase_anchors={clock[0]:(0,0)}
+                self.phase_end_candidate=None
+                self.clock=clock
+                print("Room study playback phase start: phase=%s scale=%s"%(clock[0],clock[1]),flush=True)
             elif previous[0]!=clock[0]:
                 phase,total=clock
                 prior=previous[0]
                 forward=(phase-prior)%total if total else 0
                 backward=(prior-phase)%total if total else 0
                 confirmed_wrap=False
+                low_index=None
+                low=None
                 if self.pending_wrap is not None:
-                    low,index=self.pending_wrap
-                    advance=(phase-low)%total if total else 0
-                    reverse=(low-phase)%total if total else 0
-                    # A distinct subsequent observation progressing from
-                    # the low phase corroborates the wrap. A one-frame
-                    # erroneous low estimate returning high does not.
-                    if phase!=low and phase>=low and advance<reverse:
-                        if self.wrap_index is None:
-                            self.wrap_index=index
-                            self.cycle_origin_clock=low
-                        else:
-                            self.next_wrap_index=index
-                            self.next_wrap_clock=low
+                    candidate,index=self.pending_wrap
+                    advance=(phase-candidate)%total if total else 0
+                    reverse=(candidate-phase)%total if total else 0
+                    # Do not move the accepted high cursor on a single
+                    # low estimate or a backwards/outlier sample. A later
+                    # distinct forward observation on the measured low
+                    # side of the same cyclic scale corroborates the wrap.
+                    if phase>candidate and advance<reverse and phase<prior and forward<backward:
+                        low,index=self.pending_wrap
+                        low_index=index
+                        self.wrap_index=index
+                        self.phase_epoch+=1
+                        self.phase_end_candidate=None
                         self.pending_wrap=None
                         confirmed_wrap=True
-                    elif phase>low and advance>=reverse:
-                        self.pending_wrap=None
-                    elif phase<low and reverse<advance:
+                        print("Room study playback observed wrap: epoch=%s high=%s low=%s next=%s"%(self.phase_epoch,prior,low,phase),flush=True)
+                    elif phase<candidate and phase<prior and forward<backward:
                         self.pending_wrap=(phase,len(self.frames)-1)
-                if phase>prior and forward<backward:
+                    elif phase!=candidate:
+                        self.pending_wrap=None
+                accepted=confirmed_wrap or phase>prior and forward<backward
+                if accepted:
                     self.clock_progress=True
-                elif (phase<prior and (forward<backward or prior==total and phase==0) and self.clock_progress
-                      and self.next_wrap_index is None and self.pending_wrap is None):
-                    # Choose the shorter direction on the actual cyclic
-                    # seek scale, rather than requiring a noisy sample to
-                    # equal its historical maximum at the endpoint.
+                    index=len(self.frames)-1
+                    # Any previously measured phase is a valid cycle
+                    # anchor. It need not be the first phase or one
+                    # particular low sample near an occluded endpoint.
+                    # Match a previous epoch's actual phase across the
+                    # corroborated current forward arc.
+                    lower=low if confirmed_wrap else prior
+                    if self.phase_end_candidate is not None:
+                        old_index,end_index,wrap_index,edge,epoch=self.phase_end_candidate
+                        if epoch==self.phase_epoch and phase>edge:
+                            return self._complete_phase_interval(old_index,end_index,wrap_index)
+                    if self.phase_epoch:
+                        candidates=[(q,i) for q,(epoch,i) in self.phase_anchors.items()
+                                    if epoch==self.phase_epoch-1 and lower<=q<=phase and i<self.wrap_index]
+                        if candidates:
+                            q,old_index=max(candidates)
+                            if confirmed_wrap:
+                                end_index=low_index if q==low else index
+                                return self._complete_phase_interval(old_index,end_index,self.wrap_index)
+                            self.phase_end_candidate=(old_index,index,self.wrap_index,phase,self.phase_epoch)
+                    if confirmed_wrap:
+                        # Keep the actual first low observation and only
+                        # the current/previous cycle's discrete phases.
+                        self.phase_anchors={q:r for q,r in self.phase_anchors.items() if r[0]>=self.phase_epoch-1}
+                        self.phase_anchors[low]=(self.phase_epoch,low_index)
+                    self.phase_anchors[phase]=(self.phase_epoch,index)
+                    self.clock=clock
+                    if self.phase_epoch==0 and self.first_clock==0 and phase==total:
+                        return 'playback clock end'
+                elif (phase<prior and (forward<backward or prior==total and phase==0)
+                      and self.clock_progress and self.pending_wrap is None):
                     self.pending_wrap=(phase,len(self.frames)-1)
-                if self.next_wrap_index is not None:
-                    # The first measured phase may never be visible again
-                    # near an occluded seek endpoint. A second independently
-                    # corroborated wrap supplies a measured, low-phase
-                    # origin instead: retain exactly that complete cycle.
-                    origin=self.cycle_origin_clock
-                    if confirmed_wrap and phase>=origin:
-                        end=self.next_wrap_index if self.next_wrap_clock>=origin else len(self.frames)-1
-                        return self._complete_observed_interval(end)
-                    if self.cycle_pending_end is not None:
-                        edge,index=self.cycle_pending_end
-                        if phase>edge and (phase-edge)%total<(edge-phase)%total:
-                            return self._complete_observed_interval(index)
-                        elif phase<origin:self.cycle_pending_end=None
-                    if self.cycle_pending_end is None and prior<origin<=phase and phase>prior and forward<backward:
-                        self.cycle_pending_end=(phase,len(self.frames)-1)
-                elif self.wrap_index is not None:
-                    if confirmed_wrap and phase>=self.first_clock:
-                        return self._complete_cycle('playback clock full cycle')
-                    if self.pending_end is not None:
-                        edge,index,edge_stamp=self.pending_end
-                        if phase>edge and (phase-edge)%total<(edge-phase)%total:
-                            self.frames=self.frames[:index+1]
-                            self.last=edge_stamp
-                            return self._complete_cycle('playback clock full cycle')
-                        elif phase<self.first_clock:self.pending_end=None
-                    if self.pending_end is None and prior<self.first_clock<=phase and phase>prior and forward<backward:
-                        self.pending_end=(phase,len(self.frames)-1,stamp)
-                if self.first_clock==0 and phase==total and self.clock_progress:
-                    return 'playback clock end'
-            self.clock=clock
+                # Backwards/ambiguous raw samples are not an accepted
+                # cursor. Preserve the last real forward measurement so
+                # a transient track artefact cannot spoil wrap detection.
         if not self.clock_progress:
             sample=_sample(frame)
             self.sample=sample
@@ -1189,16 +1189,14 @@ class _Playback:
                 if period is not None:
                     self.visual_period=period
                     return 'visual loop (estimated; repeated ordered visual states)'
-    def _complete_observed_interval(self,end_index):
-        """A real wrap-to-wrap phase interval when original closure was missed."""
-        start_index=self.wrap_index
-        second_wrap=self.next_wrap_index
+
+    def _complete_phase_interval(self,start_index,end_index,wrap_index):
+        """Trim one measured recurrence, with actual observed cyclic order."""
         self.start=self.frames[start_index][0]
         self.last=self.frames[end_index][0]
         self.frames=self.frames[start_index:end_index+1]
-        self.wrap_index=second_wrap-start_index
-        # Existing rotation and audio trimming use this exact second
-        # observed wrap, not a synthesized beginning or estimated duration.
+        self.wrap_index=wrap_index-start_index
+        print("Room study playback phase closure: seconds=%.3f frames=%d"%(self.last-self.start,len(self.frames)),flush=True)
         return self._complete_cycle('playback clock full cycle')
 
     def midpoint(self,text_by_time,media_by_time,controls_by_time=None,check=None,raw_by_frame=None):
