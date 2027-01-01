@@ -3289,12 +3289,65 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                             mediaLabels=_player_media_labels(profile),
                             capturedAt=profile['capturedAt'],studyScope='thumbnail')
 
+    @staticmethod
+    def _profile_header_measurement(rows):
+        """Actual profile statistic row and the visible account handle above it."""
+        from itertools import product
+        groups=[[n for n in rows if n.get('bounds') and _stat(n)==label]
+                for label in ('following','followers','likes')]
+        matches=[]
+        for triple in product(*groups):
+            boxes=[n['bounds'] for n in triple]
+            if max(b[1] for b in boxes)<min(b[3] for b in boxes):
+                matches.append(min(b[1] for b in boxes))
+        if not matches:return None,None
+        top=min(matches)
+        handles=set()
+        for n in rows:
+            b=n.get('bounds')
+            if not b or (b[1]+b[3])/2>=top:continue
+            # Native verification/status suffixes and OCR's separate badge
+            # glyph aren't part of the actual visible @username.
+            m=re.match(r'^('+HANDLE+r')(?=$|[^\w.])',_label(n))
+            if m:handles.add(m[1])
+        return _one(handles),top
+
+    def _opened_followed_profile(self,pair):
+        # The actual measured row tap already produced this fresh paired
+        # observation. The list's label is not authoritative over the
+        # opened profile, especially public verified-name variants.
+        while True:
+            self.check()
+            ui,frame=pair
+            if ui['package'] not in PACKAGES:
+                raise StudyUnavailable('Android left TikTok while opening followed profile')
+            actual=_header(ui)
+            if actual:return pair,actual
+            native,top=self._profile_header_measurement(ui['nodes'])
+            if native:return pair,native
+            visual,visual_top=self._profile_header_measurement(self._menu_ocr_rows(pair))
+            if visual:return pair,visual
+            if top is not None or visual_top is not None:
+                raise StudyUnavailable('Opened profile has no unambiguous visible account identity')
+            _guard(ui)
+            pair=self._read(newer=True)
+
     def _followed_profile_item(self,profile,frame,key,followed):
         # The account's own profile header/metadata only. Never enter its
         # authored grid or interpret any of its visible post thumbnails.
         tabs=[_tab(profile,section) for section in TABS]
         tabs=[n for n in tabs if n and n.get('bounds')]
         edge=min((n['bounds'][1] for n in tabs),default=None)
+        if edge is None:
+            # Icon-only profile tabs may be absent from accessibility; the
+            # measured native grid starts below the actual profile header.
+            region=_study_list_region(profile)
+            if region and 'grid' in str(region.get('label','')).casefold() and region.get('bounds'):
+                candidate=region['bounds'][1]
+                _,stat_top=self._profile_header_measurement(profile['nodes'])
+                if stat_top is None:
+                    _,stat_top=self._profile_header_measurement(self._menu_ocr_rows((profile,frame)))
+                if stat_top is not None and candidate>stat_top:edge=candidate
         if edge is None:
             # Existing verified profile-header observation (no post image).
             labels=[n['label'] for n in profile['nodes'] if n.get('label') and n['y']<550]
@@ -3331,8 +3384,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                       if section in TABS else self._tap(page[0],node))
             try:
                 if followed:
-                    profile, frame = self._wait(opened,lambda v:_header(v) == followed)
-                    item=self._followed_profile_item(profile,frame,key,followed)
+                    (profile,frame),actual=self._opened_followed_profile(opened)
+                    if actual==handle or (_label(node).startswith('@') and actual!=followed):
+                        raise StudyUnavailable('Opened profile differs from the measured following row')
+                    # The opened measured profile supplies the canonical
+                    # identity even when a list nickname/verified badge
+                    # differs. Producer deduplicates exact known keys.
+                    item=self._followed_profile_item(profile,frame,_hash(actual),actual)
                 elif section in ('likes','reposts'):
                     profile,item=self._thumbnail_item(page,node,opened,key)
                 else:
