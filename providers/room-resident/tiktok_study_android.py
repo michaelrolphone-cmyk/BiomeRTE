@@ -815,28 +815,20 @@ func recognize(_ path:String) -> [[String:Any]]? {
 class _PlaybackOCR:
     """One process, transient image inputs, exact-frame observations during playback."""
     _script=_VISION_RECOGNIZE_SWIFT+r'''
-let queue=OperationQueue()
-queue.qualityOfService = .utility
-// Use the system-selected default concurrency, which adapts to other
-// host workloads. Each independent original image has its own handler.
-let lock=NSLock()
+// Vision manages its own parallelism. Keep one external request in
+// flight: concurrent request submission can deadlock its capacity queue.
 while let input=readLine() {
  let fields=input.split(separator:"\t",maxSplits:1,omittingEmptySubsequences:false)
  guard fields.count==2,let index=Int(fields[0]) else {continue}
  let path=String(fields[1])
- queue.addOperation {
-  let rows=recognize(path)
-  try? FileManager.default.removeItem(atPath:path)
-  let packet:[String:Any]=["index":index,"rows":rows as Any? ?? NSNull()]
-  if var data=try? JSONSerialization.data(withJSONObject:packet) {
-   data.append(10)
-   lock.lock()
-   FileHandle.standardOutput.write(data)
-   lock.unlock()
-  }
+ let rows=recognize(path)
+ try? FileManager.default.removeItem(atPath:path)
+ let packet:[String:Any]=["index":index,"rows":rows as Any? ?? NSNull()]
+ if var data=try? JSONSerialization.data(withJSONObject:packet) {
+  data.append(10)
+  FileHandle.standardOutput.write(data)
  }
 }
-queue.waitUntilAllOperationsAreFinished()
 '''
     def __init__(self):
         import sys,tempfile,subprocess,queue,threading
@@ -2265,6 +2257,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     raw_count=len(playback.frames);selection_started=time.monotonic()
                     retained_media=list(dict.fromkeys(label for t,_ in playback.frames for label in media.get(t,())))
                     selection_check=getattr(self,"capture_check",None) or self.check
+                    self._study_operation('processing captured playback text')
                     prepared=ocr.finish(playback.frames,selection_check)
                     print("Room study playback OCR: captured=%d reused=%d"%(len(playback.frames),sum(frame in prepared for _,frame in playback.frames)),flush=True)
                     playback.frames=playback.midpoint(visible,media,controls,selection_check,prepared)
