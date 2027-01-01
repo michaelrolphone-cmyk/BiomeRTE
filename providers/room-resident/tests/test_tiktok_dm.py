@@ -206,6 +206,12 @@ class Flow(unittest.TestCase):
             self.assertFalse(dm.admit(self.s))
             profiler.check_phone()
             del self.w.study_input
+            from types import SimpleNamespace
+            self.s.tiktok_study_worker=SimpleNamespace(is_alive=lambda:True)
+            self.s.tiktok_study_pipeline_active=True
+            self.s.tiktok_study_phone_owned=True
+            self.assertFalse(dm.admit(self.s))
+            self.s.tiktok_study_phone_owned=False
             self.s.model_priority.active = True
             self.assertTrue(dm.admit(self.s))
             self.s.dm_worker.join(3)

@@ -1916,7 +1916,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last,wrap_at=getattr(playback,'wrap_at',None)) if capture else None
                     capture=None
                     raw_count=len(playback.frames);selection_started=time.monotonic()
-                    playback.frames=playback.keyframes(visible,media,controls,self.check)
+                    playback.frames=playback.keyframes(visible,media,controls,getattr(self,"capture_check",None) or self.check)
                     print("Room study keyframes: raw=%d prior selection=%d major selection=%d selectorSeconds=%.3f"%(raw_count,len(legacy),len(playback.frames),time.monotonic()-selection_started),flush=True)
                     captions=[dict(frame=i,text=visible[t]) for i,(t,_) in enumerate(playback.frames) if t in visible]
                     return ui, dict(key=key, text=text, frames=[_url(jpeg) for _,jpeg in playback.frames],
@@ -1974,6 +1974,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         with self.service.world.lock:
             status=getattr(self.service,'tiktok_study_status',None)
             if isinstance(status,dict):status["operation"]=operation
+        report=getattr(self,"pipeline_operation",None)
+        if report:report(operation)
 
     @staticmethod
     def _comment_button_label(node):
@@ -2257,10 +2259,16 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             except StudyUnavailable as exc:
                 if not item:raise
                 return_error=exc
+            except Exception as exc:
+                from tiktok_study import Interrupted
+                # A complete observation belongs to the pipeline even when
+                # an owner handoff interrupts the return-to-grid gesture.
+                if not item or not isinstance(exc,Interrupted):raise
+                return_error=exc
             if item:
                 from pathlib import Path
                 import tiktok_study_audio as audio
-                captured=item.pop('_audioCapture',None)
+                captured=None if getattr(self,"defer_audio",False) else item.pop('_audioCapture',None)
                 if captured is not None:
                     # Do not keep looping the clip while local ASR or Qwen
                     # works. The transient returned speech is never a note.

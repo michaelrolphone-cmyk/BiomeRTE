@@ -287,7 +287,13 @@ def admit(service):
     # profiler item. Its durable observation or genuine terminal failure
     # hands control back to this queued owner request.
     study_worker=getattr(service,"tiktok_study_worker",None)
-    if study_worker and study_worker.is_alive():return False
+    if study_worker and study_worker.is_alive():
+        # A captured-item Quinn consumer does not own the handset. The
+        # producer yields only at its actual capture boundary; owner read
+        # may use the phone while that independent committed analysis runs.
+        if not (owner_read and getattr(service,"tiktok_study_pipeline_active",False)
+                and not getattr(service,"tiktok_study_phone_owned",True)):
+            return False
     if owner_read and getattr(service,"dm_yield_profile",False):
         import tiktok_study
         if resident_sleep.asleep(w) and tiktok_study.pending_owner_requests(w.db):return False

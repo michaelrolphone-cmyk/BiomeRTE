@@ -111,6 +111,11 @@ def _change(service, name, add):
         service.tiktok_queue_revision = getattr(service, "tiktok_queue_revision", 0) + 1
         service.tiktok_study_next = None
         active = getattr(service, "tiktok_active_subject", None)
+        if not add:
+            for key in list(getattr(service,"tiktok_study_ready_capture",{})):
+                if key[1]==name:service.tiktok_study_ready_capture.pop(key,None)
+            for key in list(getattr(service,"tiktok_study_pending_capture",{})):
+                if key[0]==name:service.tiktok_study_pending_capture.pop(key,None)
         if not add and active and active[0] == name and active[2]:
             ticket = getattr(w, "study_input", None)
             if ticket and not ticket.get("issued"):

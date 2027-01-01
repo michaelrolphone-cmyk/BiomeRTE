@@ -88,6 +88,45 @@ class StudyTests(unittest.TestCase):
     def count(self, table="tiktok_study_items"):
         return self.db.execute("SELECT count(*) FROM " + table).fetchone()[0]
 
+    def test_pipeline_overlaps_next_capture_and_preserves_owner_pause(self):
+        self.device.content["posts"]=["a","b","c"]
+        first_started=threading.Event();second_captured=threading.Event()
+        opened=[]
+        def items(handle,section,known):
+            for key in self.device.content[section]:
+                if key in known:continue
+                opened.append(key)
+                if key=="b":
+                    self.assertTrue(first_started.wait(2))
+                    second_captured.set()
+                yield dict(key=key,followed="@someone",text="RAW SCREEN",frames=["RAW PHOTO"])
+        self.device.items=items
+        def analyze(*args):
+            key=args[3]["key"]
+            if key=="a":
+                first_started.set()
+                self.assertTrue(second_captured.wait(2))
+                self.assertNotIn("c",opened)
+                self.assertTrue(self.s.tiktok_study_status["pipeline"]["overlapObserved"])
+                # Actual ownership change invalidates navigation only, not
+                # the already captured and admitted model call.
+                self.w.s["paused"]=True;self.w.s["pauseTime"]=self.now
+                args[-1]()
+            return self.analysis(*args)
+        self.analyze.side_effect=analyze
+        with self.assertRaises(study.Interrupted):self.job.sweep(self.device)
+        self.assertEqual(1,self.count())
+        ready=self.s.tiktok_study_ready_capture
+        self.assertEqual(["b"],list(next(iter(ready.values()))))
+        self.assertFalse(self.s.tiktok_study_phone_owned)
+        self.w.s["paused"]=False
+        self.job=study.Study(self.s,self.night,clock=lambda:self.now)
+        self.analyze.side_effect=self.analysis
+        self.job.sweep(self.device)
+        self.assertEqual(1,opened.count("b"))
+        rows=self.db.execute("SELECT item FROM tiktok_study_items WHERE section='posts' ORDER BY note").fetchall()
+        self.assertEqual([("a",),("b",),("c",)],rows)
+        self.assertFalse(self.s.tiktok_study_ready_capture)
     def test_identity_is_per_friend_and_section_and_refresh_inserts_only_new(self):
         self.device.roster.append("@b")
         self.job.sweep(self.device)
@@ -146,14 +185,15 @@ class StudyTests(unittest.TestCase):
         self.device.content["reposts"] = ["a",android.StudyUnavailable()]
         self.job.sweep(self.device)
         statuses = dict(self.db.execute("SELECT section,status FROM tiktok_study_scans"))
-        self.assertEqual(dict(posts="complete", likes="private", reposts="incomplete",
-                              following="complete"), statuses)
-        self.assertEqual(3, self.count())
+        self.assertEqual(dict(posts="complete", likes="private", reposts="incomplete"), statuses)
+        self.assertEqual(2, self.count())
         self.next_night()
         self.device.content.update(likes=["x"], reposts=["a","b"])
         self.device.sections.clear()
         self.job.sweep(self.device)
         self.assertEqual("reposts", self.device.sections[0][1])
+        self.assertEqual(4, self.count())
+        self.job.sweep(self.device)  # only a complete refresh revisits prior private section
         self.assertEqual(5, self.count())
         self.assertEqual(1, self.count("tiktok_study_profiles"))
 
@@ -215,4 +255,7 @@ class StudyTests(unittest.TestCase):
                 self.assertTrue(study.admit(self.s,self.night,self.now,False))
             self.s.tiktok_study_worker.join(2)
             self.assertEqual(sweep.call_count, 1)
-            self.assertFalse(study.admit(self.s,self.night,self.now+1,False))
+            with self.w.lock:
+                self.assertTrue(study.admit(self.s,self.night,self.now+1,False))
+            self.s.tiktok_study_worker.join(2)
+            self.assertEqual(sweep.call_count,2)

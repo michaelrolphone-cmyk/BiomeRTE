@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import re
+import queue
 import threading
 import time
 
@@ -104,6 +105,7 @@ class Study:
         self.last_error = None
         self.relationship_error = None
         self.section_errors={}
+        self.pipeline=None
 
     def check_phone(self):
         # An owner inbox check changes the visible TikTok page. Reopen from
@@ -114,8 +116,25 @@ class Study:
             if self.phone_revision != getattr(self.world, "dm_navigation", 0):
                 raise Interrupted()
 
+    def check_analysis(self):
+        # A completed observation is independent of phone ownership, session,
+        # and owner pause. Do not cancel a valid admitted model result merely
+        # because the phone is taken over. Still respect reset/wake/priority,
+        # and a genuinely removed nomination.
+        w=self.world
+        with w.lock:
+            now=self.clock()
+            if (self.service.stop.is_set() or self.generation!=w.sleep_generation
+                    or self.service.model_priority.active or self.service.brain.get("imagePriority")
+                    or self.service.brain.get("captionPriority") or not self.night["start"]<=now<self.night["end"]
+                    or not resident_sleep.asleep(w,now) or resident_sleep.window(w,now)!=self.night):
+                raise Interrupted()
+            if self.manual and not w.db.execute(
+                    "SELECT 1 FROM tiktok_study_requests WHERE handle=?",(self.manual,)).fetchone():
+                raise Interrupted()
+
     def check(self):
-        # Also called from the inference cancellation monitor.
+        # Phone/navigation and new-work admission require current custody.
         w = self.world
         with w.lock:
             now = self.clock()
@@ -139,17 +158,20 @@ class Study:
             raise Interrupted()
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, *, analysis=False):
+        check=self.check_analysis if analysis else self.check
         with self.world.lock, self.world.db:
-            self.check()
+            check()
             yield self.world.db
-            self.check()
+            check()
 
     def status(self, phase, **info):
         with self.world.lock:
             self.service.tiktok_study_status = dict(
                 phase=phase, night=self.night["id"], added=self.added, failures=self.failures,
                 friends=self.friends, requested=bool(self.manual), private=self.private, lastError=self.last_error, relationshipError=self.relationship_error, sectionErrors=dict(self.section_errors), **info)
+            if self.pipeline is not None:
+                self.service.tiktok_study_status["pipeline"]=dict(self.pipeline)
 
     def failed(self, exc):
         self.check()
@@ -169,10 +191,25 @@ class Study:
             db.execute("INSERT OR REPLACE INTO tiktok_study_cache VALUES(?,?)",
                        (digest, json.dumps(result, allow_nan=False)))
 
+    def _analysis_stage(self,stage):
+        with self.world.lock:
+            if self.pipeline is not None:
+                self.pipeline["analysisStage"]=stage
+                status=getattr(self.service,"tiktok_study_status",None)
+                if isinstance(status,dict):status["pipeline"]=dict(self.pipeline)
+
     def retain(self, handle, section, item, identity=None):
-        self.check()
-        analysis = notes.analyze(self.service, handle, section, item, self.check)
-        with self.transaction() as db:
+        self.check_analysis()
+        captured=item.pop("_audioCapture",None)
+        if captured is not None:
+            self._analysis_stage("local speech")
+            import tiktok_study_audio as audio
+            from pathlib import Path
+            item["audio"]=audio.transcribe(captured,Path.home()/".local/share/biome-room/auxiliary-speech/v1.9.6",self.check_analysis)
+        self._analysis_stage("Quinn")
+        analysis = notes.analyze(self.service, handle, section, item, self.check_analysis)
+        self._analysis_stage("durable commit")
+        with self.transaction(analysis=True) as db:
             ident = notes.write_fact(self.world.vault, handle, section, item, analysis, self.clock())
             db.execute("INSERT INTO tiktok_study_items VALUES(?,?,?,?,?)",
                        (handle, section, item["key"], ident, json.dumps(analysis, allow_nan=False)))
@@ -196,33 +233,7 @@ class Study:
         status = "complete"
         self.section_errors.setdefault(handle,{}).pop(section,None)
         try:
-            self.status("browsing", friend=position, section=section, retained=len(known))
-            items = (browser.items(handle, section, known, requested=True) if self.manual else
-                     browser.items(handle, section, known))
-            for item in items:
-                self.check()
-                key = item["key"]
-                if not isinstance(key, str) or not key.strip():
-                    raise ValueError("Missing stable item key")
-                if key in known:
-                    continue
-                self.status("analyzing", friend=position, section=section, retained=len(known))
-                try:
-                    self.retain(handle, section, item, browser.cover_identities.record(key))
-                except Interrupted:
-                    raise
-                except Exception as exc:
-                    # A rejected model response must not hide the next item.
-                    self.failed(exc)
-                    self.section_errors.setdefault(handle,{})[section]=self.last_error
-                else:
-                    known.add(key)
-                self.replan_if_changed()
-                self.status("browsing", friend=position, section=section, retained=len(known))
-                with self.world.lock:
-                    if getattr(self.service,"dm_requested",False) or getattr(self.service,"dm_baselines",None):
-                        self.service.dm_yield_profile=False
-                        raise Interrupted()
+            self._pipeline_scan(browser,handle,section,position,known)
 
         except android.Hidden:
             status = "private"
@@ -241,6 +252,150 @@ class Study:
             db.execute("""UPDATE tiktok_study_scans SET status=?,finished=?
                           WHERE handle=? AND section=?""", (status, self.clock(), handle, section))
         return status
+
+    def _pipeline_scan(self,browser,handle,section,position,known):
+        """One Android producer and one ordered analysis consumer.
+
+        The only lookahead is the next clip requested by the owner. Raw
+        observations are process-local; a process restart reopens from the
+        durable committed identities, never fabricates an observation.
+        """
+        service=self.service
+        scope=(self.night["id"],handle,section)
+        with self.world.lock:
+            ready=getattr(service,"tiktok_study_ready_capture",None)
+            if ready is None:
+                ready={};service.tiktok_study_ready_capture=ready
+            for old in list(ready):
+                if old[0]!=self.night["id"]:ready.pop(old,None)
+            saved=ready.setdefault(scope,{})
+            for key in known:saved.pop(key,None)
+            resume=list(saved.values())
+        phone_known=set(known)|set(saved)
+        out=queue.Queue()
+        permission=threading.Semaphore(1)
+        stop=threading.Event();done=threading.Event();errors=[]
+        with self.world.lock:
+            service.tiktok_study_pipeline_active=True
+            service.tiktok_study_phone_owned=True
+        self.pipeline=dict(captureActive=False,analysisActive=False,queued=0,
+                           captureStartedAt=None,analysisStartedAt=None,overlapObserved=False)
+        def update(**fields):
+            with self.world.lock:
+                self.pipeline.update(fields)
+                self.pipeline["overlapObserved"] |= bool(self.pipeline["captureActive"] and self.pipeline["analysisActive"])
+                status=getattr(service,"tiktok_study_status",None)
+                if isinstance(status,dict):status["pipeline"]=dict(self.pipeline)
+        def phone_check():
+            if stop.is_set():raise Interrupted()
+            self.check_phone()
+        original=getattr(browser,"check",None)
+        def yield_phone():
+            phone_check()
+            with self.world.lock:
+                if getattr(service,"dm_requested",False) or getattr(service,"dm_baselines",None):
+                    service.dm_yield_profile=False
+                    raise Interrupted()
+        def slot():
+            while not permission.acquire(timeout=.1):yield_phone()
+            yield_phone()
+        def enqueue(record):
+            out.put(record)
+            update(queued=out.qsize())
+        def producer():
+            items=None
+            try:
+                if original is not None:browser.check=phone_check
+                browser.defer_audio=True
+                browser.capture_check=self.check_analysis
+                browser.pipeline_operation=lambda operation:update(captureOperation=operation)
+                # A completed queued capture is valid even if the phone was
+                # temporarily in owner custody. Resume its exact item first.
+                for record in resume:
+                    slot();enqueue(record)
+                items=(browser.items(handle,section,phone_known,requested=True) if self.manual
+                       else browser.items(handle,section,phone_known))
+                while True:
+                    slot()
+                    update(captureActive=True,captureStartedAt=time.time(),captureOperation="opening next observation")
+                    try:item=next(items)
+                    except StopIteration:
+                        permission.release();break
+                    finally:update(captureActive=False)
+                    key=item["key"]
+                    if not isinstance(key,str) or not key.strip():raise ValueError("Missing stable item key")
+                    if key in phone_known:
+                        permission.release();continue
+                    record=(key,item,browser.cover_identities.record(key))
+                    # Publish completed evidence before checking further
+                    # navigation. Only this producer accesses Browser.
+                    with self.world.lock:
+                        self.check_analysis()
+                        saved[key]=record
+                    phone_known.add(key)
+                    enqueue(record)
+                    self.replan_if_changed()
+                    with self.world.lock:
+                        if getattr(service,"dm_requested",False) or getattr(service,"dm_baselines",None):
+                            service.dm_yield_profile=False
+                            raise Interrupted()
+            except BaseException as exc:errors.append(exc)
+            finally:
+                try:
+                    if items is not None:items.close()
+                except BaseException as exc:errors.append(exc)
+                if original is not None:browser.check=original
+                browser.defer_audio=False
+                browser.capture_check=None
+                browser.pipeline_operation=None
+                update(captureActive=False)
+                with self.world.lock:service.tiktok_study_phone_owned=False
+                done.set()
+        self.status("browsing",friend=position,section=section,retained=len(known))
+        worker=threading.Thread(target=producer,name="tiktok-study-capture",daemon=True)
+        worker.start()
+        try:
+            while True:
+                # No new model work after a takeover; an already admitted
+                # analysis below has its own independent validity check.
+                self.check()
+                try:record=out.get(timeout=.1)
+                except queue.Empty:
+                    if done.is_set():break
+                    continue
+                permission.release()
+                key,item,identity=record
+                update(queued=out.qsize(),analysisActive=True,analysisStartedAt=time.time())
+                self.status("analyzing",friend=position,section=section,retained=len(known))
+                try:
+                    self.retain(handle,section,item,identity)
+                except Interrupted:raise
+                except Exception as exc:
+                    # Keep this capture and the single lookahead for an
+                    # exact retry; never pile up unbounded raw observations.
+                    self.failed(exc)
+                    self.section_errors.setdefault(handle,{})[section]=self.last_error
+                    return
+                else:
+                    known.add(key)
+                    with self.world.lock:saved.pop(key,None)
+                finally:update(analysisActive=False,analysisStage=None)
+                self.replan_if_changed()
+                self.status("browsing",friend=position,section=section,retained=len(known))
+                with self.world.lock:
+                    if getattr(service,"dm_requested",False) or getattr(service,"dm_baselines",None):
+                        service.dm_yield_profile=False;raise Interrupted()
+            if errors:raise errors[0]
+        finally:
+            stop.set()
+            # A producer may be waiting for permission, a matched observation
+            # or a native receipt. Its cancellation check owns that exit.
+            worker.join()
+            with self.world.lock:
+                if not saved:ready.pop(scope,None)
+                service.tiktok_study_pipeline_active=False
+                service.tiktok_study_phone_owned=False
+            self.pipeline=None
 
     @staticmethod
     def snapshot(db, handle):
