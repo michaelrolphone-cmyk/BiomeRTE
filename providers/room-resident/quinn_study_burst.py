@@ -167,6 +167,51 @@ def opt_in(data):
         return owner_status(data)
 
 
+# Private operational capture completion, independent of semantic note/overview
+# content and of transient owner pause/captureDone flags.
+def producer_complete_path(data):
+    return Path(data) / "quinn-config" / "study-producer-complete.json"
+
+
+def clear_producer_complete(data):
+    path=producer_complete_path(data)
+    if not path.parent.exists():
+        return
+    with (path.parent/"study-burst.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        _atomic(path,None)
+
+
+def publish_producer_complete(data, handle, night, nomination_added, sections):
+    if set(sections)!={"posts","likes","reposts","following"} or any(
+            status not in ("complete","private") for status in sections.values()):
+        raise ValueError("Producer has not completed all intended profile sections")
+    path=producer_complete_path(data)
+    if not path.parent.exists():
+        return
+    with (path.parent/"study-burst.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        mode=_read(mode_path(data))
+        if not _enabled(mode):
+            return
+        _atomic(path,dict(schema=1,burst=mode["burst"],handle=handle,night=night,
+                          nominationAdded=nomination_added,sections=dict(sections),
+                          completedAt=time.time(),compaction="pending"))
+
+
+def producer_compaction(data,handle,night,status):
+    path=producer_complete_path(data)
+    if not path.parent.exists():
+        return
+    with (path.parent/"study-burst.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        row=_read(path);mode=_read(mode_path(data))
+        if (isinstance(row,dict) and isinstance(mode,dict)
+                and row.get("burst")==mode.get("burst")
+                and row.get("handle")==handle and row.get("night")==night):
+            _atomic(path,dict(row,compaction=status))
+
+
 @contextmanager
 def prepared_item(data, handle, section, key, prepared):
     mode = _read(mode_path(data)) if prepared else None

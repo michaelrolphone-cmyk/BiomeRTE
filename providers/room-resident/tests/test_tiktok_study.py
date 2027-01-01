@@ -88,6 +88,50 @@ class StudyTests(unittest.TestCase):
     def count(self, table="tiktok_study_items"):
         return self.db.execute("SELECT count(*) FROM " + table).fetchone()[0]
 
+    def _tail_mode(self):
+        import quinn_study_burst as b
+        mode=dict(enabled=True,burst="fixture-tail",lease=123,model=b.MODEL,threshold=30,finalBatch="resume")
+        b.mode_path(self.s.data).parent.mkdir(exist_ok=True)
+        b._atomic(b.mode_path(self.s.data),mode)
+        b._atomic(b.receipt_path(self.s.data),dict(burst=mode["burst"],lease=mode["lease"],model=b.MODEL,
+                  modelSHA256=b.MODEL_SHA,projectorSHA256=b.PROJECTOR_SHA))
+        return b
+
+    def test_final_tail_receipt_only_after_full_profile_and_local_compaction(self):
+        b=self._tail_mode()
+        self.job.sweep(self.device)
+        receipt=b._read(b.producer_complete_path(self.s.data))
+        self.assertEqual("fixture-tail",receipt["burst"])
+        self.assertEqual("@alex",receipt["handle"])
+        self.assertEqual(self.night["id"],receipt["night"])
+        self.assertIsNone(receipt["nominationAdded"])
+        self.assertEqual(dict.fromkeys(study.SECTIONS,"complete"),receipt["sections"])
+        self.assertEqual("complete",receipt["compaction"])
+        self.assertEqual(1,self.count("tiktok_study_profiles"))
+
+    def test_final_tail_receipt_not_on_incomplete_or_interrupted_producer(self):
+        b=self._tail_mode()
+        self.device.content["posts"]=[android.StudyUnavailable("Navigation target missing")]
+        with patch.object(self.job,"_capture_retry_source",return_value=False):
+            self.job.sweep(self.device)
+        self.assertIsNone(b._read(b.producer_complete_path(self.s.data)))
+        self.device.content["posts"]=[study.Interrupted()]
+        self.job=study.Study(self.s,self.night,clock=lambda:self.now)
+        with self.assertRaises(study.Interrupted):self.job.sweep(self.device)
+        self.assertIsNone(b._read(b.producer_complete_path(self.s.data)))
+
+    def test_final_tail_receipt_uses_verified_preceding_section_on_resume(self):
+        b=self._tail_mode()
+        with self.db:study.initialize(self.db)
+        self.job.scan(self.device,"@alex","posts",1)
+        self.assertIsNone(b._read(b.producer_complete_path(self.s.data)))
+        self.job._pipeline_profile(self.device,"@alex",study.SECTIONS[1:],1)
+        receipt=b._read(b.producer_complete_path(self.s.data))
+        self.assertEqual(dict.fromkeys(study.SECTIONS,"complete"),receipt["sections"])
+        self.assertEqual("pending",receipt["compaction"])
+        self.job.compact("@alex",1)
+        self.assertEqual("complete",b._read(b.producer_complete_path(self.s.data))["compaction"])
+
     def test_pipeline_runs_ahead_and_preserves_prepared_owner_pause(self):
         from tiktok_study_prepared import PreparedStore
         self.device.content["posts"]=["a","b","c"]

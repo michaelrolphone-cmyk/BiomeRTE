@@ -301,9 +301,23 @@ class Study:
         """
         import errno
         import tiktok_study_android as android
+        import quinn_study_burst as burst
         from tiktok_study_prepared import PreparedStore
         service=self.service
         store=PreparedStore(service.data);store.cleanup()
+        burst.clear_producer_complete(service.data)
+        terminal={"complete","private"}
+        intended=tuple(sections)
+        full_suffix=intended==SECTIONS[SECTIONS.index(intended[0]):]
+        producer_coverage={}
+        with self.world.lock:
+            nomination=self.world.db.execute("SELECT added FROM tiktok_study_requests WHERE handle=?",(handle,)).fetchone()
+            nomination_added=nomination[0] if nomination else None
+            if full_suffix:
+                prior=self.world.db.execute("SELECT section,status,finished FROM tiktok_study_scans WHERE handle=?",(handle,)).fetchall()
+                producer_coverage.update({section:status for section,status,finished in prior
+                    if section in SECTIONS[:SECTIONS.index(intended[0])] and status in terminal
+                    and (nomination_added is None or isinstance(finished,(int,float)) and finished>=nomination_added)})
         out=queue.Queue()
         stop=threading.Event();done=threading.Event();errors=[]
         with self.world.lock:
@@ -385,6 +399,7 @@ class Study:
                     coverage=store.coverage(handle,section)
                     if (coverage and coverage.get("status") in ("complete","private")
                             and set(coverage.get("keys",()))<=phone_known):
+                        producer_coverage[section]=coverage["status"]
                         out.put(("coverage",(section,coverage["status"],None)))
                         continue
                     status="complete";failure=None;seen_failures=set()
@@ -455,11 +470,19 @@ class Study:
                         finally:
                             if items is not None:items.close();items=None
                         break
-                    if status in ("complete","private"):
+                    if status in terminal:
                         store.set_coverage(handle,section,status,phone_known)
+                        producer_coverage[section]=status
                     out.put(("coverage",(section,status,failure)))
                     if status=="incomplete":break
-                else:update(captureStatus="complete",captureError=None)
+                else:
+                    # This branch is reached only after normal completion of
+                    # every intended section. A finally/captureDone signal
+                    # also occurs on owner yield and is not terminal evidence.
+                    if full_suffix and set(producer_coverage)==set(SECTIONS):
+                        burst.publish_producer_complete(service.data,handle,self.night["id"],
+                                                        nomination_added,producer_coverage)
+                    update(captureStatus="complete",captureError=None)
             except Interrupted as exc:
                 errors.append(exc);update(captureStatus="yielded")
             except BaseException as exc:
@@ -574,22 +597,31 @@ class Study:
             coverage, rows = self.snapshot(db, handle)
             previous = db.execute("SELECT overview,revision FROM tiktok_study_profiles WHERE handle=?",
                                   (handle,)).fetchone()
+        import quinn_study_burst as burst
+        complete=all(coverage.get(s) in ("complete","private") for s in SECTIONS)
         if not rows or any(coverage.get(s) in (None, "pending") for s in SECTIONS):
+            if not rows and complete:
+                burst.producer_compaction(self.service.data,handle,self.night["id"],"complete")
             return
         revision = profile_revision(coverage, (r[0] for r in rows))
         if previous and previous[1] == revision:
+            if complete:burst.producer_compaction(self.service.data,handle,self.night["id"],"complete")
             return
+        if complete:burst.producer_compaction(self.service.data,handle,self.night["id"],"active")
         self.status("compacting", friend=position, retained=len(rows))
         facts = [dict(id=i, section=s, key=k, analysis=json.loads(a)) for i, s, k, a in rows]
         summary = notes.summarize(self.service, handle, facts, coverage, self.check, cache=self)
+        stored=False
         with self.transaction() as db:
-            if self.snapshot(db, handle) != (coverage, rows):
-                return  # Owner edited a source during inference.
-            ident = notes.write_overview(self.world.vault, handle, summary, facts, coverage,
-                                         self.clock(), previous[0] if previous else None)
-            db.execute("INSERT OR REPLACE INTO tiktok_study_profiles VALUES(?,?,?)", (handle, ident, revision))
-            import tiktok_dm_memory
-            tiktok_dm_memory.link_profile(db, self.world.vault, handle)
+            if self.snapshot(db, handle) == (coverage, rows):
+                ident = notes.write_overview(self.world.vault, handle, summary, facts, coverage,
+                                             self.clock(), previous[0] if previous else None)
+                db.execute("INSERT OR REPLACE INTO tiktok_study_profiles VALUES(?,?,?)", (handle, ident, revision))
+                import tiktok_dm_memory
+                tiktok_dm_memory.link_profile(db, self.world.vault, handle)
+                stored=True
+        if complete:burst.producer_compaction(self.service.data,handle,self.night["id"],
+                                             "complete" if stored else "retry")
 
     def sweep(self, browser):
         """One verified roster. Finish interrupted sections before refreshes.
@@ -705,8 +737,12 @@ class Study:
         try:
             self.compact(handle, position)
         except Interrupted:
+            import quinn_study_burst as burst
+            burst.producer_compaction(self.service.data,handle,self.night["id"],"retry")
             raise
         except Exception as exc:
+            import quinn_study_burst as burst
+            burst.producer_compaction(self.service.data,handle,self.night["id"],"retry")
             self.failed(exc)
 
 
