@@ -360,11 +360,11 @@ def _measured_creator_exchanges(pages,handle,read_ocr):
             def views_for(text,body):
                 return [indices[i] for i,view in enumerate(placed) if (text,body) in view]
             meaningful=[(t,b) for t,b in rows if not _comment_structure_label(t)]
-            controls=[b for t,b in rows if re.fullmatch(r"reply(?: to .+)?",t) or re.fullmatch(r"(?:\\d{1,2}[-/]\\d{1,2}(?:[-/]\\d{2,4})?|\\d+(?:s|m|h|d|w|y)(?: ago)?) reply",t)]
+            controls=[b for t,b in rows if re.fullmatch(r"reply(?: to .+)?",t) or re.fullmatch(r"(?:\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?|\d+(?:s|m|h|d|w|y)(?: ago)?) reply",t)]
             for badge,bb in rows:
                 # A creator badge must be on the actual author line. Exact
                 # handle headings also qualify in the existing verifier.
-                creator=(badge=="creator" or badge.endswith(" · creator") or badge.endswith(" creator") or target in re.findall(r"@[\\w.-]+",badge))
+                creator=(badge=="creator" or badge.endswith(" · creator") or badge.endswith(" creator") or target in re.findall(r"@[\w.-]+",badge))
                 if not creator:continue
                 authors=[(t,b) for t,b in meaningful if same_line(b,bb) and b[2]<=bb[2] and b[0]<bb[0]]
                 if badge!="creator":authors.append((badge,bb))
