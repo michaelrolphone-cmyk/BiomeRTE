@@ -103,7 +103,7 @@ def pending_owner_requests(db,*,handle=None):
     for handle,added in rows:
         scans={section:(status,finished) for section,status,finished in db.execute(
             "SELECT section,status,finished FROM tiktok_study_scans WHERE handle=?",(handle,))}
-        if any(scans.get(section,(None,None))[0] not in ("complete","private") or
+        if any(scans.get(section,(None,None))[0] not in ("complete","private","unavailable") or
                not isinstance(scans.get(section,(None,None))[1],(int,float)) or
                scans[section][1]<added for section in SECTIONS):
             outstanding.add(handle)
@@ -351,7 +351,7 @@ class Study:
             with self.transaction(analysis=True) as db:
                 retain_profile_source(db,handle,captured)
         burst.clear_producer_complete(service.data)
-        terminal={"complete","private"}
+        terminal={"complete","private","unavailable"}
         intended=tuple(sections)
         full_suffix=intended==SECTIONS[SECTIONS.index(intended[0]):]
         producer_coverage={}
@@ -472,7 +472,7 @@ class Study:
                         while not ack.wait(.2):phone_check()
                     refresh_queue()
                     coverage=store.coverage(handle,section)
-                    if (coverage and coverage.get("status") in ("complete","private")
+                    if (coverage and coverage.get("status") in ("complete","private","unavailable")
                             and set(coverage.get("keys",()))<=phone_known):
                         producer_coverage[section]=coverage["status"]
                         out.put(("coverage",(section,coverage["status"],None)))
@@ -538,6 +538,7 @@ class Study:
                                 self.replan_if_changed()
                                 yield_phone()
                         except android.Hidden:status="private"
+                        except android.Unavailable:status="unavailable"
                         except Interrupted:raise
                         except resident_priority.Yielded:
                             # Navigation's own ticket can yield during a
@@ -564,7 +565,7 @@ class Study:
                             if items is not None:items.close();items=None
                         break
                     if status in terminal:
-                        evidence=getattr(browser,"section_coverage_evidence",None) if section=="following" else None
+                        evidence=getattr(browser,"section_coverage_evidence",None)
                         if evidence:
                             # Operational coverage proof survives queue drain;
                             # it is not a semantic profile memory.
@@ -714,7 +715,7 @@ class Study:
             previous = db.execute("SELECT overview,revision FROM tiktok_study_profiles WHERE handle=?",
                                   (handle,)).fetchone()
         import quinn_study_burst as burst
-        complete=all(coverage.get(s) in ("complete","private") for s in SECTIONS)
+        complete=all(coverage.get(s) in ("complete","private","unavailable") for s in SECTIONS)
         if not rows or any(coverage.get(s) in (None, "pending") for s in SECTIONS):
             if not rows and complete:
                 burst.producer_compaction(self.service.data,handle,self.night["id"],"complete")
@@ -785,7 +786,7 @@ class Study:
             outstanding=pending_owner_requests(db)
         requested_order={handle:i for i,handle in enumerate(requested)}
         queue = []
-        terminal = {"complete", "private"}
+        terminal = {"complete", "private", "unavailable"}
         for handle, position in handles.items():
             # A newer owner nomination queues behind the oldest unfinished
             # explicit profile. Completed profiles and optional mutual

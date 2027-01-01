@@ -53,6 +53,10 @@ class Hidden(StudyUnavailable):
     """An explicit privacy notice, distinct from an empty or missing tab."""
 
 
+class Unavailable(StudyUnavailable):
+    """Positively observed unavailable section, not a private/empty claim."""
+
+
 def _eligible(ui):
     return (ui and (ui.get('device'),ui.get('physical')) in (('play',False),('physical',True))
             and ui.get('captureState') == 'current' and not ui.get('stale')
@@ -651,6 +655,91 @@ def _observed_selected_grid(ui, frame):
                 top=round(1000*y0/h),region=region.get('id'),surface=ui.get('surface'))
 
 
+def _profile_two_tab_strip(ui,frame):
+    """Measure the real complete Posts/Reposts strip, including opposed arrows.
+
+    A positively selected Posts grid binds the actual glyph row. Components
+    are grouped by measured glyph height rather than saved tab positions.
+    Two opposed, equally sized arrow components identify Reposts; a third
+    tab or ambiguous icon is not evidence that Likes is absent.
+    """
+    measured=_observed_selected_grid(ui,frame)
+    if not measured:return None
+    import numpy as np
+    from collections import deque
+    with Image.open(io.BytesIO(frame)) as image:
+        w,h=image.size;box=measured['box']
+        top,bottom=round(box['y1']*h),round(box['y2']*h)
+        ar=np.array(image.convert('L'))[top:bottom,:]
+    if not ar.size:return None
+    hist=np.bincount(ar.ravel(),minlength=256);prob=hist/hist.sum()
+    weight=np.cumsum(prob);mu=np.cumsum(prob*np.arange(256));contrast=np.divide((mu[-1]*weight-mu)**2,weight*(1-weight),out=np.zeros_like(weight),where=(weight>0)&(weight<1))
+    threshold=int(contrast.argmax())
+    if hist.argmax()<=threshold:return None
+    mask=ar<=threshold
+    seen=set();components=[]
+    for y,x in zip(*np.nonzero(mask)):
+        if (y,x) in seen:continue
+        queue=deque([(int(y),int(x))]);seen.add((y,x));points=[]
+        while queue:
+            yy,xx=queue.popleft();points.append((yy,xx))
+            for dy,dx in ((0,1),(0,-1),(1,0),(-1,0)):
+                cy,cx=yy+dy,xx+dx
+                if 0<=cy<mask.shape[0] and 0<=cx<mask.shape[1] and mask[cy,cx] and (cy,cx) not in seen:
+                    seen.add((cy,cx));queue.append((cy,cx))
+        bounds=(min(p[1] for p in points),min(p[0] for p in points),max(p[1] for p in points)+1,max(p[0] for p in points)+1)
+        components.append((bounds,points))
+    groups=[]
+    for component in sorted(components,key=lambda r:r[0][0]):
+        bounds=component[0]
+        if groups and bounds[0]-max(c[0][2] for c in groups[-1])<=bottom-top:
+            groups[-1].append(component)
+        else:groups.append([component])
+    if len(groups)!=2:return None
+    posts=[g for g in groups if min(c[0][0] for c in g)<=box['x1']*w and max(c[0][2] for c in g)>=box['x2']*w]
+    if len(posts)!=1:return None
+    other=next(g for g in groups if g is not posts[0])
+    if len(other)!=2:return None
+    (a,ap),(b,bp)=other
+    aw,ah=a[2]-a[0],a[3]-a[1];bw,bh=b[2]-b[0],b[3]-b[1]
+    if not (ah>aw and bh>bw and abs(aw-bw)<=1 and abs(ah-bh)<=1 and max(a[1],b[1])<min(a[3],b[3])):return None
+    def bitmap(bounds,points):
+        z=np.zeros((bounds[3]-bounds[1],bounds[2]-bounds[0]),dtype=np.uint8)
+        for y,x in points:z[y-bounds[1],x-bounds[0]]=255
+        return np.array(Image.fromarray(z).resize((max(aw,bw),max(ah,bh)),Image.Resampling.NEAREST))>0
+    aa,bb=bitmap(a,ap),bitmap(b,bp)
+    if np.count_nonzero(aa!=np.rot90(bb,2))>=np.count_nonzero(aa!=bb):return None
+    repost=dict(x1=min(a[0],b[0])/w,y1=(top+min(a[1],b[1]))/h,x2=max(a[2],b[2])/w,y2=(top+max(a[3],b[3]))/h)
+    return dict(posts=box,reposts=repost,gridTop=measured['top'],region=measured['region'],
+                surface=measured['surface'],threshold=threshold)
+
+
+def _visual_reposts_top(ui,frame,handle,evidence):
+    """Retain only a positively observed selected arrow tab on the same native surface."""
+    if not evidence or evidence.get('handle')!=handle or _header(ui) not in (None,handle) or not _eligible(ui) or not frame:return None
+    region=_study_list_region(ui)
+    if not region or 'grid' not in str(region.get('label','')).lower():return None
+    if evidence.get('selected') and region.get('id')==evidence.get('region') and ui.get('surface')==evidence.get('surface'):
+        if _header(ui) is None:return region['bounds'][1]
+    if _header(ui)!=handle:return None
+    # A selected Posts glyph visibly contradicts selected Reposts.
+    if _observed_selected_grid(ui,frame):return None
+    import numpy as np
+    box=evidence['reposts'];shift=(region['bounds'][1]-evidence['gridTop'])/1000
+    with Image.open(io.BytesIO(frame)) as image:
+        w,h=image.size;ar=np.array(image.convert('L'))
+        top=round((box['y2']+shift)*h);bottom=round(region['bounds'][1]*h/1000)
+        left,right=round(box['x1']*w),round(box['x2']*w);center=(left+right)/2
+    if not 0<=top<bottom<=h:return None
+    # Actual underline sits below the measured arrow glyph, spans its width,
+    # and is not the full-width page divider.
+    for row in ar[top:bottom]:
+        edges=np.flatnonzero(np.diff(np.r_[False,row<=evidence['threshold'],False].astype(np.int8)))
+        if any(a<center<b and right-left<=b-a<w for a,b in zip(edges[::2],edges[1::2])):
+            return region['bounds'][1]
+    return None
+
+
 def _visual_posts_top(ui,frame,handle,evidence):
     if not isinstance(evidence,dict) or evidence.get('handle')!=handle or _header(ui) not in (None,handle):
         return None
@@ -676,8 +765,8 @@ def _readonly_profile_point(ui,frame,binding):
     section=binding.get('section');handle=binding.get('handle')
     if section not in TABS or not re.fullmatch(HANDLE,handle or ''):return None
     if binding.get('kind')=='visual-tab':
-        if section!='posts' or _header(ui)!=handle or not _eligible(ui):return None
-        evidence=binding.get('visualPosts')
+        if section not in ('posts','reposts') or _header(ui)!=handle or not _eligible(ui):return None
+        evidence=binding.get('visualPosts') if section=='posts' else binding.get('visualReposts')
         if not isinstance(evidence,dict) or evidence.get('handle')!=handle:return None
         from android import interaction_proof
         data=evidence.get('point');proof=evidence.get('proof')
@@ -693,7 +782,8 @@ def _readonly_profile_point(ui,frame,binding):
         node=_tab(ui,section)
     elif binding.get('kind')=='tile':
         if _header(ui) not in (None,handle):return None
-        top=_visual_posts_top(ui,frame,handle,binding.get('visualPosts')) if section=='posts' else None
+        top=(_visual_posts_top(ui,frame,handle,binding.get('visualPosts')) if section=='posts' else
+             _visual_reposts_top(ui,frame,handle,binding.get('visualReposts')) if section=='reposts' else None)
         if top is None and not _active(ui,section):return None
         covers={}
         rows=_tiles(ui,frame,section,verified_top=top,covers=covers)
@@ -1466,6 +1556,7 @@ class Browser:
         self.link_attempts=set()
         self.verified_links=set()
         self.visual_posts=None
+        self.visual_reposts=None
 
     def _read(self, *, newer=False, receipt=None, timeout=None):
         """Read controls and JPEG together, never from the separate owner preview."""
@@ -1825,8 +1916,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
 
     def _section_top(self,ui,section,subject):
         if _active(ui,section):return _tab(ui,section)['y']
-        if section!='posts' or not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):return None
-        return _visual_posts_top(ui,self.last_pair[2],subject,self.visual_posts)
+        if section not in ('posts','reposts') or not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):return None
+        return (_visual_posts_top(ui,self.last_pair[2],subject,self.visual_posts) if section=='posts' else
+                _visual_reposts_top(ui,self.last_pair[2],subject,self.visual_reposts))
 
     def _observe_default_posts(self,pair,handle,*,allow_navigation=True):
         ui,frame=pair
@@ -1953,6 +2045,39 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         opened=self._send(fresh[0],'tap',readonly_navigation=binding,**data)
         opened=self._wait(opened,lambda v:_header(v)==handle)
         return self._observe_default_posts(opened,handle,allow_navigation=False)
+
+    def _observe_reposts(self,pair,handle):
+        """Open the measured native Reposts arrow and verify its selected underline."""
+        ui,frame=pair
+        if _header(ui)!=handle:return None
+        if _active(ui,'reposts'):return pair
+        if _visual_reposts_top(ui,frame,handle,self.visual_reposts):return pair
+        measured=_profile_two_tab_strip(ui,frame)
+        if not measured:return None
+        from android import interaction_proof
+        box=measured['reposts'];point=dict(x=round(500*(box['x1']+box['x2'])),y=round(500*(box['y1']+box['y2'])))
+        proof=interaction_proof.create(ui,frame,'tap',point,boxes=[box])
+        if not proof:return None
+        evidence=dict(measured,handle=handle,point=point,proof=proof)
+        binding=dict(kind='visual-tab',handle=handle,section='reposts',visualReposts=evidence)
+        data=_readonly_profile_point(ui,frame,binding)
+        if not data:return None
+        opened=self._send(ui,'tap',readonly_navigation=binding,**data)
+        while True:
+            self.check();ui,frame=opened
+            if ui['package'] not in PACKAGES:raise StudyUnavailable('Android left TikTok while selecting Reposts')
+            _guard(ui)
+            if _header(ui) not in (None,handle):raise StudyUnavailable('Opened a different profile while selecting Reposts')
+            if _active(ui,'reposts'):return opened
+            if _visual_reposts_top(ui,frame,handle,evidence):
+                region=_study_list_region(ui)
+                self.visual_reposts=dict(evidence,selected=True,region=region['id'],surface=ui.get('surface'))
+                return opened
+            if any(re.fullmatch(EMPTY['reposts'],_label(n)) for n in ui['nodes']):
+                # Explicit empty is distinct from an absent tab. Native
+                # selected-tab evidence is still required by ordinary scan.
+                return opened if _active(ui,'reposts') else None
+            opened=self._read(newer=True)
 
     def _following_profile_rows(self,pair):
         """Actual measured two-line following rows, not relationship controls.
@@ -3475,7 +3600,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         # The visually verified default Posts tab has no native selected-tab
         # binding. Use the existing raw paired local proof directly, rather
         # than a named native control that can change when remeasured.
-        if not (section=='posts' and key is not None and self.visual_posts):
+        if not (key is not None and (section=='posts' and self.visual_posts or section=='reposts' and self.visual_reposts)):
             try:return self._tap(ui,node)
             except StudyUnavailable as exc:
                 if not str(exc).startswith('Ambiguous measured navigation target'):raise
@@ -3492,6 +3617,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 resolver=getattr(self,'cover_identities',None)
                 binding.update(cover=covers[id(current[1])].hex(),variation=resolver.variation if resolver else 0.,bounds=node.get('bounds'),point={'x':node['x'],'y':node['y']})
             if section=='posts' and self.visual_posts:binding['visualPosts']=self.visual_posts
+            if section=='reposts' and self.visual_reposts:binding['visualReposts']=self.visual_reposts
         data=_readonly_profile_point(ui,frame,binding)
         if not data:raise StudyUnavailable('Measured '+binding['kind']+' target unavailable')
         return self._send(ui,'tap',readonly_navigation=binding,**data)
@@ -3545,6 +3671,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 else:
                     tab=_tab(ui,section)
                     if tab:return self._wait(self._tap_readonly_profile(pair,handle,section,tab),returned)
+                    if section=='reposts':
+                        selected=self._observe_reposts(pair,handle)
+                        if selected:return selected
                 # Same profile but the requested tab still needs actual
                 # observation; do not press Back out of the profile.
                 pair=self._read(newer=True)
@@ -3685,8 +3814,23 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if visual:pair=visual
             else:
                 tab=_tab(ui,section)
-                if not tab:raise StudyUnavailable('No measured '+section+' profile tab; visibility unverified')
-                pair=self._wait(self._tap_readonly_profile(pair,handle,section,tab),lambda v:_active(v,section))
+                if not tab and section=='likes':
+                    measured=_profile_two_tab_strip(ui,pair[1])
+                    if measured and _header(ui)==handle:
+                        # Real full tab strip exposes Posts and Reposts only.
+                        # This is unavailable, not a private/empty assertion.
+                        self.section_coverage_evidence=dict(kind='visible-tab-unavailable',subject=handle,
+                            section='likes',visibleTabs=['posts','reposts'],frameSequence=ui['frameSequence'],
+                            capturedAt=ui.get('capturedAt'),region=measured['region'],
+                            window=(ui.get('focusWindow') or {}).get('windowId'))
+                        raise Unavailable('Likes tab not exposed in the actual profile')
+                if not tab and section=='reposts':
+                    visual=self._observe_reposts(pair,handle)
+                    if visual:pair=visual
+                    else:raise StudyUnavailable('No measured reposts profile tab; visibility unverified')
+                elif tab:
+                    pair=self._wait(self._tap_readonly_profile(pair,handle,section,tab),lambda v:_active(v,section))
+                else:raise StudyUnavailable('No measured '+section+' profile tab; visibility unverified')
         incomplete = False
         for page, (key,node,followed) in self._pages(pair, section, subject=handle, known=known):
             if section=='following' and followed and node.get('_unavailableContact'):

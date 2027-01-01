@@ -39,6 +39,29 @@ class Watcher(unittest.TestCase):
    self.assertFalse(w.final_tail_proof(p,mode,2))
    s.set_coverage('sample','posts','complete',['missing'])
    self.assertFalse(w.final_tail_proof(p,mode,1))
+ def test_unavailable_is_exact_terminal_coverage_not_private(self):
+  import sqlite3
+  from tiktok_study_prepared import PreparedStore
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d);(p/'quinn-config').mkdir();s=PreparedStore(p)
+   with sqlite3.connect(p/'room.sqlite') as db:
+    db.executescript("CREATE TABLE tiktok_study_items(handle,section,item);CREATE TABLE tiktok_study_requests(handle,added);CREATE TABLE tiktok_study_scans(handle,section,status,finished);")
+    db.execute("INSERT INTO tiktok_study_requests VALUES('sample',1)")
+   s.put('sample','reposts',{'key':'one'},None)
+   sections=dict(posts='complete',following='complete',likes='unavailable',reposts='complete')
+   for section in ('posts','following','reposts'):s.set_coverage('sample',section,'complete',['one'] if section=='reposts' else [])
+   mode={'enabled':True,'threshold':30,'finalBatch':'resume','burst':'a'*32}
+   receipt={'schema':1,'handle':'sample','night':'night','nominationAdded':1,'sections':sections,'completedAt':2,'burst':mode['burst']}
+   (p/'quinn-config/study-producer-complete.json').write_text(json.dumps(receipt))
+   self.assertFalse(w.final_tail_proof(p,mode,1))
+   s.set_coverage('sample','likes','private',[])
+   self.assertFalse(w.final_tail_proof(p,mode,1))
+   s.set_coverage('sample','likes','unavailable',[],evidence={'kind':'visible-tab-unavailable','subject':'sample','section':'likes'})
+   self.assertTrue(w.final_tail_proof(p,mode,1))
+   s.clear_coverage('sample','likes')
+   self.assertFalse(w.final_tail_proof(p,mode,1))
+   with sqlite3.connect(p/'room.sqlite') as db:db.execute("INSERT INTO tiktok_study_scans VALUES('sample','likes','unavailable',3)")
+   self.assertTrue(w.final_tail_proof(p,mode,1))
  def test_running_missing_ready_requalifies_independent_of_activity(self):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d); (p/'quinn-config').mkdir(); path=p/'run';path.mkdir()

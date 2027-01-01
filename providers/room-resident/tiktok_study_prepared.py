@@ -102,7 +102,7 @@ class PreparedStore:
         p=self._path(_id(handle,section,"coverage"),"coverage")
         try:
             row=json.loads(p.read_bytes())
-            if (row.get("handle")!=handle or row.get("section")!=section or row.get("status") not in ("complete","private")
+            if (row.get("handle")!=handle or row.get("section")!=section or row.get("status") not in ("complete","private","unavailable")
                     or not isinstance(row.get("keys"),list) or any(not isinstance(x,str) for x in row["keys"])):
                 return None
             return row

@@ -188,7 +188,7 @@ def clear_producer_complete(data):
 
 def publish_producer_complete(data, handle, night, nomination_added, sections):
     if set(sections)!={"posts","likes","reposts","following"} or any(
-            status not in ("complete","private") for status in sections.values()):
+            status not in ("complete","private","unavailable") for status in sections.values()):
         raise ValueError("Producer has not completed all intended profile sections")
     path=producer_complete_path(data)
     if not path.parent.exists():

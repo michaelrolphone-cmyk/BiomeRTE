@@ -27,7 +27,7 @@ def final_tail_proof(data,mode,queued):
     if not isinstance(receipt,dict) or receipt.get("schema")!=1 or receipt.get("burst")!=mode.get("burst"):return False
     if not isinstance(receipt.get("handle"),str) or not receipt["handle"] or not isinstance(receipt.get("night"),str):return False
     status=receipt.get("sections")
-    if not isinstance(status,dict) or set(status)!={"posts","likes","reposts","following"} or any(x not in ("complete","private") for x in status.values()):return False
+    if not isinstance(status,dict) or set(status)!={"posts","likes","reposts","following"} or any(x not in ("complete","private","unavailable") for x in status.values()):return False
     finished=receipt.get("completedAt")
     if type(finished) not in (int,float) or not math.isfinite(finished) or finished<=0:return False
     conn=sqlite3.connect((Path(data)/"room.sqlite").resolve().as_uri()+"?mode=ro",uri=True)
