@@ -17,9 +17,9 @@ from urllib.error import HTTPError
 WRITER = "TikTok study · Qwen"
 SECTIONS = {
     "posts": ("Posted video", ("expression", "topics")),
-    "likes": ("Liked video", ("interests",)),
-    "reposts": ("Reposted video", ("topics",)),
     "following": ("Followed profile", ("connections",)),
+    "likes": ("Liked post", ("interests",)),
+    "reposts": ("Reposted post", ("topics",)),
 }
 FIELDS = {
     "expression": "How the creator expresses themselves through format, tone or technique",
@@ -831,8 +831,41 @@ def _interpret_whole_text(service,check,config,label,rows):
     return study(rows) if rows else ([],[])
 
 
+def _analyze_profile_or_thumbnail(service,handle,section,item,check):
+    """One concise semantic pass over the actual lightweight owner scope."""
+    import brain
+    label,fields=SECTIONS[section]
+    profile=section=="following"
+    schema=_object({k:dict(type="string") for k in ("description",*fields)})
+    if profile:
+        guide=RULES+"""
+Read the followed account's actual profile header, bio, displayed creator identity and descriptive metadata only. Describe that profile and the types of communities or interests suggested by its stated focus. Do not interpret or inspect its videos, post thumbnails or other content. Retain meaningful profile details, not app controls or generic navigation labels."""
+    else:
+        guide=RULES+"""
+This is a cursory scan of a liked or reposted post, not a watched video. Interpret its actual thumbnail and displayed title/caption, specific meaningful hashtags, track/artist credit and other meaningful authored metadata. Describe what the thumbnail and text communicate and the interests or topics they suggest. Do not invent actions, full-video content, heard speech or unseen context. Do not narrate interface controls or counters."""
+    data=dict(source=label,interpret={k:FIELDS[k] for k in fields},
+              nativeMetadata=item.get("text"),visibleMetadataText=item.get("metadataOCR",[]))
+    if item.get("followed"):data["profile"]=item["followed"]
+    if item.get("mediaLabels"):data["displayedSoundOrEffect"]=item["mediaLabels"]
+    frames=item.get("frames") or []
+    if section=="following" and item.get("studyScope")!="profile":
+        # Legacy prepared profile screenshot may include a post grid.
+        # Its native header metadata is sufficient; don't inspect posts.
+        frames=[]
+    elif section in ("likes","reposts") and item.get("studyScope")!="thumbnail":
+        # A legacy fully recorded item is no longer the owner's requested
+        # scope. Use its actual opening metadata, not full captured content.
+        frames=[]
+    check()
+    answer=_ask(service,check,brain.read_config(service.data),guide,data,schema,frames,routine=True)
+    if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
+        raise ValueError("Unexpected lightweight study response fields")
+    return semantic_analysis(answer)
+
+
 def analyze(service, handle, section, item, check):
     """Study all sampled frames, retaining evidence through actual context/output retries."""
+    if section!="posts":return _analyze_profile_or_thumbnail(service,handle,section,item,check)
     import brain
     label, fields = SECTIONS[section]
     frames = item["frames"]
