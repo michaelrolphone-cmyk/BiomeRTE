@@ -230,6 +230,11 @@ class Study:
         import tiktok_study_android as android
         if not isinstance(browser,android.Browser) or not isinstance(exc,android.StudyUnavailable):
             return False
+        # A measured stale-navigation rejection is retryable only if the
+        # actual native receipt proves input never started. Recover through
+        # the exact profile/section route, never replay a stale coordinate.
+        stale_navigation=getattr(exc,"navigation_reobserve",False)
+        if stale_navigation and not getattr(exc,"before_dispatch",False):return False
         def observe():
             self.check_phone()
             try:ui,frame=browser._read(newer=True)
@@ -237,7 +242,7 @@ class Study:
             if ui.get("package") not in android.PACKAGES or not android._eligible(ui):
                 return None
             header=android._header(ui)
-            if header not in (None,handle):return None
+            if header not in (None,handle) and not stale_navigation:return None
             # A real returned mid-scroll grid does not display the full
             # account statistics that _header uses at the upper endpoint.
             # The retry only reopens the requested profile through its
@@ -246,7 +251,7 @@ class Study:
             bound=(section in android.TABS and browser._section_top(ui,section,handle) is not None)
             grid=android._active(ui,section) or (section=="posts" and android._observed_selected_grid(ui,frame))
             pending=any(k[:2]==(handle,section) for k in getattr(self.service,"tiktok_study_pending_capture",{}))
-            if not (header==handle and grid or bound or pending and (grid or android._movie(ui) or browser._comments_panel(ui))):return None
+            if not (header==handle and grid or bound or pending and (grid or android._movie(ui) or browser._comments_panel(ui)) or stale_navigation):return None
             region=android._study_list_region(ui) or {}
             focus=ui.get("focusWindow") or {}
             signature=(str(exc),ui.get("package"),ui.get("view"),ui.get("surface"),

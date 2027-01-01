@@ -140,7 +140,7 @@ def dispatch(world, now, frame):
     return dev.dispatch(ticket)
 
 
-def acknowledge(world, uid, ok, error=None):
+def acknowledge(world, uid, ok, error=None, *, not_started=False):
     """Consume late or repeated study receipts without touching any daytime input."""
     if not re.fullmatch(r'study-[a-f0-9]{32}', uid):
         return False
@@ -148,7 +148,9 @@ def acknowledge(world, uid, ok, error=None):
     if ticket and ticket['id'] == uid and ticket.get('issued'):
         first='ok' not in ticket
         ticket.setdefault('ok', ok)
-        if first and not ok and error:ticket['error']=str(error)[:180]
+        if first and not ok:
+            if error:ticket['error']=str(error)[:180]
+            ticket['notStarted']=not_started is True
         if first and ticket.get('ownerFollow'):
             world.db.execute("""UPDATE tiktok_study_follow_requests SET status=?
                                 WHERE operation=? AND status='issued'""",
@@ -1534,12 +1536,23 @@ class Browser:
                     if 'ok' in ticket:
                         if not ticket['ok']:
                             reason=ticket.get('error') or 'Android declined study navigation'
-                            if reason in ('Android focused surface or coordinate mapping changed','Screen changed, inspect it again','Android focused window changed','Android focused modal mapping changed','Observed native modal no longer available','Android modal controls changed','Android observed modal label changed'):
+                            # World admission is not native dispatch. The
+                            # actual physical receipt explicitly attests
+                            # inputStarted=False, with uncertainty excluded.
+                            before_dispatch=(not ticket.get('issued') or ticket.get('notStarted') is True)
+                            stale_navigation=(reason in ('Android focused surface or coordinate mapping changed','Screen changed, inspect it again','Android focused window changed','Android focused modal mapping changed','Observed native modal no longer available','Android modal controls changed','Android observed modal label changed')
+                                or any(reason==prefix or reason.startswith(prefix+':') for prefix in (
+                                    'Observed Android navigation target changed; reobserve',
+                                    'Measured Android navigation target changed; reobserve',
+                                    'Measured read-only profile navigation changed; reobserve',
+                                    'Verified TikTok search editor changed')))
+                            if stale_navigation:
                                 exc=StudyUnavailable('Measured Android navigation target changed; reobserve: '+reason)
-                                exc.before_dispatch=not ticket.get('issued')
+                                exc.before_dispatch=before_dispatch
+                                exc.navigation_reobserve=not owner_follow
                                 raise exc
                             exc=StudyUnavailable(reason)
-                            exc.before_dispatch=not ticket.get('issued')
+                            exc.before_dispatch=before_dispatch
                             raise exc
                         break
                     ready = self.service.phone_ready
