@@ -2262,10 +2262,26 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 home=self._navigation_tab(ui,('home',),(0,820,320,1000))
                 if home:ui,_=home
             if not _search_field(ui):
-                button=_search_button(ui)
-                search_pair=self._tap(ui,button) if button else self._navigation_tab(ui,('search','search tiktok'),(0,0,1000,230))
-                if not search_pair:raise StudyUnavailable('Visible TikTok Search control unavailable')
-                ui,_=self._wait(search_pair,_search_field,search=True)
+                # A native Search transition can land on a suggestion
+                # destination rather than the editable search surface.
+                # Reobserve the actual new window's Search control, not
+                # an old tap or an indefinitely waiting unrelated screen.
+                attempted=set()
+                while not _search_field(ui):
+                    self.check()
+                    _guard(ui,search=True)
+                    window=(ui.get('focusWindow') or {}).get('windowId')
+                    button=_search_button(ui)
+                    location=(window, tuple(button.get('bounds') or ()) if button else None)
+                    if location not in attempted:
+                        search_pair=self._tap(ui,button,search=True) if button else self._navigation_tab(ui,('search','search tiktok'),(0,0,1000,230))
+                        if not search_pair:raise StudyUnavailable('Visible TikTok Search control unavailable')
+                        attempted.add(location)
+                    else:
+                        search_pair=self._read(newer=True)
+                    ui,_=search_pair
+                    if ui['package'] not in PACKAGES:
+                        raise StudyUnavailable('Android left TikTok while opening Search')
         field = _search_field(ui)
         if not field.get('focused'):
             ui, _ = self._wait(self._tap(ui, field, search=True),
