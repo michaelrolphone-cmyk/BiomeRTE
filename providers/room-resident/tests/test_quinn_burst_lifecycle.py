@@ -1,0 +1,15 @@
+import unittest
+from quinn_burst_lifecycle import desired_for
+class Tests(unittest.TestCase):
+ def test_idle_drain_and_hysteresis(self):
+  m={"enabled":True,"threshold":30}
+  self.assertEqual(desired_for(m,0,False,"running"),"stopped")
+  self.assertIsNone(desired_for(m,0,True,"running"))
+  self.assertIsNone(desired_for(m,29,False,"stopped"))
+  self.assertEqual(desired_for(m,30,False,"stopped"),"running")
+  self.assertIsNone(desired_for(m,1,False,"running"))
+  self.assertEqual(desired_for({"enabled":False},31,False,"running"),"stopped")
+  self.assertIsNone(desired_for({"enabled":False},31,True,"running"))
+ def test_invalid(self):
+  with self.assertRaises(ValueError):desired_for({},-1,False,"running")
+if __name__=="__main__":unittest.main()
