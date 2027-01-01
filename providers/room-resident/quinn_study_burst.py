@@ -1,8 +1,9 @@
 """Optional, exact prepared-item Quinn burst over an owner-started SSH tunnel.
 
-The normal local route remains the default. The private burst receipt names
-only already-prepared item keys; it never transfers the cache or changes the
-resident's selected model, lane allocations, Android producer, or schedule.
+The normal local route remains the default. Explicit bulk mode pauses only
+prepared-item consumption between remotely qualified bursts, without moving
+the cache or changing the resident's model, lane allocations, Android producer,
+or schedule.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -28,6 +29,10 @@ def receipt_path(data):
     return Path(data) / "quinn-config" / "study-burst.json"
 
 
+def mode_path(data):
+    return Path(data) / "quinn-config" / "study-burst-mode.json"
+
+
 def _read(path):
     try:
         return json.loads(path.read_text())
@@ -35,52 +40,71 @@ def _read(path):
         return None
 
 
-def _replace(path, expected, updated):
-    # The owner start/stop operation takes the same receipt lock.
-    # A failed cleanup must not turn a committed note into a retry.
+def _atomic(path, value):
+    if value is None:
+        path.unlink(missing_ok=True)
+        return
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".study-burst-")
     try:
-        with (path.parent / "study-burst.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if _read(path) != expected:
-                return
-            if updated is None:
-                path.unlink(missing_ok=True)
-                return
-            fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".study-burst-")
-            try:
-                with os.fdopen(fd, "w") as f:
-                    json.dump(updated, f, separators=(",", ":"))
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(temporary, path)
-            finally:
-                Path(temporary).unlink(missing_ok=True)
-    except OSError:
-        print("Room study burst receipt cleanup unavailable", flush=True)
+        with os.fdopen(fd, "w") as f:
+            json.dump(value, f, separators=(",", ":"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _enabled(mode):
+    return (isinstance(mode, dict) and mode.get("enabled") is True
+            and mode.get("model") == MODEL and mode.get("lease") and mode.get("burst"))
+
+
+def _ready(mode, receipt):
+    return (_enabled(mode) and isinstance(receipt, dict)
+            and receipt.get("burst") == mode.get("burst")
+            and receipt.get("lease") == mode.get("lease")
+            and receipt.get("model") == MODEL
+            and receipt.get("modelSHA256") == MODEL_SHA
+            and receipt.get("projectorSHA256") == PROJECTOR_SHA)
+
+
+def wait_for_ready(data, check, prepared):
+    # Explicit bulk mode leaves the producer independent and the durable
+    # prepared input untouched while the authorized lease is asleep.
+    if not prepared:
+        return
+    while True:
+        check()
+        mode = _read(mode_path(data))
+        if not _enabled(mode) or _ready(mode, _read(receipt_path(data))):
+            return
+        time.sleep(.5)
+
+
+def opt_out(data, expected=None):
+    """Return to the normative local route; never change the resident model."""
+    path = mode_path(data)
+    with (path.parent / "study-burst.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        current = _read(path)
+        if expected is not None and current != expected:
+            return
+        if isinstance(current, dict):
+            _atomic(path, dict(current, enabled=False))
+        _atomic(receipt_path(data), None)
 
 
 @contextmanager
 def prepared_item(data, handle, section, key, prepared):
-    path = receipt_path(data)
-    receipt = _read(path) if prepared else None
-    item = [handle, section, key]
-    if not (isinstance(receipt, dict) and receipt.get("model") == MODEL
-            and receipt.get("modelSHA256") == MODEL_SHA
-            and receipt.get("projectorSHA256") == PROJECTOR_SHA
-            and receipt.get("lease") and item in receipt.get("items", [])):
+    mode = _read(mode_path(data)) if prepared else None
+    receipt = _read(receipt_path(data))
+    if not _ready(mode, receipt):
         yield
         return
-    marker = _receipt.set((path, receipt, item))
+    marker = _receipt.set((Path(data), mode))
     try:
         yield
-    except BaseException:
-        raise
-    else:
-        # The caller has committed the durable note at this point.
-        current = _read(path)
-        if isinstance(current, dict) and current.get("burst") == receipt.get("burst"):
-            remaining = [x for x in current.get("items", []) if x != item]
-            _replace(path, current, dict(current, items=remaining) if remaining else None)
     finally:
         _receipt.reset(marker)
 
@@ -138,10 +162,9 @@ def complete(body, headers):
     selected = _receipt.get()
     if selected is None or body.get("model") != MODEL:
         return brain._complete(body, headers)
-    path, receipt, item = selected
-    current = _read(path)
-    if not (isinstance(current, dict) and current.get("burst") == receipt.get("burst")
-            and item in current.get("items", [])):
+    data, mode = selected
+    receipt = _read(receipt_path(data))
+    if _read(mode_path(data)) != mode or not _ready(mode, receipt):
         return brain._complete(body, headers)
     start = time.monotonic()
     try:
@@ -170,8 +193,9 @@ def complete(body, headers):
         # same consumer. Disable this burst and fall back to the local model;
         # no record is committed until the normal complete analysis returns.
         resident_priority.check()
-        now = _read(path)
-        if isinstance(now, dict) and now.get("burst") == receipt.get("burst"):
-            _replace(path, now, None)
+        try:
+            opt_out(data, expected=mode)
+        except OSError:
+            print("Room study burst opt-out receipt unavailable", flush=True)
         print("Room study burst unavailable; returned to local Quinn", flush=True)
         return brain._complete(body, headers)

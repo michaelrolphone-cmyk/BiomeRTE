@@ -516,10 +516,13 @@ class Study:
                     continue
                 with self.world.lock:
                     retained=self.world.db.execute("SELECT count(*) FROM tiktok_study_items WHERE handle=? AND section=?",(handle,section)).fetchone()[0]
+                import quinn_study_burst
+                if meta is not None:
+                    update(analysisStage="waiting for approved burst")
+                    quinn_study_burst.wait_for_ready(service.data,self.check_analysis,True)
                 update(analysisActive=True,analysisStartedAt=time.time(),analysisSection=section)
                 self.status("analyzing",friend=position,section=section,retained=retained)
                 try:
-                    import quinn_study_burst
                     with quinn_study_burst.prepared_item(service.data,handle,section,item['key'],meta is not None):
                         self.retain(handle,section,item,identity)
                 except Interrupted:raise
