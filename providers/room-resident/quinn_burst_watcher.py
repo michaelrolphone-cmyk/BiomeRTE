@@ -94,7 +94,7 @@ def run(data,path):
             try:
                 state=pulse(data,path)
                 atomic_json(path/"cycle-watcher.json",dict(pid=os.getpid(),at=time.time(),state=state))
-                if state in ("disabled","terminal","different-lease"):return
+                if state in ("terminal","different-lease"):return
             except (OSError,ValueError,sqlite3.Error) as error:
                 # No speculative provider operation on unavailable observations.
                 atomic_json(path/"cycle-watcher.json",dict(pid=os.getpid(),at=time.time(),state="observation-delayed",errorType=type(error).__name__))

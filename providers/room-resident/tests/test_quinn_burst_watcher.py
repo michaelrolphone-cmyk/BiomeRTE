@@ -20,4 +20,10 @@ class Watcher(unittest.TestCase):
     self.assertFalse(ready.exists());return 'stopping'
    with patch.object(w.vast,'shared_stop_fact',return_value=None),patch.object(w,'queued_count',return_value=0),patch.object(w,'activity',return_value=False),patch.object(w,'close_tunnel'),patch.object(w,'reconcile',side_effect=verify):
     self.assertEqual(w.pulse(p,path),'stopping')
+ def test_disabled_is_dormant_until_terminal(self):
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d); path=p/'run'; path.mkdir()
+   with patch.object(w,'pulse',side_effect=['disabled','disabled','terminal']) as pulse,patch.object(w.time,'sleep'):
+    w.run(p,path)
+    self.assertEqual(pulse.call_count,3)
 if __name__=='__main__':unittest.main()
