@@ -1,0 +1,102 @@
+"""Owner-selected prepared-study lease cycling; no creation or destruction.
+The retained lease guardian remains independent and enforces the budget floor.
+"""
+from pathlib import Path
+import fcntl,json,os,sqlite3,sys,time,urllib.request
+import quinn_study_burst as burst
+from quinn_burst_lifecycle import reconcile,desired_for
+from quinn_burst_remote import ensure_ready,close_tunnel,_api
+from tiktok_study_prepared import PreparedStore
+from mflux_jobs import atomic_json
+import vast_compute as vast
+
+def queued_count(data):
+    store=PreparedStore(data)
+    conn=sqlite3.connect((Path(data)/"room.sqlite").resolve().as_uri()+"?mode=ro",uri=True)
+    try:
+        return sum(1 for r in store.records() if not conn.execute(
+          "SELECT 1 FROM tiktok_study_items WHERE handle=? AND section=? AND item=?",
+          (r["handle"],r["section"],r["key"])).fetchone())
+    finally:conn.close()
+
+def activity(data):
+    data=Path(data)
+    req=urllib.request.Request("http://127.0.0.1:18765/api/state",headers={
+        "Authorization":"Bearer "+(data/"owner.token").read_text().strip()})
+    with urllib.request.urlopen(req,timeout=8) as f:state=json.load(f)
+    study=state.get("sleep",{}).get("tiktokStudy",{})
+    pipeline=study.get("pipeline")
+    if not isinstance(pipeline,dict) or type(pipeline.get("analysisActive")) is not bool:
+        # No active pipeline is a valid idle receipt only if the study says so.
+        if study.get("phase") in ("idle","done","complete","completed"):return False
+        raise ValueError("Study analysis activity unavailable")
+    return pipeline["analysisActive"]
+
+def pulse(data,path):
+    data=Path(data);path=Path(path)
+    mode_path=burst.mode_path(data);ready_path=burst.receipt_path(data)
+    mode=burst._read(mode_path)
+    if not isinstance(mode,dict):return "waiting-mode"
+    row=json.loads((path/"vast-lease.json").read_text())
+    if mode.get("lease")!=row["id"]:return "different-lease"
+    if row.get("state")!="active" or (path/"vast-budget-stop.json").exists() or vast.shared_stop_fact(vast.Settings(data)):
+        burst.opt_out(data,expected=mode);close_tunnel(data,mode);return "terminal"
+    # Avoid cloud polls and holding the admission lock during normal warm work.
+    queued=queued_count(data)
+    local_state=row.get("computeState")
+    command=(path/"compute-control.json").exists()
+    ready=burst._read(ready_path)
+    if mode.get("enabled") and local_state=="running" and not command and queued>0 and burst._ready(mode,ready):
+        return "running"
+    if mode.get("enabled") and local_state=="stopped" and not command and queued<mode["threshold"]:
+        return "stopped"
+    if not mode.get("enabled") and local_state=="stopped" and not command:
+        close_tunnel(data,mode);return "disabled"
+    # Check actual room state before stopping. A prepared .meta remains
+    # retained through actual analysis until durable commit/removal.
+    active=activity(data)
+    if active and not mode.get("enabled"):
+        # Opt-out prevents new remote admissions. If the exact owned tunnel
+        # still reports every slot idle, local work need not hold compute.
+        try:
+            slots=_api("/slots")
+            if isinstance(slots,list) and slots and all(type(s.get("is_processing")) is bool and not s["is_processing"] for s in slots):
+                active=False
+        except (OSError,ValueError,TypeError):pass
+    with (mode_path.parent/"study-burst.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        if burst._read(mode_path)!=mode:return "mode-changed"
+        queued=queued_count(data)
+        desired=desired_for(mode,queued,active,local_state)
+        if desired=="stopped" and local_state!="stopped":
+            ready_path.unlink(missing_ok=True)
+    # Cloud I/O is deliberately outside study-burst.lock. The consumer can
+    # observe immediate owner opt-out; mode is rechecked by lifecycle.
+    if desired=="stopped" and not active:
+        close_tunnel(data,mode)
+    if not active or command:
+        state=reconcile(data,path,mode,queued,active)
+    else:return "analysis-active"
+    if state=="blocked":
+        burst.opt_out(data,expected=mode);close_tunnel(data,mode);return "blocked"
+    if state=="running" and mode.get("enabled") and queued>0 and not burst._ready(mode,burst._read(ready_path)):
+        try:return ensure_ready(data,path,mode)
+        except Exception:
+            # Known failed preparation returns prepared work to the Mac.
+            burst.opt_out(data,expected=mode);close_tunnel(data,mode);return "service-failed"
+    return state
+
+def run(data,path):
+    data=Path(data);path=Path(path)
+    with (path/"cycle-watcher.lock").open("a+") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        while True:
+            try:
+                state=pulse(data,path)
+                atomic_json(path/"cycle-watcher.json",dict(pid=os.getpid(),at=time.time(),state=state))
+                if state in ("disabled","terminal","different-lease"):return
+            except (OSError,ValueError,sqlite3.Error) as error:
+                # No speculative provider operation on unavailable observations.
+                atomic_json(path/"cycle-watcher.json",dict(pid=os.getpid(),at=time.time(),state="observation-delayed",errorType=type(error).__name__))
+            time.sleep(5)
+if __name__=="__main__":run(Path(sys.argv[1]),Path(sys.argv[2]))

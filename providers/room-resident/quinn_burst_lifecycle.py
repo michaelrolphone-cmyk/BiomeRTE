@@ -58,8 +58,8 @@ def desired_for(mode, queued, analysis_active, state):
     return None
 
 def reconcile(data,path,mode,queued,analysis_active):
-    """Caller owns study-burst.lock and has read current queue and mode within it.
-    The ready receipt is invalidated BEFORE requesting a stop. Return state
+    """Caller snapshots mode/queue and invalidates readiness under study-burst.lock.
+    Provider I/O deliberately runs outside that owner-facing lock. Return state
     only after exact provider reconciliation. Same command is never replayed.
     """
     path=Path(path);data=Path(data);lease=vast.Lease(vast.Settings(data),path)
@@ -106,7 +106,10 @@ def reconcile(data,path,mode,queued,analysis_active):
         if row.get("computeState")!=state:save_compute_state(lease,inst,state)
         desired=desired_for(mode,queued,analysis_active,state)
         if desired is None or desired==state:return state
-        (data/"quinn-config"/"study-burst.json").unlink(missing_ok=True)
+        live_mode=_read(data/"quinn-config"/"study-burst-mode.json")
+        if live_mode!=mode:return "mode-changed"
+        if (data/"quinn-config"/"study-burst.json").exists():
+            return "ready-receipt-present"
         request=dict(schema=1,id=uuid.uuid4().hex,instanceId=row["id"],desired=desired,requestedAt=time.time())
         atomic_json(path/"compute-control.json",request)
         change_compute(lease,path,request,inst,lambda:_check(lease))
