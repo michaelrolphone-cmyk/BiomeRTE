@@ -536,8 +536,40 @@ def _measured_study_scroll(ui,region,point):
     return binding if scroll_regions.resolve(ui,binding) else None
 
 
-def _study_scroll_step(region,top,rows,limit=None):
+def _following_row_pitch(rows):
+    """Measure actual native list card spacing, not the username glyph height."""
+    from statistics import median
+    centers=sorted({node['y'] for _,node,_ in rows if isinstance(node.get('y'),(int,float))})
+    spacing=[b-a for a,b in zip(centers,centers[1:]) if b>a]
+    return median(spacing) if spacing else None
+
+
+def _following_row_progress(before,after,*,reverse=False):
+    """Actual shared row displacement, independent of minor OCR-box jitter.
+
+    No common row is a coverage gap handled by the existing anchor recovery,
+    rather than evidence of a motionless viewport.
+    """
+    from statistics import median
+    old={key:node for key,node,_ in before if key}
+    new={key:node for key,node,_ in after if key}
+    shared=set(old)&set(new)
+    if not shared:return bool(old or new)
+    pitches=[p for p in (_following_row_pitch(before),_following_row_pitch(after)) if p]
+    if not pitches:
+        return [(k,n['y']) for k,n,_ in before]!=[(k,n['y']) for k,n,_ in after]
+    # A full row displacement, allowing for the actual measured text box
+    # extent, is useful progress. Tiny OCR center differences are not.
+    extent=[n['bounds'][3]-n['bounds'][1] for n in (*old.values(),*new.values()) if n.get('bounds')]
+    pitch=min(pitches)
+    text_extent=median(extent) if extent else 0
+    movement=median((new[k]['y']-old[k]['y'] if reverse else old[k]['y']-new[k]['y']) for k in shared)
+    return movement>=max(0,pitch-text_extent) and movement>0
+
+
+def _study_scroll_step(region,top,rows,limit=None,*,row_pitch=None,forward=False):
     """Keep measured complete interior items available to overlap."""
+    import math
     l,t,r,b=region.get('bounds',(0,top,1000,920))
     t=max(t,top)
     span=b-t
@@ -547,8 +579,13 @@ def _study_scroll_step(region,top,rows,limit=None):
         box=node.get('bounds')
         if key and box and t<box[1]<box[3]<b:
             complete.append(box[3]-box[1])
-    step=max(1,span-max(complete,default=0))
-    if limit is not None:step=min(step,limit)
+    reserve=max(max(complete,default=0),math.ceil(row_pitch) if row_pitch else 0)
+    maximum=max(1,span-reserve)
+    step=maximum if limit is None else min(maximum,limit)
+    if row_pitch and forward:
+        # A recovered overlap must not shrink the next forward gesture to a
+        # sub-row tap. The floor is the measured current row spacing.
+        step=max(step,min(maximum,math.ceil(row_pitch)))
     return (l+r)//2,(t+b)//2,step
 
 
@@ -2023,7 +2060,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             ui=snapshot[0]
             top=self._section_top(ui,section,subject) if section in TABS else _tab(ui,'friends' if mutual and _active(ui,'friends') else section)['y']
             if top is None:raise StudyUnavailable('Current selected profile tab evidence unavailable')
-            x,y,step=_study_scroll_step(_study_list_region(ui),top,rows,limit)
+            pitch=_following_row_pitch(rows) if section=='following' and subject is not None and not mutual else None
+            x,y,step=_study_scroll_step(_study_list_region(ui),top,rows,limit,row_pitch=pitch,forward=not reverse)
             half=step//2
             start,end=(y-half,y+step-half) if reverse else (y+step-half,y-half)
             point=dict(x=x,y=start,x2=x,y2=end)
@@ -2153,11 +2191,15 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             prior=anchor(current_rows)
             pair,step=advance(pair,current_rows,limit=scroll_limit)
             pair,after=observed(pair)
-            if previous==[(k,n['y']) for k,n,_ in after]:
+            measured_following=section=='following' and subject is not None and not mutual
+            no_progress=(not _following_row_progress(current_rows,after) if measured_following else
+                         previous==[(k,n['y']) for k,n,_ in after])
+            if no_progress:
                 # Re-observe the actual available scroll extent; a larger
                 # native swipe is a different operation, never a fake end.
                 region=_study_list_region(pair[0]);bounds=region.get('bounds')
-                if bounds and forward:
+                if bounds and forward and (not measured_following or
+                        set(region.get('nativeActions',())).intersection(('forward','down'))):
                     left,top,right,bottom=bounds
                     if bottom>top:
                         x=(left+right)//2
@@ -2165,6 +2207,11 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         pair=self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point)
                         pair=self._wait(pair,active)
                         pair,after=observed(pair)
+                        if measured_following:
+                            # Reverse overlap recovery must use the actual
+                            # larger dispatched extent, not the stalled
+                            # smaller command's displacement.
+                            step=abs(point['y']-point['y2'])
 
             if prior.intersection(anchor(after)):
                 continue
