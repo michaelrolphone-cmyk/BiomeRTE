@@ -2031,7 +2031,20 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             rows = entries(pair)
             keys = [row[0] for row in rows if row[0]]
             if not keys:
+                if section=='following' and subject is not None and not mutual:
+                    region=_study_list_region(ui)
+                    forward=set((region or {}).get('nativeActions',())).intersection(('forward','down'))
+                    if region is None or forward:
+                        # Selected Following can precede RecyclerView rows
+                        # becoming accessible/visible. The current native
+                        # region still offers more content; wait for a real
+                        # newer paired observation, not a false empty/end.
+                        self._study_operation('waiting for measured Following rows')
+                        pair=self._read(newer=True)
+                        continue
                 raise StudyUnavailable('No identifiable list entries or explicit empty marker')
+            if section=='following' and subject is not None and not mutual:
+                self._study_operation('reading followed profile list')
             # A legacy bridge may have truncated actual measured controls.
             # The new complete native hierarchy is not bounded by model
             # projection size; duplicate/unidentified tiles still are gaps.
