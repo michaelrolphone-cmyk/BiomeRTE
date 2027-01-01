@@ -952,7 +952,10 @@ class _Playback:
         if not self.frames:return []
         check=check or (lambda:None)
         n=len(self.frames)
-        if n<3:return list(self.frames)
+        if n<3:
+            found=_keyframe_text_observations(self.frames,controls_by_time or {},check)
+            self.selected_ocr={stamp:sorted(text) for (stamp,_),text in zip(self.frames,found)}
+            return list(self.frames)
         # Coarse full-frame color distributions ignore the position of a
         # moving subject; spatial medians additionally distinguish a major
         # framing/layout change with similar colors. Downsampling is for
@@ -1082,6 +1085,7 @@ class _Playback:
                 i=max(remaining,key=lambda i:(score.get(i,0),min(abs(i-j) for j in kept),-i))
                 kept.add(i)
             chosen=kept
+        self.selected_ocr={self.frames[i][0]:sorted(found[i]) for i in sorted(chosen)}
         return [self.frames[i] for i in sorted(chosen)]
 
 
@@ -1921,6 +1925,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     captions=[dict(frame=i,text=visible[t]) for i,(t,_) in enumerate(playback.frames) if t in visible]
                     return ui, dict(key=key, text=text, frames=[_url(jpeg) for _,jpeg in playback.frames],
                                     visibleTextSamples=captions,
+                                    ocrSamples=[dict(frame=i,text=getattr(playback,"selected_ocr",{}).get(t,[])) for i,(t,_) in enumerate(playback.frames)],
                                     mediaLabels=list(dict.fromkeys(label for values in media.values() for label in values)),
                                     audio=dict(status='unavailable',reason='no paired digital speech source'),
                                     _audioCapture=received,audioIdentity=audio_id,audioClipEnd=playback.last,

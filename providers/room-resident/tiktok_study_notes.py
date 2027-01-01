@@ -199,29 +199,9 @@ Do not reproduce song lyrics. Do not describe app controls or interface text as 
         # use local OCR of the full paired image for actual readable labels.
         return pages[i].get("nodes") or [dict(label=x) for x in pages[i].get("text",[])]
     def read_ocr(i):
-        if i in ocr_cache:return ocr_cache[i]
-        import tempfile,base64,subprocess
-        from pathlib import Path
-        swift=r'''
-import Foundation
-import Vision
-let r=VNRecognizeTextRequest()
-try VNImageRequestHandler(url:URL(fileURLWithPath:CommandLine.arguments[1])).perform([r])
-var rows:[[String:Any]]=[]
-for o in r.results ?? [] {
- if let text=o.topCandidates(1).first?.string {
-  let b=o.boundingBox
-  rows.append(["label":text,"x":Int(b.midX*1000),"y":Int((1-b.midY)*1000)])
- }
-}
-print(String(data:try JSONSerialization.data(withJSONObject:rows),encoding:.utf8)!)
-'''
-        try:
-            with tempfile.TemporaryDirectory() as directory:
-                p=Path(directory)/"view.jpg";p.write_bytes(base64.b64decode(pages[i]["frame"].split(",",1)[1]))
-                done=subprocess.run(["/usr/bin/swift","-e",swift,str(p)],capture_output=True,text=True)
-                ocr_cache[i]=json.loads(done.stdout) if done.returncode==0 else []
-        except (OSError,ValueError):ocr_cache[i]=[]
+        if i not in ocr_cache:
+            cached=pages[i].get("ocrNodes")
+            ocr_cache[i]=cached if isinstance(cached,list) else _comment_ocr(pages[i])
         return ocr_cache[i]
     def matches(nodes,text):
         value=norm(text)
@@ -373,6 +353,49 @@ def _interpret_speech(service,check,config,fields,audio,segments):
         check()
     return audio
 
+
+def _comment_ocr(page):
+    import tempfile,base64,subprocess
+    from pathlib import Path
+    swift=r'''
+import Foundation
+import Vision
+let r=VNRecognizeTextRequest()
+try VNImageRequestHandler(url:URL(fileURLWithPath:CommandLine.arguments[1])).perform([r])
+var rows:[[String:Any]]=[]
+for o in r.results ?? [] {
+ if let text=o.topCandidates(1).first?.string {
+  let b=o.boundingBox
+  rows.append(["label":text,"x":Int(b.midX*1000),"y":Int((1-b.midY)*1000)])
+ }
+}
+print(String(data:try JSONSerialization.data(withJSONObject:rows),encoding:.utf8)!)
+'''
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            p=Path(directory)/"view.jpg";p.write_bytes(base64.b64decode(page["frame"].split(",",1)[1]))
+            done=subprocess.run(["/usr/bin/swift","-e",swift,str(p)],capture_output=True,text=True)
+            return json.loads(done.stdout) if done.returncode==0 else []
+    except (OSError,ValueError):return []
+
+def prepare_visual_ocr(item,check):
+    """Local selected-view OCR only; no model request and no semantic note."""
+    import base64
+    import tiktok_study_android as android
+    if "ocrSamples" not in item:
+        frames=[]
+        for i,uri in enumerate(item.get("frames",[])):
+            check()
+            if not isinstance(uri,str) or not uri.startswith(("data:image/jpeg;base64,","data:image/png;base64,")):
+                return
+            frames.append((i,base64.b64decode(uri.split(",",1)[1],validate=True)))
+        found=android._keyframe_text_observations(frames,{},check)
+        item["ocrSamples"]=[dict(frame=i,text=sorted(text)) for i,text in enumerate(found)]
+    for page in item.get("commentFrames") or []:
+        check()
+        if isinstance(page,dict) and "frame" in page and "ocrNodes" not in page:
+            page["ocrNodes"]=_comment_ocr(page)
+
 def analyze(service, handle, section, item, check):
     """Study all sampled frames, retaining evidence through actual context/output retries."""
     import brain
@@ -433,6 +456,8 @@ def analyze(service, handle, section, item, check):
                     sample=native_samples.setdefault(encoded,dict(frames=[],accessibility=visible[i]))
                     sample["frames"].append(i)
             data=dict(context,frameIndices=indices,nativeAccessibilitySamples=list(native_samples.values()))
+            ocr=[x for x in item.get("ocrSamples",[]) if isinstance(x,dict) and x.get("frame") in indices and x.get("text")]
+            if ocr:data["localOCRSamples"]=ocr
             if item.get("text") and _json(item["text"]) not in native_samples:
                 data["nativeOpeningAccessibility"]=item["text"]
             if item.get("mediaLabels"):data["contentRelevantMediaLabels"]=item["mediaLabels"]

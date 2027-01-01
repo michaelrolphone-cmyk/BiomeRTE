@@ -112,6 +112,9 @@ def _change(service, name, add):
         service.tiktok_study_next = None
         active = getattr(service, "tiktok_active_subject", None)
         if not add:
+            from tiktok_study_prepared import PreparedStore
+            data=getattr(service,"data",None)
+            if data is not None:PreparedStore(data).remove_handle(name)
             for key in list(getattr(service,"tiktok_study_ready_capture",{})):
                 if key[1]==name:service.tiktok_study_ready_capture.pop(key,None)
             for key in list(getattr(service,"tiktok_study_pending_capture",{})):

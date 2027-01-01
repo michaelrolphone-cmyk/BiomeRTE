@@ -32,7 +32,7 @@ def clear_history(data, selected=None):
     chosen=set(selection(list(CATEGORIES) if selected is None else selected))
     folder = data / 'Memory'
     controller = data / 'controller'
-    if ('notes' in chosen and folder.is_symlink()) or ('thoughts' in chosen and controller.is_symlink()):
+    if ('notes' in chosen and (folder.is_symlink() or (data / 'tiktok-study-prepared').is_symlink())) or ('thoughts' in chosen and controller.is_symlink()):
         raise ValueError('Unexpected storage link')
     db = sqlite3.connect((data / 'room.sqlite').as_uri() + '?mode=rw', uri=True)
     try:
@@ -101,6 +101,8 @@ def clear_history(data, selected=None):
     finally:
         db.close()
     if 'notes' in chosen:
+        from tiktok_study_prepared import PreparedStore
+        PreparedStore(data).clear()
         for path in [folder / 'Home.md', *folder.glob('Note-*.md')]:
             if path.name == 'Home.md' or re.fullmatch(r'Note-[0-9]{6,}\.md', path.name):
                 path.unlink(missing_ok=True)

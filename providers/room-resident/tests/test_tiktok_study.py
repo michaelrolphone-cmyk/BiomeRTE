@@ -48,7 +48,7 @@ class StudyTests(unittest.TestCase):
                               ui=dict(device="play", physical=False))
         self.w = SimpleNamespace(sleep_start="00:00", sleep_generation=1, device=dev,
                                  s=dict(paused=False), lock=threading.RLock())
-        self.s = SimpleNamespace(world=self.w, epoch=4, stop=threading.Event(), brain={},
+        self.s = SimpleNamespace(data=self.path.parent,world=self.w, epoch=4, stop=threading.Event(), brain={},
                                  model_priority=resident_priority.Priority())
         self.open()
         self.device = Replay()
@@ -88,45 +88,47 @@ class StudyTests(unittest.TestCase):
     def count(self, table="tiktok_study_items"):
         return self.db.execute("SELECT count(*) FROM " + table).fetchone()[0]
 
-    def test_pipeline_overlaps_next_capture_and_preserves_owner_pause(self):
+    def test_pipeline_runs_ahead_and_preserves_prepared_owner_pause(self):
+        from tiktok_study_prepared import PreparedStore
         self.device.content["posts"]=["a","b","c"]
-        first_started=threading.Event();second_captured=threading.Event()
+        first_started=threading.Event();third_captured=threading.Event()
         opened=[]
         def items(handle,section,known):
             for key in self.device.content[section]:
                 if key in known:continue
                 opened.append(key)
-                if key=="b":
-                    self.assertTrue(first_started.wait(2))
-                    second_captured.set()
+                if key=="b":self.assertTrue(first_started.wait(2))
+                if key=="c":third_captured.set()
                 yield dict(key=key,followed="@someone",text="RAW SCREEN",frames=["RAW PHOTO"])
         self.device.items=items
         def analyze(*args):
             key=args[3]["key"]
             if key=="a":
                 first_started.set()
-                self.assertTrue(second_captured.wait(2))
-                self.assertNotIn("c",opened)
+                self.assertTrue(third_captured.wait(2))
                 self.assertTrue(self.s.tiktok_study_status["pipeline"]["overlapObserved"])
-                # Actual ownership change invalidates navigation only, not
-                # the already captured and admitted model call.
                 self.w.s["paused"]=True;self.w.s["pauseTime"]=self.now
                 args[-1]()
             return self.analysis(*args)
         self.analyze.side_effect=analyze
         with self.assertRaises(study.Interrupted):self.job.sweep(self.device)
         self.assertEqual(1,self.count())
-        ready=self.s.tiktok_study_ready_capture
-        self.assertEqual(["b"],list(next(iter(ready.values()))))
+        cache=PreparedStore(self.s.data)
+        rows=cache.records("@alex","posts")
+        self.assertIn("b",[x["key"] for x in rows])
+        self.assertIn("c",[x["key"] for x in rows])
         self.assertFalse(self.s.tiktok_study_phone_owned)
         self.w.s["paused"]=False
+        # New Study instance (ordinary restart) loads the same durable
+        # prepared records, not a new native clip replay.
         self.job=study.Study(self.s,self.night,clock=lambda:self.now)
         self.analyze.side_effect=self.analysis
         self.job.sweep(self.device)
-        self.assertEqual(1,opened.count("b"))
+        self.assertEqual(1,opened.count("b"));self.assertEqual(1,opened.count("c"))
         rows=self.db.execute("SELECT item FROM tiktok_study_items WHERE section='posts' ORDER BY note").fetchall()
         self.assertEqual([("a",),("b",),("c",)],rows)
-        self.assertFalse(self.s.tiktok_study_ready_capture)
+        self.assertFalse(cache.records())
+
     def test_identity_is_per_friend_and_section_and_refresh_inserts_only_new(self):
         self.device.roster.append("@b")
         self.job.sweep(self.device)
@@ -165,7 +167,16 @@ class StudyTests(unittest.TestCase):
         self.device.opened.clear()
         self.device.content["posts"] = ["new","b","a","c"]
         self.job.sweep(self.device)
-        self.assertEqual(["new","b","c"], [k for _,s,k in self.device.opened if s == "posts"])
+        # Previously fully prepared b/c survive wake/restart. A subsequent
+        # verified refresh sees a newly inserted top item without recapture.
+        # If the producer had not yet written completed section coverage
+        # at wake, this resume itself discovers the new top item; otherwise
+        # the next verified refresh discovers it. Never reopen prepared b.
+        self.job.sweep(self.device)
+        reopened=[k for _,s,k in self.device.opened if s=="posts"]
+        self.assertNotIn("b",reopened)
+        self.assertEqual(1,reopened.count("new"))
+        self.assertLessEqual(reopened.count("c"),1)
         self.assertEqual((7,1), (self.count(), self.count("tiktok_study_profiles")))
 
     def test_rollback_after_note_before_progress(self):
