@@ -493,3 +493,27 @@ class ExactParallelOCR(unittest.TestCase):
             observed=study._keyframe_text_observations([(1,a),(2,b),(3,a)],{},lambda:None)
         self.assertEqual(attempts,[2,1])
         self.assertEqual(observed,[{'original'},set(),{'original'}])
+
+    def test_precomputed_exact_frame_reused_and_missing_frame_recognized(self):
+        import json
+        from pathlib import Path
+        a,b=jpeg(10),jpeg(90)
+        ready={a:[dict(text='Earlier observed words',x=10,y=10)]}
+        def spawn(args,**kwargs):
+            self.assertEqual([b],[Path(p).read_bytes() for p in args[4:]])
+            proc=Mock(returncode=0)
+            proc.communicate.return_value=(json.dumps([[dict(text='New text',x=20,y=20)]]),'')
+            return proc
+        with patch('sys.platform','darwin'),patch('subprocess.Popen',side_effect=spawn):
+            self.assertEqual(study._keyframe_text_observations([(3,a),(2,b),(1,a)],{},lambda:None,ready),
+                             [{'earlier observed words'},{'new text'},{'earlier observed words'}])
+
+    def test_streamed_observations_follow_actual_retained_frame_bytes_not_order(self):
+        from types import SimpleNamespace
+        a,b,c=jpeg(10),jpeg(90),jpeg(190)
+        worker=study._PlaybackOCR.__new__(study._PlaybackOCR)
+        worker._proc=Mock();worker._proc.poll.return_value=0
+        worker._writer=Mock();worker._reader=Mock();worker._sealed=True
+        worker._frames={a:0,b:1,c:2};worker._results={0:[dict(text='First')],2:[]}
+        result=worker.finish([(13,c),(12,b),(11,a)],lambda:None)
+        self.assertEqual(result,{c:[],a:[dict(text='First')]})

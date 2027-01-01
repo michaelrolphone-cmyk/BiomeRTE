@@ -792,19 +792,10 @@ def _recurrent_visual_cycle(history):
     return None
 
 
-def _keyframe_text_observations(frames,controls_by_time,check):
-    import tempfile,subprocess,json,sys
-    from pathlib import Path
-    if sys.platform!='darwin':return [set() for _ in frames]
-    swift=r'''
+# Reuse the same full-image Vision request for both batch and streaming OCR.
+_VISION_RECOGNIZE_SWIFT=r'''
 import Foundation
 import Vision
-import Dispatch
-let paths=Array(CommandLine.arguments.dropFirst(2))
-let workers=min(paths.count,max(1,Int(CommandLine.arguments[1]) ?? ProcessInfo.processInfo.activeProcessorCount))
-var result=[[[String:Any]]](repeating: [],count:paths.count)
-var failed=[Int]()
-let lock=NSLock()
 func recognize(_ path:String) -> [[String:Any]]? {
  return autoreleasepool {
   let req=VNRecognizeTextRequest()
@@ -818,6 +809,124 @@ func recognize(_ path:String) -> [[String:Any]]? {
   } catch { return nil }
  }
 }
+'''
+
+
+class _PlaybackOCR:
+    """One process, transient image inputs, exact-frame observations during playback."""
+    _script=_VISION_RECOGNIZE_SWIFT+r'''
+let queue=OperationQueue()
+queue.qualityOfService = .utility
+// Use the system-selected default concurrency, which adapts to other
+// host workloads. Each independent original image has its own handler.
+let lock=NSLock()
+while let input=readLine() {
+ let fields=input.split(separator:"\t",maxSplits:1,omittingEmptySubsequences:false)
+ guard fields.count==2,let index=Int(fields[0]) else {continue}
+ let path=String(fields[1])
+ queue.addOperation {
+  let rows=recognize(path)
+  try? FileManager.default.removeItem(atPath:path)
+  let packet:[String:Any]=["index":index,"rows":rows as Any? ?? NSNull()]
+  if var data=try? JSONSerialization.data(withJSONObject:packet) {
+   data.append(10)
+   lock.lock()
+   FileHandle.standardOutput.write(data)
+   lock.unlock()
+  }
+ }
+}
+queue.waitUntilAllOperationsAreFinished()
+'''
+    def __init__(self):
+        import sys,tempfile,subprocess,queue,threading
+        self._frames={};self._results={};self._pending=queue.Queue()
+        self._stop=threading.Event();self._sealed=False;self._proc=None
+        self._directory=None;self._writer=None;self._reader=None
+        if sys.platform!='darwin':return
+        try:
+            self._directory=tempfile.TemporaryDirectory(prefix='room-playback-ocr-')
+            self._proc=subprocess.Popen(['/usr/bin/swift','-e',self._script],stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,bufsize=1)
+        except OSError:
+            if self._directory:self._directory.cleanup()
+            self._directory=None;return
+        self._writer=threading.Thread(target=self._write,name="TikTok playback OCR input",daemon=True)
+        self._reader=threading.Thread(target=self._read,name="TikTok playback OCR results",daemon=True)
+        self._writer.start();self._reader.start()
+
+    def submit(self,frame):
+        # No disk write or model wait on the handset's observation loop.
+        if self._proc is None or self._sealed or self._proc.poll() is not None:return
+        if frame in self._frames:return
+        index=len(self._frames);self._frames[frame]=index
+        self._pending.put_nowait((index,frame))
+
+    def _write(self):
+        from pathlib import Path
+        try:
+            while not self._stop.is_set():
+                item=self._pending.get()
+                if item is None:break
+                index,frame=item
+                path=Path(self._directory.name)/f'{index}.jpg'
+                path.write_bytes(frame)
+                self._proc.stdin.write(f'{index}\t{path}\n');self._proc.stdin.flush()
+        except (OSError,ValueError):pass
+        finally:
+            try:self._proc.stdin.close()
+            except (OSError,ValueError):pass
+
+    def _read(self):
+        import json
+        try:
+            for line in self._proc.stdout:
+                try:
+                    packet=json.loads(line);index=packet['index'];rows=packet['rows']
+                    if type(index) is int and isinstance(rows,list):self._results[index]=rows
+                except (KeyError,ValueError,TypeError):continue
+        except (OSError,ValueError):pass
+
+    def finish(self,frames,check):
+        if self._proc is None:return {}
+        # Close input only after all observed frames were queued. Any
+        # unfinished, failed or missing image is retried by the exact batch
+        # path, not treated as evidence that it contained no text.
+        if not self._sealed:self._sealed=True;self._pending.put_nowait(None)
+        while self._proc.poll() is None:
+            check()
+            self._reader.join(timeout=.2)
+        self._writer.join();self._reader.join()
+        return {frame:self._results[self._frames[frame]] for _,frame in frames
+                if frame in self._frames and self._frames[frame] in self._results}
+
+    def close(self):
+        self._stop.set()
+        if not self._sealed:self._sealed=True;self._pending.put_nowait(None)
+        if self._proc:
+            if self._proc.poll() is None:
+                self._proc.terminate()
+                try:self._proc.wait(timeout=2)
+                except __import__('subprocess').TimeoutExpired:self._proc.kill();self._proc.wait()
+            if self._writer:self._writer.join()
+            if self._reader:self._reader.join()
+            try:self._proc.stdout.close()
+            except (OSError,ValueError):pass
+        if self._directory:self._directory.cleanup()
+        self._frames.clear();self._results.clear()
+
+
+def _keyframe_text_observations(frames,controls_by_time,check,raw_by_frame=None):
+    import tempfile,subprocess,json,sys
+    from pathlib import Path
+    if sys.platform!='darwin':return [set() for _ in frames]
+    swift=_VISION_RECOGNIZE_SWIFT+r'''
+import Dispatch
+let paths=Array(CommandLine.arguments.dropFirst(2))
+let workers=min(paths.count,max(1,Int(CommandLine.arguments[1]) ?? ProcessInfo.processInfo.activeProcessorCount))
+var result=[[[String:Any]]](repeating: [],count:paths.count)
+var failed=[Int]()
+let lock=NSLock()
 // Every worker has its own Vision request and image handler, and writes
 // into the original index under a lock. Utility QoS leaves interactive
 // work to the host's scheduler rather than enforcing a frame limit.
@@ -838,6 +947,7 @@ if workers>0 {
 for i in failed {result[i]=recognize(paths[i]) ?? []}
 print(String(data:try JSONSerialization.data(withJSONObject:result),encoding:.utf8)!)
 '''
+    raw_by_frame=raw_by_frame or {}
     try:
         with tempfile.TemporaryDirectory() as directory:
             paths=[]
@@ -849,12 +959,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:result),encoding:.ut
             # for each original timestamp after expanding these results.
             for _,frame in frames:
                 check()
+                if frame in raw_by_frame:
+                    original_indices.append(None);continue
                 index=by_frame.get(frame)
                 if index is None:
                     index=len(paths);by_frame[frame]=index
                     p=Path(directory)/f'{index}.jpg';p.write_bytes(frame);paths.append(str(p))
                 original_indices.append(index)
-            if not paths:return []
             import os
             workers=min(len(paths),os.cpu_count() or 1)
             def recognize(worker_count):
@@ -867,12 +978,12 @@ print(String(data:try JSONSerialization.data(withJSONObject:result),encoding:.ut
                 finally:
                     if work.poll() is None:work.terminate();work.communicate()
                 return None if work.returncode else json.loads(out)
-            decoded=recognize(workers)
+            decoded=recognize(workers) if paths else []
             if (decoded is None or len(decoded)!=len(paths)) and workers>1:
                 check();decoded=recognize(1)
-            if decoded is None or len(decoded)!=len(paths):return [set() for _ in frames]
-            decoded=[decoded[i] for i in original_indices]
-    except (OSError,ValueError):return [set() for _ in frames]
+            if decoded is None or len(decoded)!=len(paths):decoded=[[] for _ in paths]
+            decoded=[raw_by_frame[frame] if index is None else decoded[index] for (_,frame),index in zip(frames,original_indices)]
+    except (OSError,ValueError):decoded=[raw_by_frame.get(frame,[]) for _,frame in frames]
     if len(decoded)!=len(frames):return [set() for _ in frames]
     result=[]
     for (stamp,_),rows in zip(frames,decoded):
@@ -899,6 +1010,7 @@ class _Playback:
     def __init__(self, start):
         self.start = self.last = start
         self.frames = []
+        self.samples_by_time={}
         self.clock = None
         self.clock_progress=False
         self.using_visual_clock=False
@@ -919,6 +1031,7 @@ class _Playback:
         self.last = stamp
         sample = _sample(frame)
         self.sample = sample
+        self.samples_by_time[stamp]=sample
         self.frames.append((stamp,frame))
         if clock:
             previous=self.clock
@@ -928,6 +1041,7 @@ class _Playback:
                 self.first_clock=clock[0]
                 self.start=stamp
                 self.frames=[(stamp,frame)]
+                self.samples_by_time={stamp:sample}
                 self.wrap_index=None
                 self.pending_wrap=None
                 self.pending_end=None
@@ -983,7 +1097,7 @@ class _Playback:
                 period=_recurrent_visual_cycle(self.visual_history)
                 if period is not None:
                     return 'visual loop (estimated; repeated ordered visual states)'
-    def keyframes(self,text_by_time,media_by_time,controls_by_time=None,check=None):
+    def keyframes(self,text_by_time,media_by_time,controls_by_time=None,check=None,raw_by_frame=None):
         """Retain original full frames at major scene and authored-text changes.
 
         A sustained change in the scene's color/layout distribution is
@@ -996,7 +1110,7 @@ class _Playback:
         check=check or (lambda:None)
         n=len(self.frames)
         if n<3:
-            found=_keyframe_text_observations(self.frames,controls_by_time or {},check)
+            found=_keyframe_text_observations(self.frames,controls_by_time or {},check,raw_by_frame)
             self.selected_ocr={stamp:sorted(text) for (stamp,_),text in zip(self.frames,found)}
             return list(self.frames)
         # Coarse full-frame color distributions ignore the position of a
@@ -1065,7 +1179,7 @@ class _Playback:
         # Only text matching a measured native control's own region is
         # excluded from the transition signal; no pixels are hidden or
         # changed for analysis. OCR is transient, never profile memory.
-        found=_keyframe_text_observations(self.frames,native_controls,check)
+        found=_keyframe_text_observations(self.frames,native_controls,check,raw_by_frame)
         def line_tokens(value):
             import unicodedata
             return tuple(re.findall(r'\w+',unicodedata.normalize('NFKC',value).casefold()))
@@ -1927,7 +2041,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         playback = _Playback(ui['capturedAt']); visible={};media={};controls={}
         audio_id=hashlib.sha256(repr((key,identity,self.bridge,self.session)).encode()).hexdigest()
         capture=audio.start_for_study(self.service,ui,audio_id)
+        ocr=None
         try:
+            ocr=_PlaybackOCR()
             while True:
                 self.check()
                 _guard(ui)
@@ -1941,13 +2057,14 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 # occlusion; never mix visual fractions with native seconds.
                 clock=visual_clock if playback.using_visual_clock else _clock(ui)
                 evidence = playback.feed(stamp, frame, clock)
+                ocr.submit(frame)
                 # Retain visible text only at actually retained frames, including
                 # changing captions. They are screen labels, never a transcript.
                 visible[stamp]=movie[1];media[stamp]=_player_media_labels(ui)
                 controls[stamp]=[dict(label=n.get('label',''),bounds=n.get('bounds')) for n in ui['nodes'] if n.get('clickable') or n.get('editable')]
                 if evidence:
                     # Aggregate count only, for operational comparison.
-                    prior_samples=[_sample(frame) for _,frame in playback.frames]
+                    prior_samples=[playback.samples_by_time[t] for t,_ in playback.frames]
                     adjacent=[_distance(a,b) for a,b in zip(prior_samples,prior_samples[1:])]
                     from statistics import median
                     normal=median(adjacent) if adjacent else 0
@@ -1963,7 +2080,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last,wrap_at=getattr(playback,'wrap_at',None)) if capture else None
                     capture=None
                     raw_count=len(playback.frames);selection_started=time.monotonic()
-                    playback.frames=playback.keyframes(visible,media,controls,getattr(self,"capture_check",None) or self.check)
+                    selection_check=getattr(self,"capture_check",None) or self.check
+                    prepared=ocr.finish(playback.frames,selection_check)
+                    print("Room study playback OCR: captured=%d reused=%d"%(len(playback.frames),sum(frame in prepared for _,frame in playback.frames)),flush=True)
+                    playback.frames=playback.keyframes(visible,media,controls,selection_check,prepared)
                     print("Room study keyframes: raw=%d prior selection=%d major selection=%d selectorSeconds=%.3f"%(raw_count,len(legacy),len(playback.frames),time.monotonic()-selection_started),flush=True)
                     captions=[dict(frame=i,text=visible[t]) for i,(t,_) in enumerate(playback.frames) if t in visible]
                     return ui, dict(key=key, text=text, frames=[_url(jpeg) for _,jpeg in playback.frames],
@@ -1976,6 +2096,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                     capturedAt=playback.start)
                 ui, frame = self._read(newer=True)
         finally:
+            if ocr:ocr.close()
             if capture: capture.stop(valid=False)
 
     @staticmethod
