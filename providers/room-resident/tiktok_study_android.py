@@ -2274,7 +2274,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
 
     def _hold_media_point(self,ui):
         from android import interaction_proof
-        binding=interaction_proof.media_hold_binding(ui)
+        measured={}
+        binding=interaction_proof.media_hold_binding(ui,diagnostic=measured)
+        print('Room study native media hold candidate: '+json.dumps(measured),flush=True)
         return binding[0] if binding else None
 
     @staticmethod
@@ -2403,9 +2405,12 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         heading=lambda n:bool(re.fullmatch(r'(?:playback speed|speed)(?:[: ]+[\d.]+[x×])?',_label(n)))
         share=lambda n:bool(re.fullmatch(r'(?:share|share video|share this video)',_label(n)))
         if self._playback_speed_node(ui,2) and self._playback_speed_node(ui,1):return pair
-        if getattr(self,'_study_hold_hint',False):
-            point=self._hold_media_point(ui)
-            if not point:return None
+        # The app previously displayed its actual long-press instruction.
+        # Requiring that onboarding tip on every post/restart is not
+        # evidence of the current target. Bind the actual current native
+        # media canvas and attempt its normal hold whenever present.
+        point=self._hold_media_point(ui)
+        if point:
             try:menu=self._send(ui,'hold',visual_navigation=True,media_hold=True,**point)
             except StudyUnavailable as exc:
                 if 'target changed; reobserve' not in str(exc) and 'pixels changed; reobserve' not in str(exc):raise
@@ -2424,8 +2429,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             sheet,_,hint,_=self._media_sheet(pair)
             if hint:
                 self._study_hold_hint=True
-                restored=self._restore_movie(pair,identity)
-                return self._speed_menu(restored,identity)
+                self._restore_movie(pair,identity)
+                return None
             node=_one(n for n in ui['nodes'] if heading(n))
             if not node:
                 # Share opens a menu, not a send action. Close only that

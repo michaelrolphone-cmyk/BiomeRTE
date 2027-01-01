@@ -644,6 +644,22 @@ class MediaHoldProof(unittest.TestCase):
         self.assertEqual(proof.verify(mark,modal,b,'hold',point)['status'],'rejected')
         unrelated=dict(fresh,nodes=[*fresh['nodes'],n('Different action',point['x'],point['y'],[point['x']-20,point['y']-20,point['x']+20,point['y']+20])])
         self.assertEqual(proof.verify(mark,unrelated,b,'hold',point)['status'],'rejected')
+    def test_native_passive_rail_and_handle_can_bind_without_repeated_tip(self):
+        from android import interaction_proof as proof
+        def n(label,x,y,b,click=False):return dict(label=label,x=x,y=y,bounds=b,clickable=click,editable=False)
+        ui=dict(device='physical',physical=True,package='example.media',surface='app',view='old',
+                focusWindow=dict(kind='resumed-activity',package='example.media',windowId=3,windowType=1,rotation=0),
+                nodes=[n('@creator',100,700,[40,680,160,720]),
+                       n('Like video',930,420,[880,380,980,460]),
+                       n('Comments',930,535,[880,495,980,575]),
+                       n('Share',930,650,[880,610,980,690])])
+        diagnostic={}
+        point,_=proof.media_hold_binding(ui,diagnostic=diagnostic)
+        self.assertEqual(diagnostic['railClickable'],0)
+        self.assertTrue(diagnostic['authorAnchor'])
+        self.assertEqual(proof.create(ui,jpeg(20),'hold',point,media=True)['version'],7)
+        browser=study.Browser(None,lambda:None)
+        self.assertEqual(browser._hold_media_point(ui),point)
 
 class EffectivePlaybackSlope(unittest.TestCase):
     def test_verified_absolute_and_normalized_slopes_not_button_claim(self):

@@ -180,7 +180,7 @@ def _semantic_target(ui,target,coords,selected=None,expected=None):
     return matches[0] if len(matches)==1 else None
 
 
-def media_hold_binding(ui,coords=None):
+def media_hold_binding(ui,coords=None,diagnostic=None):
     """Measured native media canvas; only for its deliberate hold gesture.
 
     A moving image is the target, not a changing button. Use the real
@@ -193,37 +193,60 @@ def media_hold_binding(ui,coords=None):
     def label(n):return ' '.join(str(n.get('label','')).casefold().split())
     def role(n):
         value=label(n)
-        m=re.match(r'((?:un)?like video|read or add comments?|share(?: this)? video|share|(?:un)?save video|add to favorites|remove from favorites)(?:$|[ ,:.])',value)
+        m=re.match(r'((?:un)?like(?: video)?|read or add comments?|comments?|share(?: this)? video|share|(?:un)?save video|add to favorites|remove from favorites|favorites?)(?:$|[ ,:.])',value)
         return m[1] if m else None
     # A real modal/discussion layer must not inherit media-canvas authority.
     if any(re.fullmatch(r'(?:close comments|close comments panel|send to|share to|copy link|playback speed|download video)',label(n)) for n in nodes):return None
-    anchors=[n for n in nodes if label(n).endswith(' profile') or label(n).startswith(('sound','original sound'))]
-    if not any(label(n).endswith(' profile') for n in anchors):return None
+    def author(n):return label(n).endswith(' profile') or bool(re.fullmatch(r'@[\w.]+',label(n)))
+    anchors=[n for n in nodes if author(n) or label(n).startswith(('sound','original sound'))]
+    if diagnostic is not None:
+        diagnostic.update(nativeRailRoles=sorted({role(n) for n in nodes if role(n)}),
+                          authorAnchor=any(author(n) for n in anchors),soundAnchor=any(label(n).startswith(('sound','original sound')) for n in anchors))
+    if not any(author(n) for n in anchors):return None
     rails=[]
     for right in (True,False):
-        rail=[n for n in nodes if role(n) and n.get('clickable') and isinstance(n.get('bounds'),list)
+        rail=[n for n in nodes if role(n) and isinstance(n.get('bounds'),list)
               and len(n['bounds'])==4 and (n['x']>500 if right else n['x']<500)]
         if len({role(n) for n in rail})<2:continue
+        if len({n['y'] for n in rail})<2:continue
+        if diagnostic is not None:diagnostic.update(railCount=len(rail),railClickable=sum(bool(n.get('clickable')) for n in rail))
         left=min(n['bounds'][0] for n in rail);edge=max(n['bounds'][2] for n in rail)
         top=min(n['bounds'][1] for n in rail);bottom=max(n['bounds'][3] for n in rail)
         if not top<bottom:continue
         bounds=[0,top,left,bottom] if right else [edge,top,1000,bottom]
         if bounds[0]>=bounds[2]:continue
-        point=dict(x=(bounds[0]+bounds[2])//2,y=(top+bottom)//2)
+        y=(top+bottom)//2
+        def blocker(n):
+            bb=n.get('bounds')
+            if not n.get('clickable') or not bb:return False
+            if not n.get('editable') and re.fullmatch(r'(?:video|video player|media player|play video|pause video|video content|playback)',label(n)):
+                return False
+            if not n.get('editable') and not label(n) and bb[1]<=top and bb[3]>=bottom and (bb[0]<=bounds[0] or bb[2]>=bounds[2]):return False
+            if not n.get('editable') and bb[0]<=bounds[0] and bb[1]<=top and bb[2]>=bounds[2] and bb[3]>=bottom:return False
+            return True
+        intervals=sorted((max(bounds[0],n['bounds'][0]),min(bounds[2],n['bounds'][2])) for n in nodes
+                         if blocker(n) and n['bounds'][1]<=y<=n['bounds'][3] and n['bounds'][0]<bounds[2] and n['bounds'][2]>bounds[0])
+        gaps=[];edge=bounds[0]
+        for left,end in intervals:
+            if left>edge:gaps.append((edge,left))
+            edge=max(edge,end)
+        if edge<bounds[2]:gaps.append((edge,bounds[2]))
+        if not gaps:continue
+        left,end=max(gaps,key=lambda b:b[1]-b[0])
+        point=dict(x=(left+end)//2,y=y)
         chosen=coords or point
         if not(bounds[0]<chosen['x']<bounds[2] and top<chosen['y']<bottom):continue
-        # The center cannot be an unrelated actionable control. A giant
-        # enclosing media layout is acceptable; keep all its flags in the
-        # ordinary local actionable-control fingerprint.
+        # A measured passive semantic media label is valid even if its
+        # parent owns the gesture. Any unrelated actual actionable overlay
+        # at the selected coordinate invalidates the original target.
         for n in nodes:
             bb=n.get('bounds')
-            if not n.get('clickable') or not bb or not(bb[0]<=chosen['x']<=bb[2] and bb[1]<=chosen['y']<=bb[3]):continue
-            if not (bb[0]<=bounds[0] and bb[1]<=top and bb[2]>=bounds[2] and bb[3]>=bottom):
-                break
+            if blocker(n) and bb[0]<=chosen['x']<=bb[2] and bb[1]<=chosen['y']<=bb[3]:break
         else:
             rails.append((point,dict(bounds=bounds,
                 rail=digest(sorted((role(n),n['bounds'],bool(n.get('selected')),bool(n.get('checked'))) for n in rail)),
                 identity=digest(sorted((label(n),n.get('bounds')) for n in anchors)))))
+    if diagnostic is not None:diagnostic['candidateCount']=len(rails)
     return rails[0] if len(rails)==1 else None
 
 
