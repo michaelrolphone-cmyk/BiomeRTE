@@ -129,6 +129,47 @@ class StudyTests(unittest.TestCase):
         self.assertEqual([("a",),("b",),("c",)],rows)
         self.assertFalse(cache.records())
 
+    def test_producer_recovers_distinct_native_grid_while_consumer_busy(self):
+        first=threading.Event();retried=threading.Event();attempts=[]
+        self.device.content["posts"]=["a","b"]
+        def items(handle,section,known):
+            if section!="posts":
+                yield from ()
+                return
+            attempts.append(set(known))
+            if len(attempts)==1:
+                yield dict(key="a",frames=["RAW PHOTO"])
+                self.assertTrue(first.wait(2))
+                raise android.StudyUnavailable("Observed Android navigation target changed; reobserve")
+            self.assertIn("a",known)
+            retried.set()
+            yield dict(key="b",frames=["RAW PHOTO"])
+        self.device.items=items
+        def analyze(*args):
+            if args[3]["key"]=="a":
+                first.set()
+                self.assertTrue(retried.wait(2))
+                self.assertTrue(self.s.tiktok_study_status["pipeline"]["analysisActive"])
+            return self.analysis(*args)
+        self.analyze.side_effect=analyze
+        with patch.object(self.job,"_capture_retry_source",return_value=True):
+            self.job.sweep(self.device)
+        self.assertEqual(2,self.count());self.assertEqual(2,len(attempts))
+        self.assertEqual(0,self.job.failures)
+        self.assertEqual([],list((self.s.data/"tiktok-study-prepared").glob("*.meta")))
+
+    def test_native_recovery_requires_exact_profile_and_distinct_source(self):
+        b=object.__new__(android.Browser)
+        ui=dict(package="com.zhiliaoapp.musically",view="view-a",surface="surface",focusWindow={"windowId":1})
+        b._read=lambda **kw:(ui,b"frame")
+        seen=set();exc=android.StudyUnavailable("Observed Android navigation target changed; reobserve")
+        with patch.object(android,"_eligible",return_value=True),patch.object(android,"_header",return_value="@alex"), \
+             patch.object(android,"_active",return_value=True),patch.object(android,"_study_list_region",return_value={"id":"grid"}):
+            self.assertTrue(self.job._capture_retry_source(b,"@alex","posts",exc,seen))
+            self.assertFalse(self.job._capture_retry_source(b,"@alex","posts",exc,seen))
+            ui["view"]="view-b"
+            self.assertTrue(self.job._capture_retry_source(b,"@alex","posts",exc,seen))
+            self.assertFalse(self.job._capture_retry_source(b,"@other","posts",exc,seen))
     def test_identity_is_per_friend_and_section_and_refresh_inserts_only_new(self):
         self.device.roster.append("@b")
         self.job.sweep(self.device)

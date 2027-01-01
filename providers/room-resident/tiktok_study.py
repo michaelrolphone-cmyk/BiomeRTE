@@ -217,6 +217,33 @@ class Study:
                 db.execute("INSERT OR REPLACE INTO tiktok_study_item_identity VALUES(?,?,?,?,?)", (handle,section,item["key"],identity[0],identity[1]))
         self.added += 1
 
+    def _capture_retry_source(self,browser,handle,section,exc,seen):
+        """Reopen only from a fresh positively identified native grid.
+
+        The serial scheduler already retried an incomplete scan on its
+        next sweep. Run that recovery independently of Quinn, but never
+        blindly issue the same unsuccessful navigation against the same
+        semantic window/control evidence.
+        """
+        import tiktok_study_android as android
+        if not isinstance(browser,android.Browser) or not isinstance(exc,android.StudyUnavailable):
+            return False
+        self.check_phone()
+        try:ui,frame=browser._read(newer=True)
+        except android.StudyUnavailable:return False
+        if (ui.get("package") not in android.PACKAGES or not android._eligible(ui)
+                or android._header(ui)!=handle):
+            return False
+        grid=android._active(ui,section) or (section=="posts" and android._observed_selected_grid(ui,frame))
+        if not grid:return False
+        region=android._study_list_region(ui) or {}
+        focus=ui.get("focusWindow") or {}
+        signature=(str(exc),ui.get("package"),ui.get("view"),ui.get("surface"),
+                   focus.get("windowId"),region.get("id"),section)
+        if signature in seen:return False
+        seen.add(signature)
+        return True
+
     def scan(self,browser,handle,section,position):
         return self._pipeline_profile(browser,handle,(section,),position).get(section,"incomplete")
 
@@ -236,7 +263,8 @@ class Study:
         with self.world.lock:
             service.tiktok_study_pipeline_active=True
             service.tiktok_study_phone_owned=True
-        self.pipeline=dict(captureActive=False,analysisActive=False,queued=0,preparedBytes=0,
+        self.pipeline=dict(captureActive=False,captureStatus="starting",captureError=None,captureDone=False,
+                           analysisActive=False,queued=0,preparedBytes=0,
                            captureStartedAt=None,analysisStartedAt=None,overlapObserved=False)
         def update(**fields):
             with self.world.lock:
@@ -313,75 +341,90 @@ class Study:
                             and set(coverage.get("keys",()))<=phone_known):
                         out.put(("coverage",(section,coverage["status"],None)))
                         continue
-                    status="complete";failure=None
-                    try:
-                        items=(browser.items(handle,section,phone_known,requested=True) if self.manual
-                               else browser.items(handle,section,phone_known))
-                        while True:
-                            yield_phone()
-                            with self.world.lock:service.tiktok_study_phone_owned=True
-                            update(captureActive=True,captureStartedAt=time.time(),captureOperation="opening next observation")
-                            try:item=next(items)
-                            except StopIteration:break
-                            finally:
-                                update(captureActive=False)
-                                with self.world.lock:service.tiktok_study_phone_owned=False
-                            key=item["key"]
-                            if not isinstance(key,str) or not key.strip():raise ValueError("Missing stable item key")
-                            if key in phone_known:continue
-                            ident=browser.cover_identities.record(key)
-                            update(captureOperation="local preparation")
-                            item=prepare(item)
-                            with self.world.lock:self.check_analysis()
-                            try:
-                                meta=store.put(handle,section,item,ident)
-                            except OSError as exc:
-                                if exc.errno not in (errno.ENOSPC,errno.EDQUOT):raise
-                                # Real storage exhaustion, not an arbitrary queue
-                                # count. Finish this item in memory while the
-                                # consumer frees actual prepared storage.
-                                ack=threading.Event()
-                                with self.world.lock:
-                                    fallback=getattr(service,"tiktok_study_ready_capture",None)
-                                    if fallback is None:fallback={};service.tiktok_study_ready_capture=fallback
-                                    fallback[(self.night["id"],handle,section)]={key:(key,item,ident)}
-                                update(storagePressure=True)
-                                out.put(("memory",(section,item,ident,ack)))
-                                while not ack.wait(.2):phone_check()
-                                update(storagePressure=False)
-                            else:
-                                # An owner removal may race private disk
-                                # preparation; it must never recreate a removed
-                                # nomination's cache or issue another operation.
-                                try:self.check_analysis()
-                                except Interrupted:
-                                    if self.manual:
-                                        with self.world.lock:
-                                            present=self.world.db.execute("SELECT 1 FROM tiktok_study_requests WHERE handle=?",(handle,)).fetchone()
-                                        if not present:store.remove(meta)
-                                    raise
-                                out.put(("item",meta))
-                            phone_known.add(key)
-                            refresh_queue()
-                            self.replan_if_changed()
-                            yield_phone()
-                    except android.Hidden:status="private"
-                    except Interrupted:raise
-                    except Exception as exc:status="incomplete";failure=exc
-                    finally:
-                        if items is not None:items.close();items=None
+                    status="complete";failure=None;seen_failures=set()
+                    while True:
+                        try:
+                            items=(browser.items(handle,section,phone_known,requested=True) if self.manual
+                                   else browser.items(handle,section,phone_known))
+                            while True:
+                                yield_phone()
+                                with self.world.lock:service.tiktok_study_phone_owned=True
+                                update(captureActive=True,captureStatus="capturing",captureStartedAt=time.time(),captureOperation="opening next observation")
+                                try:item=next(items)
+                                except StopIteration:break
+                                finally:
+                                    update(captureActive=False)
+                                    with self.world.lock:service.tiktok_study_phone_owned=False
+                                key=item["key"]
+                                if not isinstance(key,str) or not key.strip():raise ValueError("Missing stable item key")
+                                if key in phone_known:continue
+                                ident=browser.cover_identities.record(key)
+                                update(captureStatus="preparing",captureOperation="local preparation")
+                                item=prepare(item)
+                                with self.world.lock:self.check_analysis()
+                                try:
+                                    meta=store.put(handle,section,item,ident)
+                                except OSError as exc:
+                                    if exc.errno not in (errno.ENOSPC,errno.EDQUOT):raise
+                                    # Real storage exhaustion, not an arbitrary queue
+                                    # count. Finish this item in memory while the
+                                    # consumer frees actual prepared storage.
+                                    ack=threading.Event()
+                                    with self.world.lock:
+                                        fallback=getattr(service,"tiktok_study_ready_capture",None)
+                                        if fallback is None:fallback={};service.tiktok_study_ready_capture=fallback
+                                        fallback[(self.night["id"],handle,section)]={key:(key,item,ident)}
+                                    update(storagePressure=True)
+                                    out.put(("memory",(section,item,ident,ack)))
+                                    while not ack.wait(.2):phone_check()
+                                    update(storagePressure=False)
+                                else:
+                                    # An owner removal may race private disk
+                                    # preparation; it must never recreate a removed
+                                    # nomination's cache or issue another operation.
+                                    try:self.check_analysis()
+                                    except Interrupted:
+                                        if self.manual:
+                                            with self.world.lock:
+                                                present=self.world.db.execute("SELECT 1 FROM tiktok_study_requests WHERE handle=?",(handle,)).fetchone()
+                                            if not present:store.remove(meta)
+                                        raise
+                                    out.put(("item",meta))
+                                phone_known.add(key)
+                                refresh_queue()
+                                self.replan_if_changed()
+                                yield_phone()
+                        except android.Hidden:status="private"
+                        except Interrupted:raise
+                        except Exception as exc:
+                            reason=str(exc) if isinstance(exc,android.StudyUnavailable) else type(exc).__name__
+                            update(captureStatus="retrying",captureError=reason)
+                            # Close the failed iterator before reobserving.
+                            if items is not None:items.close();items=None
+                            if self._capture_retry_source(browser,handle,section,exc,seen_failures):
+                                update(captureStatus="retrying",captureOperation="reopening verified profile grid")
+                                continue
+                            status="incomplete";failure=exc
+                            update(captureStatus="incomplete",captureError=reason)
+                        finally:
+                            if items is not None:items.close();items=None
+                        break
                     if status in ("complete","private"):
                         store.set_coverage(handle,section,status,phone_known)
                     out.put(("coverage",(section,status,failure)))
                     if status=="incomplete":break
-            except BaseException as exc:errors.append(exc)
+                else:update(captureStatus="complete",captureError=None)
+            except Interrupted as exc:
+                errors.append(exc);update(captureStatus="yielded")
+            except BaseException as exc:
+                errors.append(exc);update(captureStatus="failed",captureError=(str(exc) if isinstance(exc,android.StudyUnavailable) else type(exc).__name__))
             finally:
                 try:
                     if items is not None:items.close()
                 except BaseException as exc:errors.append(exc)
                 if original is not None:browser.check=original
                 browser.defer_audio=False;browser.capture_check=None;browser.pipeline_operation=None
-                update(captureActive=False,captureOperation=None)
+                update(captureActive=False,captureOperation=None,captureDone=True)
                 with self.world.lock:service.tiktok_study_phone_owned=False
                 done.set()
         with self.world.lock:
