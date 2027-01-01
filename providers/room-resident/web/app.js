@@ -1428,19 +1428,22 @@ function mountTikTokStudy(api){
   const refresh=$('#profiles-refresh'),remove=$('#profiles-remove'),send=$('#profiles-send');
   const status=$('#profiles-status'),feedback=$('#profiles-feedback'),replyState=$('#profiles-reply-state');
   const labels={posts:'Posts',likes:'Likes',reposts:'Reposts',following:'Following'};
-  const bulkRow=document.createElement('p'),bulkLabel=document.createElement('span'),bulkLocal=document.createElement('button');
-  bulkRow.hidden=true;bulkLocal.type='button';bulkLocal.textContent='Use local Quinn instead';
-  bulkRow.append(bulkLabel,document.createTextNode(' '),bulkLocal);status.after(bulkRow);
+  const bulkRow=document.createElement('p'),bulkLabel=document.createElement('span'),bulkLocal=document.createElement('button'),bulkEnable=document.createElement('button');
+  bulkRow.hidden=true;bulkLocal.type=bulkEnable.type='button';bulkLocal.textContent='Use local Quinn instead';bulkEnable.textContent='Enable retained GPU bursts';
+  bulkRow.append(bulkLabel,document.createTextNode(' '),bulkLocal,bulkEnable);status.after(bulkRow);
   function renderBulk(mode){
-    bulkRow.hidden=!mode?.enabled;
-    bulkLabel.textContent=mode?.remoteReady?'Profile bulk mode: rented GPU.':'Profile bulk mode: waiting for the prepared queue (resumes at 30).';
+    bulkRow.hidden=!(mode?.enabled||mode?.available||mode?.reason);
+    bulkLocal.hidden=!mode?.enabled;bulkEnable.hidden=!mode?.available||!!mode?.enabled;
+    const rate=Number.isFinite(mode?.hourlyRate)?' · $'+mode.hourlyRate.toFixed(3)+'/hour compute':'';
+    bulkLabel.textContent=mode?.enabled?(mode.remoteReady?'Profile bulk mode: rented GPU.':'Profile bulk mode: preparing queue (resumes at '+mode.threshold+').'):(mode?.available?'Profile analysis: local Quinn. Retained GPU starts only when '+mode.threshold+' are prepared'+rate+'.':mode?.reason||'');
   }
-  bulkLocal.onclick=async()=>{
-    bulkLocal.disabled=true;
-    try{const data=await call('burst-local');renderBulk(data.profileBurst);feedback.textContent='Profile analysis returned to local Quinn.'}
+  async function chooseBulk(action){
+    bulkLocal.disabled=bulkEnable.disabled=true;
+    try{const data=await call(action);renderBulk(data.profileBurst);feedback.textContent=action==='burst-local'?'Profile analysis returned to local Quinn.':'Retained GPU burst selected; it starts when the prepared queue reaches '+data.profileBurst.threshold+'.'}
     catch(e){feedback.textContent=e.reported?e.message:'Could not confirm the change.'}
-    finally{bulkLocal.disabled=false}
-  };
+    finally{bulkLocal.disabled=bulkEnable.disabled=false}
+  }
+  bulkLocal.onclick=()=>chooseBulk('burst-local');bulkEnable.onclick=()=>chooseBulk('burst-enable');
   const chats=new Map();
   let active=false,selected='',retained=0,revision=0,saving=false,refreshTimer,replyTimer;
 
