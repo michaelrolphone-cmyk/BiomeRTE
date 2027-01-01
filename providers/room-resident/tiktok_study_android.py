@@ -2420,7 +2420,32 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if self._comments_unavailable(pair[0]):return pair[0],[]
             if self._comments_panel(pair[0]):break
         self._study_operation('reading public comment threads')
-        frames=[];seen_views=set();expanded=set()
+        frames=[];seen_views=set();expanded=set();ocr_cache={};captured_pages={}
+        import tiktok_study_notes as notes
+        def region(v):return self._comment_list_region(v)
+        def bounded(nodes,bounds):
+            if not bounds:return []
+            return [n for n in nodes if isinstance(n.get("bounds"),(list,tuple)) and len(n["bounds"])==4
+                    and bounds[0]<=(n["bounds"][0]+n["bounds"][2])/2<=bounds[2]
+                    and bounds[1]<=(n["bounds"][1]+n["bounds"][3])/2<=bounds[3]]
+        def ocr_for(pair):
+            v,frame=pair;key=hashlib.sha256(frame).hexdigest()
+            if key not in ocr_cache:
+                self.check()
+                ocr_cache[key]=notes._comment_ocr({"frame":_url(frame)})
+            if key in captured_pages:captured_pages[key]["ocrNodes"]=ocr_cache[key]
+            return ocr_cache[key]
+        def layouts_for(pair):
+            v,frame=pair;bounds=(region(v) or {}).get("bounds")
+            native=_comment_region_nodes(v,region(v) or {})
+            visible=bounded(ocr_for(pair),bounds)
+            return notes._comment_layout(visible),notes._comment_layout([*native,*visible])
+        def coherent(before,after):
+            # Real comment text and measured geometry, not a single shared
+            # resource-ID label or independent background video pixels.
+            a,b=layouts_for(before);c,d=layouts_for(after)
+            return bool(a and c and notes._comment_stitch([a,c])
+                        or b and d and notes._comment_stitch([b,d]))
         def collect(pair):
             v,frame=pair
             # Only public drawer content enters this analysis, not unrelated
@@ -2430,17 +2455,12 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             nodes=[dict(label=n['label'],x=n['x'],y=n['y'],bounds=n.get('bounds')) for n in v['nodes'] if not n.get('editable') and n.get('label')]
             identity=(v['view'],tuple(public))
             if identity not in seen_views:
-                seen_views.add(identity);frames.append(dict(frame=_url(frame),text=public,nodes=nodes))
+                seen_views.add(identity)
+                key=hashlib.sha256(frame).hexdigest()
+                page=dict(frame=_url(frame),text=public,nodes=nodes,commentBounds=(region(v) or {}).get("bounds"))
+                if key in ocr_cache:page["ocrNodes"]=ocr_cache[key]
+                frames.append(page);captured_pages[key]=page
             return True
-        def region(v):
-            return self._comment_list_region(v)
-        def anchor(v,b):
-            if not b:return set()
-            import tiktok_study_notes as notes
-            return {_label(n) for n in v['nodes'] if not n.get('editable') and n.get('label')
-                    and b[0]<=n['x']<=b[2] and b[1]<=n['y']<=b[3]
-                    and not self._reply_expander(n) and not notes._comment_structure_label(_label(n))
-                    and _label(n)!='first comment'}
         attempted=set()
         def advance(pair,*,reverse=False,limit=None):
             v,frame=pair;sr=region(v)
@@ -2456,6 +2476,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                  lambda x:self._comments_panel(x) or self._comments_unavailable(x))
                 fresh=region(moved[0])
                 if not fresh or _comment_viewport(moved[0],fresh)!=before:return moved,True
+                # An accepted input can precede the next rendered list
+                # frame. Reobserve one actual newer paired frame before
+                # concluding that this measured route did not move.
+                later=self._read(newer=True)
+                if self._comments_panel(later[0]):
+                    moved=later;fresh=region(moved[0])
+                    if not fresh or _comment_viewport(moved[0],fresh)!=before:return moved,True
                 # A native receipt can be accepted while the divider, an
                 # empty edge or stale scroll action leaves the list unmoved.
                 # Re-observe this actual list and try another measured route.
@@ -2470,6 +2497,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if not moved:
                 if _comment_first_observed(pair[0],region(pair[0])):break
                 raise StudyUnavailable('Public comment beginning did not move from measured reverse control')
+        scroll_limit=None
         while True:
             self.check();v,frame=pair
             if self._comments_unavailable(v):break
@@ -2495,8 +2523,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             # rows can establish coverage even when Android leaves
             # the forward accessibility action enabled at the bottom.
             if _comment_exact_coverage(v,sr,frames):break
-            before=anchor(v,bounds)
-            pair,moved=advance(pair)
+            before_pair=pair
+            pair,moved=advance(pair,limit=scroll_limit)
             if not moved:
                 collect(pair)
                 if _comment_exact_coverage(pair[0],region(pair[0]),frames):break
@@ -2505,34 +2533,43 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 # Reuse the original captured views, merge measured text
                 # rectangles, and require the exact displayed native total.
                 # No additional swipe, guessed end, or raw memory metadata.
-                import tiktok_study_notes as notes
-                layouts=[]
+                layout_sets=[[],[]]
                 for page in frames:
                     self.check()
                     if "ocrNodes" not in page:page["ocrNodes"]=notes._comment_ocr(page)
-                    layouts.append(notes._comment_layout([*(page.get("nodes") or []),*(page.get("ocrNodes") or [])]))
+                    bounds=page.get("commentBounds")
+                    visible=bounded(page.get("ocrNodes") or [],bounds)
+                    native=bounded(page.get("nodes") or [],bounds)
+                    layout_sets[0].append(notes._comment_layout(visible))
+                    layout_sets[1].append(notes._comment_layout([*native,*visible]))
                 count=_comment_advertised_count(pair[0])
-                stitched=notes._comment_stitch(layouts) if layouts and all(layouts) else None
-                counts=[_comment_message_actions(x) for x in layouts]
-                joined=_comment_message_actions(stitched[0]) if stitched else None
-                anchored=_comment_anchored_total(layouts)
-                if count is not None and (count in counts or joined==count or anchored==count):break
+                results=[]
+                for layouts in layout_sets:
+                    stitched=notes._comment_stitch(layouts) if layouts and all(layouts) else None
+                    counts=[_comment_message_actions(x) for x in layouts]
+                    joined=_comment_message_actions(stitched[0]) if stitched else None
+                    anchored=_comment_anchored_total(layouts)
+                    results.append((counts,joined,anchored))
+                if count is not None and any(count in counts or joined==count or anchored==count for counts,joined,anchored in results):break
                 sr=region(pair[0]) or {}
-                print("Room study comment endpoint unresolved: advertised=%s viewReplyRows=%s joinedReplyRows=%s anchoredMessages=%s nativeActions=%s region=%s"%(count,counts,joined,anchored,sr.get("nativeActions"),sr.get("bounds")),flush=True)
+                print("Room study comment endpoint unresolved: advertised=%s measuredText/nativeRows=%s nativeActions=%s region=%s"%(count,results,sr.get("nativeActions"),sr.get("bounds")),flush=True)
                 raise StudyUnavailable('Public comment viewport unchanged after measured interior scroll; endpoint unverified')
-            after=anchor(pair[0],(region(pair[0]) or {}).get('bounds'))
-            if before and after and not before.intersection(after):
-                # Recover actual adjacent overlap instead of silently
-                # accepting an unseen interval. Derive the smaller route
-                # from the measured drawer height, not a fixed page cap.
-                current=region(pair[0]);back=(current['bounds'][3]-current['bounds'][1])//2
-                while back>0 and before and after and not before.intersection(after):
+            if not coherent(before_pair,pair):
+                # Recover proven contiguous message geometry, not a single
+                # coincidental label. Smaller actual reverse motion is
+                # derived from the measured list extent. The next forward
+                # move reuses the successful measured extent.
+                current=region(pair[0])
+                back=(current['bounds'][3]-current['bounds'][1])//2 if current else 0
+                recovered_overlap=False
+                while back>0:
                     pair,recovered=advance(pair,reverse=True,limit=back)
-                    current=region(pair[0]);after=anchor(pair[0],current.get('bounds') if current else None)
+                    if coherent(before_pair,pair):
+                        recovered_overlap=True;scroll_limit=back;break
                     if not recovered:break
                     back//=2
-                if not before.intersection(after):
-                    raise StudyUnavailable('Public comment adjacent viewport has no shared message anchor')
+                if not recovered_overlap:
+                    raise StudyUnavailable('Public comment adjacent viewport has no shared measured message geometry')
         collect(pair)
         # Return the actual same video through normal Back. The supplied
         # player identity is independent of the contents of its drawer.
