@@ -216,7 +216,7 @@ def producer_compaction(data,handle,night,status):
 def prepared_item(data, handle, section, key, prepared):
     mode = _read(mode_path(data)) if prepared else None
     receipt = _read(receipt_path(data))
-    if not _ready(mode, receipt):
+    if not _enabled(mode):
         yield
         return
     marker = _receipt.set((Path(data), mode))
@@ -283,8 +283,12 @@ def complete(body, headers):
         return brain._complete(body, headers)
     data, mode = selected
     receipt = _read(receipt_path(data))
-    if _read(mode_path(data)) != mode or not _ready(mode, receipt):
+    current = _read(mode_path(data))
+    if not _enabled(current) or current.get("burst") != mode.get("burst"):
         return brain._complete(body, headers)
+    if not _ready(current, receipt):
+        raise ConnectionError("Selected burst is awaiting service requalification")
+    mode = current
     start = time.monotonic()
     try:
         payload = wire(body)
@@ -294,7 +298,7 @@ def complete(body, headers):
         def decode(raw):
             result = json.loads(raw)
             if result.get("model") != MODEL:
-                raise ValueError("Unexpected remote model")
+                raise ConnectionError("Unexpected remote model")
             choice = result["choices"][0]
             if choice.get("finish_reason") == "length":
                 raise brain.TruncatedResponse("Model output exceeded its token budget")
@@ -307,14 +311,24 @@ def complete(body, headers):
         return model_log.complete(brain.LOCAL, req, MODEL, decode, transport=_request)
     except resident_priority.Yielded:
         raise
-    except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError):
-        # A real failed remote request leaves the prepared item owned by the
-        # same consumer. Disable this burst and fall back to the local model;
-        # no record is committed until the normal complete analysis returns.
+    except brain.TruncatedResponse:
+        # Existing study subdivision handles the actual configured output budget.
+        print("Room study burst response truncated; retaining burst", flush=True)
+        raise
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        print("Room study burst response error: %s; retaining burst" % type(exc).__name__, flush=True)
+        raise
+    except (OSError, http.client.HTTPException) as exc:
+        # HTTP request/context errors are not evidence of service loss.
+        if isinstance(exc, HTTPError) and exc.code < 500:
+            print("Room study burst request HTTP %s; retaining burst" % exc.code, flush=True)
+            raise
         resident_priority.check()
-        try:
-            opt_out(data, expected=mode)
-        except OSError:
-            print("Room study burst opt-out receipt unavailable", flush=True)
-        print("Room study burst unavailable; returned to local Quinn", flush=True)
-        return brain._complete(body, headers)
+        with (mode_path(data).parent / "study-burst.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if _read(mode_path(data)) == mode and _read(receipt_path(data)) == receipt:
+                _atomic(receipt_path(data), None)
+        print("Room study burst transport unavailable: %s; awaiting requalification" % type(exc).__name__, flush=True)
+        # Leave durable prepared ownership intact; the existing item retry
+        # releases analysisActive so the same-lease watcher can requalify.
+        raise
