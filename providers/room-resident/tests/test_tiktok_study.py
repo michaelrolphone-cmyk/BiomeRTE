@@ -170,6 +170,14 @@ class StudyTests(unittest.TestCase):
             ui["view"]="view-b"
             self.assertTrue(self.job._capture_retry_source(b,"@alex","posts",exc,seen))
             self.assertFalse(self.job._capture_retry_source(b,"@other","posts",exc,seen))
+            # Same semantic source is eligible again only after genuine
+            # new paired transport evidence while Quinn is still active.
+            self.job.pipeline={"analysisActive":True}
+            ui.update(frameSequence=20,capturedAt=100.,bridgeInstance="paired")
+            frames=iter([dict(ui),dict(ui,frameSequence=21,capturedAt=101.)])
+            b._read=lambda **kw:(next(frames),b"frame")
+            self.assertTrue(self.job._capture_retry_source(b,"@alex","posts",exc,seen))
+
     def test_identity_is_per_friend_and_section_and_refresh_inserts_only_new(self):
         self.device.roster.append("@b")
         self.job.sweep(self.device)

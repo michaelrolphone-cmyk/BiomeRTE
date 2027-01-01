@@ -218,31 +218,68 @@ class Study:
         self.added += 1
 
     def _capture_retry_source(self,browser,handle,section,exc,seen):
-        """Reopen only from a fresh positively identified native grid.
+        """Yield a repeated failure, then resume on actual fresh custody.
 
-        The serial scheduler already retried an incomplete scan on its
-        next sweep. Run that recovery independently of Quinn, but never
-        blindly issue the same unsuccessful navigation against the same
-        semantic window/control evidence.
+        Reopen only from a positively identified native grid. There is no
+        lifetime retry limit: a new matched observation/transport recovery
+        or owner return is new evidence. An unchanged proof is never
+        blindly dispatched again.
         """
         import tiktok_study_android as android
         if not isinstance(browser,android.Browser) or not isinstance(exc,android.StudyUnavailable):
             return False
-        self.check_phone()
-        try:ui,frame=browser._read(newer=True)
-        except android.StudyUnavailable:return False
-        if (ui.get("package") not in android.PACKAGES or not android._eligible(ui)
-                or android._header(ui)!=handle):
-            return False
-        grid=android._active(ui,section) or (section=="posts" and android._observed_selected_grid(ui,frame))
-        if not grid:return False
-        region=android._study_list_region(ui) or {}
-        focus=ui.get("focusWindow") or {}
-        signature=(str(exc),ui.get("package"),ui.get("view"),ui.get("surface"),
-                   focus.get("windowId"),region.get("id"),section)
-        if signature in seen:return False
-        seen.add(signature)
-        return True
+        def observe():
+            self.check_phone()
+            try:ui,frame=browser._read(newer=True)
+            except android.StudyUnavailable:return None
+            if (ui.get("package") not in android.PACKAGES or not android._eligible(ui)
+                    or android._header(ui)!=handle):
+                return None
+            grid=android._active(ui,section) or (section=="posts" and android._observed_selected_grid(ui,frame))
+            if not grid:return None
+            region=android._study_list_region(ui) or {}
+            focus=ui.get("focusWindow") or {}
+            signature=(str(exc),ui.get("package"),ui.get("view"),ui.get("surface"),
+                       focus.get("windowId"),region.get("id"),section)
+            return signature,ui.get("frameSequence"),ui.get("capturedAt"),ui.get("bridgeInstance")
+        first=observe()
+        if first is None:return False
+        signature,sequence,stamp,bridge=first
+        if signature not in seen:
+            seen.add(signature);return True
+        # This exact semantic failure already happened. Relinquish phone
+        # custody while waiting for genuinely newer paired evidence instead
+        # of either a busy retry or a permanent once-only suppression.
+        with self.world.lock:
+            self.service.tiktok_study_phone_owned=False
+            if self.pipeline is not None:
+                self.pipeline["captureStatus"]="waiting for refreshed native observation"
+                status=getattr(self.service,"tiktok_study_status",None)
+                if isinstance(status,dict):status["pipeline"]=dict(self.pipeline)
+        if type(sequence) is not int or type(stamp) not in (int,float):return False
+        while self.pipeline is not None and self.pipeline.get("analysisActive"):
+            self.check_phone()
+            # Browser._read itself waits for another paired frame and has
+            # its documented transport timeout; no synthetic frame or
+            # arbitrary retry count is used.
+            fresh=observe()
+            if fresh is None:
+                ready=getattr(self.service,"phone_ready",None)
+                if ready is not None:ready.wait(.25)
+                else:return False
+                continue
+            current,new_sequence,new_stamp,new_bridge=fresh
+            if (new_bridge!=bridge or current!=signature
+                    or type(new_sequence) is int and type(new_stamp) in (int,float)
+                    and new_sequence>sequence and new_stamp>stamp):
+                seen.add(current)
+                return True
+            ready=getattr(self.service,"phone_ready",None)
+            if ready is not None:ready.wait(.25)
+            else:return False
+        # No Quinn remains to overlap. The normal scheduler can re-admit
+        # the unfinished section from its durable prepared checkpoint.
+        return False
 
     def scan(self,browser,handle,section,position):
         return self._pipeline_profile(browser,handle,(section,),position).get(section,"incomplete")
