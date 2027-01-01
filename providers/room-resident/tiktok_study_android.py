@@ -1646,7 +1646,9 @@ class Browser:
                     ready = self.service.phone_ready
                 self.check()
                 ready.wait(.25)
-            return self._read(newer=True, receipt=uid)
+            paired=self._read(newer=True, receipt=uid)
+            self.last_navigation_receipt=uid
+            return paired
         finally:
             with w.lock:
                 if getattr(w,'study_input',None) is ticket:
@@ -2029,6 +2031,52 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         l,t,r,b=node['bounds']
         return self._send(ui,'tap',visual_navigation=True,visual_boxes=[dict(x1=l/1000,y1=t/1000,x2=r/1000,y2=b/1000)],**point)
 
+    def _following_population(self,pair,subject,known):
+        """Exact displayed integer population on the nominated selected list."""
+        ui,frame=pair
+        tab=_tab(ui,'following')
+        if not tab or not _active(ui,'following'):return None
+        region=_study_list_region(ui)
+        if not region or 'recycler' not in str(region.get('label','')).casefold():return None
+        rows=[*ui['nodes'],*self._menu_ocr_rows(pair)]
+        identities={_label(n) for n in rows if n.get('y',1000)<tab['y']}
+        if not {subject,subject.lstrip('@')}.intersection(identities):return None
+        totals=set()
+        for node in rows:
+            text=_label(node)
+            match=re.fullmatch(r'(?:following ([0-9]+(?:,[0-9]{3})*)|([0-9]+(?:,[0-9]{3})*) following)',text)
+            if match and (node is tab or node.get('y',1000)<region['bounds'][1]):
+                totals.add(int((match[1] or match[2]).replace(',','')))
+        if len(totals)!=1:return None
+        total=next(iter(totals))
+        if total!=len(set(known)):return None
+        return dict(subject=subject,displayedTotal=total,verifiedDistinct=len(set(known)),
+                    keysDigest=_hash(*sorted(set(known))),frameSequence=ui['frameSequence'],
+                    capturedAt=ui.get('capturedAt'),region=region['id'],
+                    window=(ui.get('focusWindow') or {}).get('windowId'))
+
+    def _following_population_receipt(self,before,before_rows,after,after_rows,subject,known):
+        """Population exhausted by exact identities and corroborated motion, not a guessed endpoint."""
+        from statistics import median
+        first=self._following_population(before,subject,known)
+        last=self._following_population(after,subject,known)
+        if not first or not last or first['region']!=last['region'] or first['window']!=last['window']:return None
+        old={k:n for k,n,_ in before_rows if k};new={k:n for k,n,_ in after_rows if k}
+        shared=set(old)&set(new)
+        old_order=[k for k,_,_ in before_rows if k];new_order=[k for k,_,_ in after_rows if k]
+        if len(shared)<2 or not old_order or not new_order:return None
+        if old_order[0]!=new_order[0] or old_order[-1]!=new_order[-1]:return None
+        if [k for k in old_order if k in shared]!=[k for k in new_order if k in shared]:return None
+        sizes=[n['bounds'][3]-n['bounds'][1] for n in (*old.values(),*new.values()) if n.get('bounds')]
+        displacement=median(abs(old[k]['y']-new[k]['y']) for k in shared)
+        if not sizes or displacement>median(sizes) or _following_row_progress(before_rows,after_rows):return None
+        receipt=getattr(self,'last_navigation_receipt',None)
+        if not receipt or last['frameSequence']<=first['frameSequence']:return None
+        return dict(last,kind='following-measured-population',beforeFrameSequence=first['frameSequence'],
+                    sharedAnchors=len(shared),measuredMedianRowDisplacement=displacement,
+                    gestureReceipt=receipt,nativeForwardAdvertised=bool(set(_study_list_region(after[0]).get('nativeActions',())).intersection(('forward','down'))),
+                    nativeEndpointClaimed=False)
+
     def _pages(self, pair, section, *, mutual=False, subject=None, known=()):
         """Re-anchor every item on the current viewport after back or analysis.
 
@@ -2091,6 +2139,20 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         # at the measured native upper endpoint, not whichever items are
         # currently displayed. Already indexed identities remain deduplicated.
         pair=self._wait(pair,active)
+        measured_following=section=='following' and subject is not None and not mutual
+        if measured_following:
+            pair,rows=observed(pair)
+            basis=self._following_population(pair,subject,known)
+            region=_study_list_region(pair[0])
+            if basis and set(region.get('nativeActions',())).intersection(('forward','down')):
+                before=pair;before_rows=rows
+                left,top,right,bottom=region['bounds'];point=dict(x=(left+right)//2,y=bottom-1,x2=(left+right)//2,y2=top+1)
+                pair=self._wait(self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point),active)
+                pair,rows=observed(pair)
+                evidence=self._following_population_receipt(before,before_rows,pair,rows,subject,known)
+                if evidence:
+                    self.section_coverage_evidence=evidence
+                    return
         while True:
             self.check()
             pair,rows=observed(pair)
@@ -2204,10 +2266,15 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     if bottom>top:
                         x=(left+right)//2
                         point=dict(x=x,y=bottom-1,x2=x,y2=top+1)
+                        before_full=pair;before_full_rows=after
                         pair=self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point)
                         pair=self._wait(pair,active)
                         pair,after=observed(pair)
                         if measured_following:
+                            evidence=self._following_population_receipt(before_full,before_full_rows,pair,after,subject,known)
+                            if evidence:
+                                self.section_coverage_evidence=evidence
+                                return
                             # Reverse overlap recovery must use the actual
                             # larger dispatched extent, not the stalled
                             # smaller command's displacement.
@@ -3599,10 +3666,20 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
     def items(self, handle, section, known, *, requested=False):
         if not re.fullmatch(HANDLE, handle) or section not in (*TABS,'following'):
             raise ValueError('Invalid study subject or section')
-        pair = self._requested_profile(handle) if requested else self._profile(handle)
+        self.section_coverage_evidence=None
+        pair=None
+        if section=='following' and requested:
+            candidate=self._read()
+            if self._following_population(candidate,handle,known):
+                # The actual selected nominated list already supplies the
+                # exact population; do not reopen a known complete list
+                # merely to corroborate its physical motion.
+                pair=candidate
+        if pair is None:
+            pair = self._requested_profile(handle) if requested else self._profile(handle)
         ui = pair[0]
         if section == 'following':
-            pair = self._list(ui)
+            if not _active(ui,'following'):pair = self._list(ui)
         elif not _active(ui,section):
             visual=self._observe_default_posts(pair,handle) if section=='posts' else None
             if visual:pair=visual

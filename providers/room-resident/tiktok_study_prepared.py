@@ -107,10 +107,11 @@ class PreparedStore:
                 return None
             return row
         except (OSError,ValueError,TypeError):return None
-    def set_coverage(self,handle,section,status,keys):
+    def set_coverage(self,handle,section,status,keys,evidence=None):
+        row=dict(handle=handle,section=section,status=status,keys=sorted(keys),observedAt=time.time())
+        if evidence is not None:row["observationEvidence"]=evidence
         with self.lock:
-            _atomic(self._path(_id(handle,section,"coverage"),"coverage"),_json(
-                dict(handle=handle,section=section,status=status,keys=sorted(keys),observedAt=time.time())))
+            _atomic(self._path(_id(handle,section,"coverage"),"coverage"),_json(row))
     def clear_coverage(self,handle,section):
         with self.lock:self._path(_id(handle,section,"coverage"),"coverage").unlink(missing_ok=True)
     def remove_handle(self,handle):

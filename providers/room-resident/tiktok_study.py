@@ -19,7 +19,7 @@ import tiktok_study_notes as notes
 
 SECTIONS = ("posts", "following", "likes", "reposts")
 HANDLE = re.compile(r"@[\w.]+",re.UNICODE)
-TABLES = ("tiktok_study_follow_requests", "tiktok_study_requests", "tiktok_study_items", "tiktok_study_item_identity", "tiktok_study_scans", "tiktok_study_profiles", "tiktok_study_cache", "tiktok_study_profile_sources")
+TABLES = ("tiktok_study_follow_requests", "tiktok_study_requests", "tiktok_study_items", "tiktok_study_item_identity", "tiktok_study_scans", "tiktok_study_profiles", "tiktok_study_cache", "tiktok_study_profile_sources", "tiktok_study_coverage_evidence")
 
 
 class Interrupted(Exception):
@@ -38,6 +38,9 @@ def initialize(db):
         """CREATE TABLE IF NOT EXISTS tiktok_study_items(
             handle TEXT, section TEXT, item TEXT, note INTEGER UNIQUE, analysis TEXT,
             PRIMARY KEY(handle,section,item))""",
+        """CREATE TABLE IF NOT EXISTS tiktok_study_coverage_evidence(
+            handle TEXT, section TEXT, evidence TEXT NOT NULL,
+            PRIMARY KEY(handle,section))""",
         """CREATE TABLE IF NOT EXISTS tiktok_study_profile_sources(
             handle TEXT, item TEXT, captured REAL, source TEXT NOT NULL,
             PRIMARY KEY(handle,item))""",
@@ -561,7 +564,15 @@ class Study:
                             if items is not None:items.close();items=None
                         break
                     if status in terminal:
-                        store.set_coverage(handle,section,status,phone_known)
+                        evidence=getattr(browser,"section_coverage_evidence",None) if section=="following" else None
+                        if evidence:
+                            # Operational coverage proof survives queue drain;
+                            # it is not a semantic profile memory.
+                            evidence=dict(evidence,night=self.night["id"],nominationAdded=nomination_added)
+                            with self.transaction(analysis=True) as db:
+                                db.execute("INSERT OR REPLACE INTO tiktok_study_coverage_evidence VALUES(?,?,?)",
+                                           (handle,section,json.dumps(evidence,allow_nan=False)))
+                        store.set_coverage(handle,section,status,phone_known,evidence=evidence)
                         producer_coverage[section]=status
                     out.put(("coverage",(section,status,failure)))
                     if status=="incomplete":break
