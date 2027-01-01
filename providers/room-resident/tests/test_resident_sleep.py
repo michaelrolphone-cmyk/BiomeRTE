@@ -326,3 +326,42 @@ class Schedule(unittest.TestCase):
         self.assertEqual(value['start'],'20:15')
         self.assertEqual(value['override']['night'],override['night'])
         self.assertIsNone(call('owner',{'override':None})['override'])
+
+class StudyHold(unittest.TestCase):
+    setUp=Schedule.setUp
+    start=Schedule.start
+    def test_continuous_exact_nomination_preserves_generation_across_midnight(self):
+        import tiktok_study as study
+        w=self.world
+        study.initialize(w.db)
+        with w.db:w.db.execute("INSERT INTO tiktok_study_requests VALUES(?,?)",('@solo',BED-50))
+        original={'night':'2026-12-26','start':'2026-12-26T00:00','end':'2026-12-27T00:00'}
+        sleep.set_start(self.app,{'override':original},BED-20)
+        w.tick(BED+1)
+        previous=sleep.window(w,BED+1)
+        gen=w.sleep_generation;epoch=self.app.epoch
+        self.app.model_priority=SimpleNamespace(active=False);self.app.brain={}
+        clock=Mock(return_value=BED+1)
+        admitted=study.Study(self.app,previous,clock=clock)
+        result=sleep.set_start(self.app,{'studyHold':{'handle':'@solo','added':BED-50}},BED+2)
+        self.assertTrue(result['studyHold'])
+        self.assertIsNone(result['nextTransition'])
+        self.assertEqual(w.sleep_generation,gen)
+        self.assertEqual(self.app.epoch,epoch)
+        for now in (at('2026-12-27T00:00'),at('2026-12-27T08:01')):
+            w.tick(now)
+            self.assertTrue(sleep.asleep(w,now))
+            self.assertTrue(sleep.same_sleep_interval(w,previous,now))
+            clock.return_value=now
+            admitted.check_analysis()
+            self.assertEqual(w.sleep_generation,gen)
+        now=at('2026-12-27T08:02')
+        with w.db:
+            for section in study.SECTIONS:
+                w.db.execute("INSERT INTO tiktok_study_scans VALUES(?,?,?,?,?)",('@solo',section,'complete',now,now))
+            self.assertTrue(sleep.same_sleep_interval(w,previous,now))  # final result may commit
+        w.tick(now)
+        self.assertFalse(sleep.asleep(w,now))
+        self.assertNotIn('studySleepHold',w.s)
+        self.assertEqual(w.sleep_start,'00:00')
+        self.assertEqual(sleep.status(self.app,now)['nextTransition'],at('2026-12-28T00:00'))

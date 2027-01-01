@@ -88,12 +88,37 @@ def _pending(overrides,now):
                  if v["endAt"]>now),None)
 
 
+def _study_hold(world):
+    hold=getattr(world,'s',{}).get('studySleepHold')
+    return hold if isinstance(hold,dict) else None
+
+
+def _study_hold_pending(world,hold):
+    # Test only at the world sync boundary, not inside the study's
+    # transaction post-check. The final overview must commit before sleep
+    # ownership changes; otherwise the completion itself could roll back.
+    import tiktok_study
+    row=world.db.execute('SELECT added FROM tiktok_study_requests WHERE handle=?',(hold['handle'],)).fetchone()
+    if not row or row[0]!=hold['added']:return None
+    return hold['handle'] in tiktok_study.pending_owner_requests(world.db,handle=hold['handle'])
+
+
+def same_sleep_interval(world, night, now):
+    current=window(world,now)
+    return now<current['end'] and (current['id'],current['start'])==(night['id'],night['start'])
+
+
 def window(world, now=None):
     """Last actual scheduled interval, including a dated one-off night. """
     now = time.time() if now is None else now
     day = datetime.fromtimestamp(now, ZONE).date()
     start = getattr(world, "sleep_start", DEFAULT)
     overrides = _overrides(world)
+    hold=_study_hold(world)
+    if hold and hold['anchor']['start']<=now:
+        # This is the same explicitly extended sleep session, not the
+        # adjacent recurring night. Its duration is completion-dependent.
+        return dict(hold['anchor'],end=float('inf'),studyHold=True)
     # Use real adjacent intervals, not a fixed clock-day assumption.
     lo=hi=day
     candidates=[_effective(day,start,overrides)]
@@ -160,6 +185,12 @@ def sync(world, now, *, edited=False):
     """Called under the world lock before any tick can advance an effect."""
     service = world.sleep_service
     s = world.s
+    hold=_study_hold(world)
+    if hold and not _study_hold_pending(world,hold):
+        # A completed or explicitly removed exact nomination cannot re-arm
+        # the old hold on a future refresh. Return to the recurring schedule.
+        s.pop('studySleepHold',None)
+        world.persist()
     night = window(world, now)
     sleeping = now < night["end"]
     previous = s.get("sleepBeganAt")
@@ -220,19 +251,58 @@ def status(service, now=None):
         overrides = _overrides(world)
         target = night if sleeping else _effective(_calendar_date(night["nextId"]),recurring,overrides)
         # Recurring preferences remain distinct from tonight's effective clock.
-        effective = dict(night=target["id"],startLocal=_local(target["start"]),endLocal=_local(target["end"]),
-                         startAt=target["start"],endAt=target["end"],
+        held=bool(target.get('studyHold'))
+        effective = dict(night=target["id"],startLocal=_local(target["start"]),endLocal=None if held else _local(target["end"]),
+                         startAt=target["start"],endAt=None if held else target["end"],
                          normalWakeLocal=_local(_bounds(_calendar_date(target["id"]),recurring)["end"]),
                          override=bool(target.get("override")))
         return dict(asleep=sleeping, start=recurring,
                     end=_bounds(_calendar_date(target["id"]),recurring)["endLabel"], timezone=ZONE.key,
-                    nextTransition=night["end"] if sleeping else night["nextStart"],
+                    nextTransition=None if held else night["end"] if sleeping else night["nextStart"],
+                     studyHold=held,
                     effective=effective, override=_pending(overrides,now),
                     compute=getattr(service, "sleep_compute", {}),
                     tiktokStudy=getattr(service, "tiktok_study_status", None))
 
 
+def _set_study_hold(service, spec, now=None):
+    world=service.world
+    with world.lock,world.db:
+        now=time.time() if now is None else now
+        if spec is None:
+            world.s.pop('studySleepHold',None)
+            world.persist()
+            sync(world,now)
+            return status(service,now)
+        if not isinstance(spec,dict) or set(spec)!={'handle','added'}:
+            raise ValueError('Choose the exact existing owner nomination for continuous study')
+        import tiktok_study
+        handle=spec['handle'];added=spec['added']
+        if not isinstance(handle,str) or not tiktok_study.HANDLE.fullmatch(handle):
+            raise ValueError('Choose the exact existing owner nomination')
+        row=world.db.execute('SELECT added FROM tiktok_study_requests WHERE handle=?',(handle,)).fetchone()
+        if not row or row[0]!=added or handle not in tiktok_study.pending_owner_requests(world.db,handle=handle):
+            raise ValueError('The exact nomination has no unfinished study')
+        active=_study_hold(world)
+        if active:
+            if (active['handle'],active['added'])!=(handle,added):
+                raise ValueError('Another explicit study hold is active')
+            return status(service,now)
+        world.tick(now)
+        night=window(world,now)
+        if not night['start']<=now<night['end'] or world.s.get('sleepBeganAt')!=night['start']:
+            raise ValueError('Continuous study requires the currently active sleep interval')
+        # Preserve actual physical sleep start/epoch/generation. No edited
+        # sync: this is an extension of an ongoing authorized sleep, not wake.
+        world.s['studySleepHold']=dict(handle=handle,added=added,anchor=night)
+        world.persist()
+        service.sleep_changed.set()
+        return status(service,now)
+
+
 def set_start(service, spec, now=None):
+    if isinstance(spec,dict) and set(spec)=={"studyHold"}:
+        return _set_study_hold(service,spec["studyHold"],now)
     # Backward-compatible recurring edit, one-off edit/clear, or both in a
     # single transaction (e.g. restore a temporary recurring shift).
     if (not isinstance(spec,dict) or not spec or set(spec)-{"start","override"} or
@@ -259,7 +329,9 @@ def set_start(service, spec, now=None):
                 if record["endAt"]>now:
                     _validate_interval(record,start,records)
         world.tick(now)
-        if start != world.sleep_start or records != original:
+        changed=start != world.sleep_start or records != original
+        if changed:
+            world.s.pop("studySleepHold",None)
             world.sleep_start = world.s["sleepStart"] = start
             world.s["sleepOverrides"] = records
             sync(world, now, edited=True)

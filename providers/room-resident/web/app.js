@@ -1708,7 +1708,7 @@ function mountSleep(api){
     const at=new Date(sleep.nextTransition*1000).toLocaleString('en-US',{
       timeZone:sleep.timezone,month:'short',day:'numeric',hour:'numeric',minute:'2-digit'
     });
-    $('#sleep-state').textContent=(sleep.asleep?'Asleep until ':'Awake · sleeps at ')+at+' Boise time';
+    $('#sleep-state').textContent=sleep.studyHold?'Asleep until the current profile study completes':(sleep.asleep?'Asleep until ':'Awake · sleeps at ')+at+' Boise time';
     $('#sleep-hours').textContent=sleep.start+'–'+sleep.end;
     const study=sleep.tiktokStudy;
     const info=[sleep.compute?.summary];
@@ -1724,7 +1724,7 @@ function mountSleep(api){
     }
     $('#sleep-compute').textContent=info.filter(Boolean).join(' · ');
     $('#sleep-effective').textContent=sleep.effective?
-      'Effective '+sleep.effective.startLocal.replace('T',' ')+' to '+sleep.effective.endLocal.replace('T',' ')+
+      'Effective '+sleep.effective.startLocal.replace('T',' ')+' to '+(sleep.studyHold?'profile study completion':sleep.effective.endLocal.replace('T',' '))+
       ' Boise'+(sleep.effective.override?' (one-night override)':''):'';
     // Polling never replaces active edits or interrupts a native time picker.
     if(!editing && bedtime!==sleep.start)input.value=sleep.start;

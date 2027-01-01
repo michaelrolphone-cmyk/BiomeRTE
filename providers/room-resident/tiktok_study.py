@@ -66,10 +66,12 @@ def profile_revision(coverage, note_ids):
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def pending_owner_requests(db):
+def pending_owner_requests(db,*,handle=None):
     """Active owner nominations retain study priority until verified coverage."""
     outstanding=set()
-    for handle,added in db.execute("SELECT handle,added FROM tiktok_study_requests"):
+    query="SELECT handle,added FROM tiktok_study_requests"
+    rows=db.execute(query+" WHERE handle=?",(handle,)) if handle is not None else db.execute(query)
+    for handle,added in rows:
         scans={section:(status,finished) for section,status,finished in db.execute(
             "SELECT section,status,finished FROM tiktok_study_scans WHERE handle=?",(handle,))}
         if any(scans.get(section,(None,None))[0] not in ("complete","private") or
@@ -126,8 +128,8 @@ class Study:
             now=self.clock()
             if (self.service.stop.is_set() or self.generation!=w.sleep_generation
                     or self.service.model_priority.active or self.service.brain.get("imagePriority")
-                    or self.service.brain.get("captionPriority") or not self.night["start"]<=now<self.night["end"]
-                    or not resident_sleep.asleep(w,now) or resident_sleep.window(w,now)!=self.night):
+                    or self.service.brain.get("captionPriority")
+                    or not resident_sleep.same_sleep_interval(w,self.night,now)):
                 raise Interrupted()
             if self.manual and not w.db.execute(
                     "SELECT 1 FROM tiktok_study_requests WHERE handle=?",(self.manual,)).fetchone():
@@ -142,8 +144,7 @@ class Study:
                     or self.generation != w.sleep_generation or w.device.manual
                     or self.session != w.device.session or self.service.model_priority.active
                     or self.service.brain.get("imagePriority") or self.service.brain.get("captionPriority")
-                    or not self.night["start"] <= now < self.night["end"]
-                    or not resident_sleep.asleep(w, now) or resident_sleep.window(w, now) != self.night):
+                    or not resident_sleep.same_sleep_interval(w,self.night,now)):
                 raise Interrupted()
             # A removed explicit request must not authorize another tap. Leave
             # independent mutual-friend discovery and owner Q&A unaffected.

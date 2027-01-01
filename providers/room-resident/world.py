@@ -547,6 +547,7 @@ def _sample(s,now):
         if key in s: result[key]=deepcopy(s[key])
     result.pop('priorStyle', None)
     result.pop('sleepBeganAt', None)
+    result.pop('studySleepHold', None)
     result.pop('sleepStart', None)
     dt=datetime.fromtimestamp(now).astimezone()
     result.update(hour=dt.hour+dt.minute/60,clock=_accepted_body_clock(s) if not a and (s.get('sleepBeganAt') is not None or s.get('silk') and (s.get('_wardrobeCheckpoint') or {}).get('sha256')) else s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
