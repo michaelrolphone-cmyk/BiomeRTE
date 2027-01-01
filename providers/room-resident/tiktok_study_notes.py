@@ -987,6 +987,27 @@ def _citation(row,allowed):
     return dict(text=text,sources=list(dict.fromkeys(i for i in row.get("sources",[]) if type(i) is int and i in allowed)))
 
 
+def _reply_evidence(analysis):
+    return [dict(row) for row in analysis.get("commentReplies",[])
+            if isinstance(row,dict) and row.get("comment") and row.get("reply")]
+
+
+def _unavailable_followed_profile(analysis):
+    # Deterministic unavailable observation emitted by the lightweight
+    # capture path. It remains a retained list entry, not a profile bio.
+    return (not analysis.get("connections") and
+            analysis.get("description","").endswith(": TikTok reports account not found."))
+
+
+REPLY_COMPACT = RULES + """
+Describe the creator's actual response patterns using only the retained
+comment and creator-reply pairs. State the meaningful types of comments
+that received replies and the tone and content of the actual responses.
+Do not infer reactions to comments with no observed reply, dislike,
+absence of engagement, or frequency across all comments. Cite the source
+notes containing the actual pairs."""
+
+
 def summarize(service, handle, facts, coverage, check, cache=None):
     """Reduce each stream separately. Cache only completed, validated nodes.
 
@@ -998,22 +1019,27 @@ def summarize(service, handle, facts, coverage, check, cache=None):
     config = brain.read_config(service.data)
     result = {}
     for section, (label, fields) in SECTIONS.items():
-        if section=="posts":fields=(*fields,"responsePatterns")
-        rows = []
+        rows, reply_rows = [], []
+        retained=sum(f["section"]==section for f in facts)
         for f in facts:
             if f["section"]!=section:continue
             a=f["analysis"]
+            if section=="posts":
+                replies=_reply_evidence(a)
+                if replies:
+                    reply_rows.append(dict(note=f["id"],analysis=dict(commentReplies=replies)))
+            if section=="following" and _unavailable_followed_profile(a):
+                continue
             semantic={k:a[k] for k in ("description","mood","atmosphere","tone",*fields) if a.get(k)}
             semantic["objects"]=[dict(name=o.get("name"),context=o.get("context")) for o in a.get("objects",[]) if isinstance(o,dict)]
-            if a.get("commentReplies"):semantic["commentReplies"]=a["commentReplies"]
             speech=a.get("audio") or {}
             if speech.get("speechSummary"):
                 semantic["speech"]=dict(summary=speech.get("speechSummary"),themes=speech.get("themes"))
             rows.append(dict(note=f["id"],analysis=semantic))
-        if not rows:
+        if not rows and not reply_rows:
             continue
 
-        def reduce_page(page, final):
+        def reduce_page(page, final, fields, guide, retained):
             check()
             allowed = {field: sorted({i for row in page for i in (
                 [row["note"]] if "note" in row else row[field]["sources"])}) for field in fields}
@@ -1026,19 +1052,20 @@ def summarize(service, handle, facts, coverage, check, cache=None):
             data = dict(source=label, interpret={k: FIELDS[k] for k in fields},
                         evidence=page, availableSources=allowed)
             if final:
-                data.update(coverage=coverage.get(section, "unknown"), retained=len(rows))
-            key = hashlib.sha256(_json([COMPACT, config["model"], handle, data]).encode()).hexdigest()
+                data.update(coverage=coverage.get(section, "unknown"), retained=retained)
+            key = hashlib.sha256(_json([guide, config["model"], handle, data]).encode()).hexdigest()
             cached = cache.get(key) if cache is not None else None
             answer = cached
             if answer is None:
                 try:
-                    answer = _ask(service, check, config, COMPACT, data, schema)
+                    answer = _ask(service, check, config, guide, data, schema)
                 except (_TooLarge,brain.TruncatedResponse):
                     if len(page)<2:raise
                     if "note" not in page[0]:
                         return {k:dict(text="; ".join(dict.fromkeys(r[k]["text"] for r in page if r[k]["text"])),sources=list(dict.fromkeys(i for r in page for i in r[k]["sources"]))) for k in fields}
                     mid = len(page) // 2
-                    return reduce_page([reduce_page(page[:mid], False), reduce_page(page[mid:], False)], final)
+                    return reduce_page([reduce_page(page[:mid], False, fields, guide, retained),
+                                        reduce_page(page[mid:], False, fields, guide, retained)], final, fields, guide, retained)
             if not isinstance(answer, dict) or answer.keys() != schema["properties"].keys():
                 raise ValueError("Unexpected profile categories")
             validated = {k: _citation(answer[k], allowed[k]) for k in fields}
@@ -1047,7 +1074,9 @@ def summarize(service, handle, facts, coverage, check, cache=None):
                 cache[key] = validated
             return validated
 
-        result[section] = reduce_page(rows, True)
+        result[section] = reduce_page(rows, True, fields, COMPACT, retained) if rows else {}
+        if reply_rows:
+            result[section].update(reduce_page(reply_rows, True, ("responsePatterns",), REPLY_COMPACT, len(reply_rows)))
     return result
 
 
@@ -1076,8 +1105,13 @@ def write_overview(vault, handle, summary, facts, coverage, now, previous_id=Non
         lines = [f"{section.title()} · {len(ids)} retained · {coverage.get(section, 'unknown')}"]
         for field in fields:
             if field in summary.get(section, {}):
-                claim = _citation(summary[section][field], set(ids))
-                if claim["text"]:
+                allowed=set(ids)
+                if field=="responsePatterns":
+                    allowed={f["id"] for f in facts if f["section"]=="posts" and _reply_evidence(f["analysis"])}
+                elif section=="following" and field=="connections":
+                    allowed={f["id"] for f in facts if f["section"]=="following" and not _unavailable_followed_profile(f["analysis"])}
+                claim = _citation(summary[section][field], allowed)
+                if claim["text"] and (field!="responsePatterns" or claim["sources"]):
                     cites = ", ".join(f"Note-{i:06d}" for i in claim["sources"])
                     lines.append(f"{HEADINGS[field]}\n{claim['text']} ({cites})")
                     links.update(claim["sources"])
