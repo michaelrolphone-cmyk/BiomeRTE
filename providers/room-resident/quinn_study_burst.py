@@ -95,6 +95,78 @@ def opt_out(data, expected=None):
         _atomic(receipt_path(data), None)
 
 
+def _retained_choice(data, mode):
+    """Read existing owner-approved lease custody; never contact a provider."""
+    if not isinstance(mode,dict) or mode.get("model") != MODEL or not mode.get("lease"):
+        return None, "No retained Quinn burst is selected."
+    data=Path(data)
+    if (data/"vast-compute"/"budget-stop.json").exists():
+        return None, "The existing rental budget guard stopped compute."
+    matches=[]
+    for p in (data/"quinn-rented"/"runs").glob("*/vast-lease.json"):
+        row=_read(p)
+        if isinstance(row,dict) and row.get("id")==mode["lease"]:
+            matches.append((p.parent,row))
+    if len(matches)!=1:
+        return None, "The existing retained lease is unavailable."
+    run,row=matches[0]
+    if (row.get("state")!="active" or row.get("purpose")!="quinn"
+            or row.get("retainDisk") is not True or (run/"stop").exists()
+            or (run/"vast-budget-stop.json").exists()
+            or not isinstance(row.get("deadline"),(int,float)) or row["deadline"]<=time.time()):
+        return None, "The approved retained lease is no longer active."
+    # No new monetary authorization is inferred. The same contract's exact
+    # guardian and cycling watcher must still own it.
+    watch=_read(run/"cycle-watcher.json") or {}
+    try:
+        for pid in (row.get("controllerPid"),watch.get("pid")):
+            if type(pid) is not int or pid<=0:raise ProcessLookupError()
+            os.kill(pid,0)
+    except OSError:
+        return None, "The retained lease controller is unavailable."
+    import quinn_config
+    try:
+        selected=quinn_config.Store(data).read()["config"]["model"]
+    except (OSError,ValueError,KeyError,TypeError):
+        return None, "Quinn model selection is unavailable."
+    if selected != MODEL:
+        return None, "Select the attested standard Qwen model before using this retained burst."
+    return row,None
+
+
+def owner_status(data):
+    mode=_read(mode_path(data))
+    row,reason=_retained_choice(data,mode)
+    status=dict(enabled=bool(_enabled(mode)),
+                remoteReady=bool(_ready(mode,_read(receipt_path(data)))),
+                available=row is not None,
+                threshold=mode.get("threshold") if isinstance(mode,dict) else None)
+    if row is not None:
+        status["hourlyRate"]=row.get("rate")
+    elif isinstance(mode,dict):
+        status["reason"]=reason
+    return status
+
+
+def opt_in(data):
+    """Explicit authenticated owner selection of the already approved lease.
+
+    No provider operation occurs here. The independent guardian and queue
+    watcher apply the existing configured budget and selected queue threshold.
+    """
+    path=mode_path(data)
+    with (path.parent/"study-burst.lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        mode=_read(path)
+        if _enabled(mode):
+            return owner_status(data)
+        row,reason=_retained_choice(data,mode)
+        if row is None:raise ValueError(reason)
+        _atomic(receipt_path(data),None)
+        _atomic(path,dict(mode,enabled=True))
+        return owner_status(data)
+
+
 @contextmanager
 def prepared_item(data, handle, section, key, prepared):
     mode = _read(mode_path(data)) if prepared else None
