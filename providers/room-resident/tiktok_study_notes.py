@@ -186,7 +186,11 @@ def semantic_analysis(value):
 
 
 def _comment_norm(value):
-    return " ".join(str(value).casefold().split())
+    import unicodedata
+    # Android includes directional formatting in native comment headings;
+    # OCR may use a straight apostrophe for the same actual visible words.
+    text=unicodedata.normalize("NFKC",str(value)).replace("’","\x27")
+    return " ".join("".join(c for c in text if unicodedata.category(c)!="Cf").casefold().split())
 
 
 def _comment_layout(nodes):
@@ -217,7 +221,8 @@ def _comment_structure_label(text):
     """Actual controls/counters are structural, not message anchors."""
     return bool(re.fullmatch(r"(?:reply(?: to .+)?|like|liked|heart|creator|close|dismiss|more|"
         r"view (?:all |more )?[\d.,]* ?repl(?:y|ies)|hide repl(?:y|ies)|"
-        r"share|follow|following|save|report|like video|read or add comments?|add to favorites|"
+        r"share|follow|following|save|report|like video|read or add comments?|add to favorites|first comment|"
+        r"(?:\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?|\d+(?:s|m|h|d|w|y)(?: ago)?) reply|"
         r"(?:[\d.,]+[kmb]? )?comments?|no more (?:comments|replies)|end of comments|"
         r"(?:add|write) (?:a |1st )?comment(?:\.\.\.)?|"
         r"[\d.,]+[kmb]?|\d+(?:s|m|h|d|w|y)(?: ago)?|\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?)",text))

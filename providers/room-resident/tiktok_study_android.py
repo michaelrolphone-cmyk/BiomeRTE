@@ -1343,7 +1343,9 @@ def _comment_first_observed(ui,region):
 def _comment_advertised_count(ui):
     counts=set()
     for n in ui['nodes']:
-        m=re.fullmatch(r'([\d,]+) comments?',_label(n))
+        import unicodedata
+        label=''.join(c for c in _label(n) if unicodedata.category(c)!='Cf')
+        m=re.fullmatch(r'([\d,]+) comments?',label)
         if m:counts.add(int(m.group(1).replace(',','')))
     return next(iter(counts)) if len(counts)==1 else None
 
