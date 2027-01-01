@@ -86,7 +86,7 @@ def _interruptible(service, check):
             check()
 
 
-def _ask(service, check, config, guide, evidence, schema, frames=(), *, lane="tiktok-study"):
+def _ask(service, check, config, guide, evidence, schema, frames=(), *, lane="tiktok-study", routine=False):
     import brain
     import model_log
     import thought_budget
@@ -110,12 +110,25 @@ def _ask(service, check, config, guide, evidence, schema, frames=(), *, lane="ti
                 learning=next((p for p in profiles if p.get("role")=="learning"),None)
             if learning:
                 body=quinn_config.lane_wire(body,learning)
+            # Routine transcription interpretation and synthesis of already
+            # interpreted fields are direct structured generation, not another
+            # high-effort deliberation. Qwen3.5's general instruct preset:
+            # https://huggingface.co/Qwen/Qwen3.5-9B#best-practices
+            # LM Studio's chat endpoint implements the on/off switch through
+            # reasoning_effort. Retain the owner's context/output allocation
+            # and do not change their saved learning configuration.
+            direct = routine and instance in quinn_config.SUPPORTED_MODELS
+            if direct:
+                body.update(reasoning_effort="none",thinking_budget_tokens=0,
+                            temperature=0.7,top_p=0.8,top_k=20,min_p=0.0,
+                            presence_penalty=1.5,repeat_penalty=1.0)
+            elif learning:
                 body=brain.qwen_general_reasoning(body,"deep")
             capacity,prompt=thought_budget.measure(body)
             check()
             limit=min(capacity,learning["contextTokens"]) if learning else capacity
             configured=learning.get("outputTokens") if learning else None
-            wanted=learning["reasoningTokens"] if learning else 0
+            wanted=0 if direct else learning["reasoningTokens"] if learning else 0
             available=limit-prompt
             budget=min(available,configured) if configured is not None else available
             if budget<=wanted:
@@ -335,7 +348,7 @@ def _interpret_speech(service,check,config,fields,audio,segments):
         try:
             answer=_ask(service,check,config,SPEECH,
                         dict(interpret={k:(FIELDS[k] if k in FIELDS else "Natural presentation tone conveyed by actual wording") for k in fields},
-                             speechSamples=[x["text"] for x in rows]),schema)
+                             speechSamples=[x["text"] for x in rows]),schema,routine=True)
             if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
                 raise ValueError("Unexpected speech interpretation")
             return {k:_text(v) for k,v in answer.items()}
@@ -395,6 +408,37 @@ def prepare_visual_ocr(item,check):
         check()
         if isinstance(page,dict) and "frame" in page and "ocrNodes" not in page:
             page["ocrNodes"]=_comment_ocr(page)
+
+def _merge_descriptions(service,check,config,context,segments,description_schema,content_fields):
+    """Combine only differing interpreted fields; exact details stay intact.
+
+    Segment descriptions are already interpreted by Quinn. Identical fields
+    and distinct authored statements or sound choices need no model call.
+    A direct, structured merge for the differing prose uses all of its
+    evidence, keeps differing meaning, and does not repeat the visual task.
+    """
+    import brain
+    values={k:list(dict.fromkeys(r[k] for r in segments if r.get(k))) for k in content_fields}
+    merged={k:"; ".join(v) for k,v in values.items()}
+    changed={k:v for k,v in values.items() if len(v)>1}
+    if changed:
+        schema=_object({k:description_schema["properties"][k] for k in changed})
+        guide=RULES+"""
+Combine the supplied already-interpreted passages, field by field. Return the requested JSON strings, preserving every distinct concrete observation, spoken meaning, differing interpretation and sequence. Consolidate repeated wording without inventing new information. Do not repeat unrelated fields; use the actual provided passages, not assumptions."""
+        try:
+            answer=_ask(service,check,config,guide,dict(context,fields=changed),schema,routine=True)
+            if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
+                raise ValueError("Unexpected study merge response fields")
+            # An empty answer cannot replace a nonempty observation. On a
+            # malformed or truncated synthesis retain the original distinct
+            # passages as in the former context-overflow fallback.
+            merged.update({k:_content_text(v) or merged[k] for k,v in answer.items()})
+        except (_TooLarge,brain.TruncatedResponse,ValueError):
+            check()
+    merged["authoredStatements"]=list(dict.fromkeys(p for segment in segments for p in segment["authoredStatements"]))
+    merged["soundChoice"]="; ".join(dict.fromkeys(r["soundChoice"] for r in segments if r.get("soundChoice")))
+    return merged
+
 
 def analyze(service, handle, section, item, check):
     """Study all sampled frames, retaining evidence through actual context/output retries."""
@@ -478,14 +522,7 @@ def analyze(service, handle, section, item, check):
             mid=len(indices)//2
             parts=[study(indices[:mid]),study(indices[mid:])]
             segments=[x[0] for x in parts]
-            try:
-                answer=_ask(service,check,config,STUDY+"\nCombine consecutive descriptions of one item; retain the meaningful specifics.",
-                            dict(context,segments=segments),description_schema)
-                merged=descriptions(answer)
-            except (_TooLarge,brain.TruncatedResponse):
-                merged={k:"; ".join(dict.fromkeys(r[k] for r in segments if r.get(k))) for k in content_fields}
-            merged["authoredStatements"]=list(dict.fromkeys(p for segment in segments for p in segment["authoredStatements"]))
-            merged["soundChoice"]="; ".join(dict.fromkeys(r["soundChoice"] for r in segments if r.get("soundChoice")))
+            merged=_merge_descriptions(service,check,config,context,segments,description_schema,content_fields)
             return merged,[obj for _,objects in parts for obj in objects]
         if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
             raise ValueError("Unexpected study response fields")

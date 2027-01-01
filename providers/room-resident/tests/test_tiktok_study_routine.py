@@ -1,0 +1,114 @@
+"""Profiler routing: retain configured cognitive deliberation, but avoid it for
+routine reduction of already sourced text.  No live model/phone required."""
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+import json
+import sys
+import tempfile
+import threading
+
+import model_log
+import quinn_config
+import resident_priority
+import thought_budget
+import tiktok_study_notes as notes
+
+
+class ProfileRoutineInference(TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.service=SimpleNamespace(data=Path(self.tmp.name),
+            model_priority=resident_priority.Priority(),
+            thought_budget=thought_budget.SharedContext(lambda state:None,threading.Event()))
+        self.cfg=quinn_config.default()
+        self.cfg["model"]=quinn_config.STANDARD_MODEL_ALIAS
+        self.learning=next(x for x in self.cfg["lanes"] if x["role"]=="learning")
+        self.learning.update(reasoningEffort="high",reasoningTokens=8192,
+                             contextTokens=32768,outputTokens=16000)
+        self.store=quinn_config.Store(self.service.data)
+        self.store.submit(self.cfg,0)
+        self.before=self.store.path.read_bytes()
+        self.complete=Mock()
+        self.reasoning=Mock(side_effect=lambda body,depth:dict(body,reasoning_effort="high",temperature=1.0))
+        self.fake=SimpleNamespace(
+            model_access=lambda cfg:(nullcontext(self.cfg["model"]),{}),
+            _complete=self.complete,qwen_general_reasoning=self.reasoning,
+            TruncatedResponse=type("TruncatedResponse",(ValueError,),{}))
+        self.module_patch=patch.dict(sys.modules,brain=self.fake)
+        self.module_patch.start()
+        self.addCleanup(self.module_patch.stop)
+        self.measure=patch.object(thought_budget,"measure",return_value=(32768,1000))
+        self.measure.start()
+        self.addCleanup(self.measure.stop)
+        self.check=Mock()
+
+    def test_actual_wire_preserves_output_and_context_and_deep_real_analysis(self):
+        schema=notes._object(dict(description=dict(type="string")))
+        def capture(body,headers):
+            self.assertEqual(model_log.context.get(),(None,"tiktok_study"))
+            active=self.service.thought_budget.snapshot()["active"]["tiktok-study"]
+            self.assertEqual(active["laneContext"],32768)
+            self.assertEqual(active["reasoning"],body["thinking_budget_tokens"])
+            self.assertEqual(body["max_tokens"],16000)
+            return {"description":"Actual source"}
+        self.complete.side_effect=capture
+        notes._ask(self.service,self.check,self.cfg,"Merge",{"text":"source"},schema,routine=True)
+        actual=self.complete.call_args.args[0]
+        self.assertEqual(actual["reasoning_effort"],"none")
+        self.assertEqual(actual["thinking_budget_tokens"],0)
+        self.assertEqual((actual["temperature"],actual["top_p"],actual["top_k"],actual["min_p"],
+                          actual["presence_penalty"],actual["repeat_penalty"]),(0.7,0.8,20,0.0,1.5,1.0))
+        self.reasoning.assert_not_called()
+        notes._ask(self.service,self.check,self.cfg,"Observe",{"text":"source"},schema,
+                   ["data:image/jpeg;base64,YQ=="])
+        deep=self.complete.call_args.args[0]
+        self.assertEqual(deep["thinking_budget_tokens"],8192)
+        self.assertEqual(deep["reasoning_effort"],"high")
+        self.reasoning.assert_called_once()
+        self.assertEqual(self.store.path.read_bytes(),self.before)
+
+    def test_speech_interpretation_direct_and_preserves_all_samples(self):
+        segments=[dict(text="I use blue paint."),dict(text="Then I repair the window.")]
+        self.complete.return_value={"speechSummary":"Blue paint; later repairs the window.",
+                                    "topics":"Painting, window repair","tone":"Casual"}
+        audio=notes._interpret_speech(self.service,self.check,self.cfg,("topics","tone"),{},segments)
+        body=self.complete.call_args.args[0]
+        data=json.loads(body["messages"][1]["content"][0]["text"])
+        self.assertEqual(data["speechSamples"],[x["text"] for x in segments])
+        self.assertEqual(body["reasoning_effort"],"none")
+        self.assertIn("window",audio["speechSummary"])
+        self.assertEqual(audio["themes"]["topics"],"Painting, window repair")
+
+    def test_merge_exact_fields_and_distinct_authored_points_no_generation_when_identical(self):
+        field_schema=notes._object({k:dict(type="string") for k in ("description","tone")})
+        segments=[dict(description="A ceramic bowl.",tone="Calm",authoredStatements=["Blue glaze"],soundChoice=""),
+                  dict(description="A ceramic bowl.",tone="Calm",authoredStatements=["Blue glaze","Baked at noon"],soundChoice="Named instrumental")]
+        row=notes._merge_descriptions(self.service,self.check,self.cfg,{},segments,field_schema,("description","tone"))
+        self.complete.assert_not_called()
+        self.assertEqual(row,dict(description="A ceramic bowl.",tone="Calm",
+                       authoredStatements=["Blue glaze","Baked at noon"],soundChoice="Named instrumental"))
+
+    def test_merge_sends_only_differing_prose_and_preserves_exact_parts(self):
+        field_schema=notes._object({k:dict(type="string") for k in ("description","tone")})
+        segments=[dict(description="A potter shapes a blue bowl.",tone="Calm",authoredStatements=["Blue glaze"],soundChoice="Named instrumental"),
+                  dict(description="The potter sets the bowl near a red mug.",tone="Calm",authoredStatements=["Repairing red mug"],soundChoice="Named instrumental")]
+        def reply(body,headers):
+            data=json.loads(body["messages"][1]["content"][0]["text"])
+            self.assertEqual(data["fields"],{"description":[p["description"] for p in segments]})
+            self.assertEqual(set(body["response_format"]["json_schema"]["schema"]["properties"]),{"description"})
+            self.assertEqual(body["reasoning_effort"],"none")
+            return {"description":"A potter shapes a blue bowl, then sets it near a red mug."}
+        self.complete.side_effect=reply
+        row=notes._merge_descriptions(self.service,self.check,self.cfg,{},segments,field_schema,("description","tone"))
+        self.assertIn("red mug",row["description"])
+        self.assertEqual(row["tone"],"Calm")
+        self.assertEqual(row["authoredStatements"],["Blue glaze","Repairing red mug"])
+        self.assertEqual(row["soundChoice"],"Named instrumental")
+        self.complete.side_effect=None
+        self.complete.return_value={"description":""}
+        fallback=notes._merge_descriptions(self.service,self.check,self.cfg,{},segments,field_schema,("description","tone"))
+        for segment in segments:self.assertIn(segment["description"],fallback["description"])
