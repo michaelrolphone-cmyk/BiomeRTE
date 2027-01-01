@@ -16,10 +16,29 @@ class Watcher(unittest.TestCase):
    with patch.object(w.vast,'shared_stop_fact',return_value=None), patch.object(w,'queued_count',return_value=30),patch.object(w,'activity',return_value=False),patch.object(w,'reconcile',return_value='starting') as rec:
     self.assertEqual(w.pulse(p,path),'starting');rec.assert_called_once()
    write('running'); ready=p/'quinn-config/study-burst.json';ready.write_text('{}')
-   def verify(*args):
+   def verify(*args,**kwargs):
     self.assertFalse(ready.exists());return 'stopping'
    with patch.object(w.vast,'shared_stop_fact',return_value=None),patch.object(w,'queued_count',return_value=0),patch.object(w,'activity',return_value=False),patch.object(w,'close_tunnel'),patch.object(w,'reconcile',side_effect=verify):
     self.assertEqual(w.pulse(p,path),'stopping')
+ def test_final_tail_proof_rechecks_scope(self):
+  import sqlite3
+  from tiktok_study_prepared import PreparedStore
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d);(p/'quinn-config').mkdir();s=PreparedStore(p)
+   with sqlite3.connect(p/'room.sqlite') as db:
+    db.executescript("CREATE TABLE tiktok_study_items(handle,section,item);CREATE TABLE tiktok_study_requests(handle,added);CREATE TABLE tiktok_study_scans(handle,section,status,finished);")
+    db.execute("INSERT INTO tiktok_study_requests VALUES('sample',1)")
+   s.put('sample','posts',{'key':'one'},None)
+   sections={x:'complete' for x in ('posts','likes','reposts','following')}
+   for section in sections:s.set_coverage('sample',section,'complete',['one'] if section=='posts' else [])
+   mode={'enabled':True,'threshold':30,'finalBatch':'resume','burst':'a'*32}
+   receipt={'schema':1,'handle':'sample','night':'night','nominationAdded':1,'sections':sections,'completedAt':2,'burst':mode['burst']}
+   path=p/'quinn-config/study-producer-complete.json'
+   path.write_text(json.dumps(receipt));self.assertTrue(w.final_tail_proof(p,mode,1))
+   self.assertFalse(w.final_tail_proof(p,{**mode,'burst':'b'*32},1))
+   self.assertFalse(w.final_tail_proof(p,mode,2))
+   s.set_coverage('sample','posts','complete',['missing'])
+   self.assertFalse(w.final_tail_proof(p,mode,1))
  def test_disabled_is_dormant_until_terminal(self):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d); path=p/'run'; path.mkdir()

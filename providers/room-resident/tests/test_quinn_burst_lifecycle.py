@@ -10,6 +10,13 @@ class Tests(unittest.TestCase):
   self.assertIsNone(desired_for(m,1,False,"running"))
   self.assertEqual(desired_for({"enabled":False},31,False,"running"),"stopped")
   self.assertIsNone(desired_for({"enabled":False},31,True,"running"))
+ def test_final_tail_only_on_proven_completion(self):
+  m={"enabled":True,"threshold":30,"finalBatch":"resume"}
+  self.assertIsNone(desired_for(m,4,False,"stopped"))
+  self.assertEqual(desired_for(m,4,False,"stopped",producer_complete=True),"running")
+  self.assertEqual(desired_for(m,0,False,"stopped",producer_complete=True),"stopped")
+  self.assertIsNone(desired_for(m,4,True,"stopped",producer_complete=True))
+  self.assertIsNone(desired_for({"enabled":True,"threshold":30},4,False,"stopped",producer_complete=True))
  def test_invalid(self):
   with self.assertRaises(ValueError):desired_for({},-1,False,"running")
 if __name__=="__main__":unittest.main()

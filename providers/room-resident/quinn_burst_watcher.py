@@ -2,7 +2,7 @@
 The retained lease guardian remains independent and enforces the budget floor.
 """
 from pathlib import Path
-import fcntl,json,os,sqlite3,sys,time,urllib.request
+import fcntl,json,math,os,sqlite3,sys,time,urllib.request
 import quinn_study_burst as burst
 from quinn_burst_lifecycle import reconcile,desired_for
 from quinn_burst_remote import ensure_ready,close_tunnel,_api
@@ -10,13 +10,45 @@ from tiktok_study_prepared import PreparedStore
 from mflux_jobs import atomic_json
 import vast_compute as vast
 
-def queued_count(data):
+def queued_rows(data,conn):
     store=PreparedStore(data)
+    return [r for r in store.records() if not conn.execute(
+          "SELECT 1 FROM tiktok_study_items WHERE handle=? AND section=? AND item=?",
+          (r["handle"],r["section"],r["key"])).fetchone()]
+
+def queued_count(data):
+    conn=sqlite3.connect((Path(data)/"room.sqlite").resolve().as_uri()+"?mode=ro",uri=True)
+    try:return len(queued_rows(data,conn))
+    finally:conn.close()
+
+def final_tail_proof(data,mode,queued):
+    if mode.get("finalBatch")!="resume" or not 0<queued<mode["threshold"]:return False
+    receipt=burst._read(Path(data)/"quinn-config"/"study-producer-complete.json")
+    if not isinstance(receipt,dict) or receipt.get("schema")!=1 or receipt.get("burst")!=mode.get("burst"):return False
+    if not isinstance(receipt.get("handle"),str) or not receipt["handle"] or not isinstance(receipt.get("night"),str):return False
+    status=receipt.get("sections")
+    if not isinstance(status,dict) or set(status)!={"posts","likes","reposts","following"} or any(x not in ("complete","private") for x in status.values()):return False
+    finished=receipt.get("completedAt")
+    if type(finished) not in (int,float) or not math.isfinite(finished) or finished<=0:return False
     conn=sqlite3.connect((Path(data)/"room.sqlite").resolve().as_uri()+"?mode=ro",uri=True)
     try:
-        return sum(1 for r in store.records() if not conn.execute(
-          "SELECT 1 FROM tiktok_study_items WHERE handle=? AND section=? AND item=?",
-          (r["handle"],r["section"],r["key"])).fetchone())
+        rows=queued_rows(data,conn)
+        nomination=conn.execute("SELECT added FROM tiktok_study_requests WHERE handle=?",(receipt["handle"],)).fetchone()
+        if (nomination[0] if nomination else None)!=receipt.get("nominationAdded"):return False
+        if len(rows)!=queued or len({r["id"] for r in rows})!=queued:return False
+        if not all(r["handle"]==receipt["handle"] and r["section"] in status for r in rows):return False
+        store=PreparedStore(data)
+        for section,result in status.items():
+            coverage=store.coverage(receipt["handle"],section)
+            if coverage is not None:
+                if coverage["status"]!=result:return False
+                known={r["key"] for r in store.records(receipt["handle"],section)}
+                known.update(r[0] for r in conn.execute("SELECT item FROM tiktok_study_items WHERE handle=? AND section=?",(receipt["handle"],section)))
+                if not set(coverage["keys"])<=known:return False
+            else:
+                scan=conn.execute("SELECT status,finished FROM tiktok_study_scans WHERE handle=? AND section=?",(receipt["handle"],section)).fetchone()
+                if not scan or scan[0]!=result or type(scan[1]) not in (int,float) or (nomination and scan[1]<nomination[0]):return False
+        return True
     finally:conn.close()
 
 def activity(data):
@@ -48,7 +80,7 @@ def pulse(data,path):
     ready=burst._read(ready_path)
     if mode.get("enabled") and local_state=="running" and not command and queued>0 and burst._ready(mode,ready):
         return "running"
-    if mode.get("enabled") and local_state=="stopped" and not command and queued<mode["threshold"]:
+    if mode.get("enabled") and local_state=="stopped" and not command and queued<mode["threshold"] and not final_tail_proof(data,mode,queued):
         return "stopped"
     if not mode.get("enabled") and local_state=="stopped" and not command:
         close_tunnel(data,mode);return "disabled"
@@ -67,7 +99,8 @@ def pulse(data,path):
         fcntl.flock(lock,fcntl.LOCK_EX)
         if burst._read(mode_path)!=mode:return "mode-changed"
         queued=queued_count(data)
-        desired=desired_for(mode,queued,active,local_state)
+        producer_complete=final_tail_proof(data,mode,queued)
+        desired=desired_for(mode,queued,active,local_state,producer_complete=producer_complete)
         if desired=="stopped" and local_state!="stopped":
             ready_path.unlink(missing_ok=True)
     # Cloud I/O is deliberately outside study-burst.lock. The consumer can
@@ -75,7 +108,7 @@ def pulse(data,path):
     if desired=="stopped" and not active:
         close_tunnel(data,mode)
     if not active or command:
-        state=reconcile(data,path,mode,queued,active)
+        state=reconcile(data,path,mode,queued,active,producer_complete=producer_complete)
     else:return "analysis-active"
     if state=="blocked":
         burst.opt_out(data,expected=mode);close_tunnel(data,mode);return "blocked"
