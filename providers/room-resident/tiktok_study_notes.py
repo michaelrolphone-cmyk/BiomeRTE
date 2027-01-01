@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import hashlib
 import base64
 import math
+import re
 import json
 import threading
 from urllib.error import HTTPError
@@ -183,13 +184,153 @@ def semantic_analysis(value):
     return result
 
 
+
+def _comment_norm(value):
+    return " ".join(str(value).casefold().split())
+
+
+def _comment_layout(nodes):
+    """Use actual measured text rectangles, never infer from row ordinals."""
+    result=[]
+    for node in nodes:
+        label=_comment_norm(node.get("label",""))
+        b=node.get("bounds")
+        if not label or not isinstance(b,(list,tuple)) or len(b)!=4:continue
+        if not all(isinstance(v,(int,float)) and math.isfinite(v) for v in b):continue
+        if b[2]<=b[0] or b[3]<=b[1]:continue
+        row=(label,tuple(b))
+        # Prefer specific text rectangles when native and OCR both observe
+        # an identical label at the same measured location.
+        same=[i for i,(text,old) in enumerate(result) if text==label and
+              max(old[0],b[0])<min(old[2],b[2]) and max(old[1],b[1])<min(old[3],b[3])]
+        if same:
+            i=same[0];old=result[i][1]
+            if (b[2]-b[0])*(b[3]-b[1])<(old[2]-old[0])*(old[3]-old[1]):result[i]=row
+        else:result.append(row)
+    headings=[b[3] for text,b in result if re.fullmatch(r"(?:[\d.,]+[kmb]? )?comments?",text)]
+    composers=[b[1] for text,b in result if re.fullmatch(r"(?:add|write) (?:a |1st )?comment(?:\.\.\.)?",text)]
+    top=min(headings,default=0);bottom=min((v for v in composers if v>top),default=1000)
+    return [(text,b) for text,b in result if top<=b[1] and b[3]<=bottom]
+
+
+def _comment_structure_label(text):
+    """Actual controls/counters are structural, not message anchors."""
+    return bool(re.fullmatch(r"(?:reply(?: to .+)?|like|liked|heart|creator|close|dismiss|more|"
+        r"view (?:all |more )?[\d.,]* ?repl(?:y|ies)|hide repl(?:y|ies)|"
+        r"share|follow|following|save|report|like video|read or add comments?|add to favorites|"
+        r"(?:[\d.,]+[kmb]? )?comments?|no more (?:comments|replies)|end of comments|"
+        r"(?:add|write) (?:a |1st )?comment(?:\.\.\.)?|"
+        r"[\d.,]+[kmb]?|\d+(?:s|m|h|d|w|y)(?: ago)?|\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?)",text))
+
+
+def _comment_stitch(layouts):
+    """Join actual overlapping message geometry across adjacent views."""
+    combined=list(layouts[0]);placed=[list(layouts[0])]
+    previous=list(layouts[0]);offset=0.
+    for current in layouts[1:]:
+        def unique(rows):
+            found={}
+            for text,b in rows:
+                if not _comment_structure_label(text):found.setdefault(text,[]).append(b)
+            return {t:bs[0] for t,bs in found.items() if len(bs)==1}
+        a,b=unique(previous),unique(current);anchors=[]
+        for text in a.keys()&b.keys():
+            x,y=a[text],b[text]
+            if max(x[0],y[0])>=min(x[2],y[2]):continue
+            anchors.append((x[1]-y[3],x[3]-y[1],(x[1]+x[3]-y[1]-y[3])/2))
+        if not anchors:return None
+        # A shared word alone does not establish a continuing message.
+        # A coherent shared heading/body or several actual content rows
+        # provide a translation, measured from their own text extents.
+        groups={tuple(i for i,(lo,hi,_) in enumerate(anchors) if lo<=v<=hi)
+                for v in [z for lo,hi,mid in anchors for z in (lo,hi,mid)]}
+        groups={g for g in groups if len(g)>1}
+        if not groups:return None
+        size=max(map(len,groups));best=[g for g in groups if len(g)==size]
+        if len(best)!=1:return None
+        from statistics import median
+        offset+=median(anchors[i][2] for i in best[0])
+        moved=[(text,(v[0],v[1]+offset,v[2],v[3]+offset)) for text,v in current]
+        for text,box in moved:
+            if not any(t==text and max(box[0],old[0])<min(box[2],old[2])
+                       and max(box[1],old[1])<min(box[3],old[3]) for t,old in combined):
+                combined.append((text,box))
+        placed.append(moved);previous=list(current)
+    return combined,placed
+
+
+def _verified_creator_exchange(pages,exchange,handle,read_ocr):
+    """Bind the creator's actual reply to its nearest enclosing parent."""
+    if not isinstance(exchange,dict):return None
+    parent=exchange.get("parentText","");reply=exchange.get("replyText","")
+    parent_author=exchange.get("parentAuthor","");reply_author=exchange.get("replyAuthor","")
+    badge=exchange.get("creatorLabel","");pi,ri=exchange.get("parentView"),exchange.get("replyView")
+    if not (type(pi) is int and type(ri) is int and 0<=pi<=ri<len(pages)
+            and all(_comment_norm(x) for x in (parent,reply,parent_author,reply_author,badge))):return None
+    target=_comment_norm(handle)
+    def has_handle(value):return target in re.findall(r"@[\w.-]+",value)
+    def creator_badge(value):return value=="creator" or has_handle(value) or value.endswith(" · creator") or value.endswith(" creator")
+    if not creator_badge(_comment_norm(badge)):return None
+    layouts=[]
+    for i in range(pi,ri+1):
+        page=pages[i]
+        layouts.append(_comment_layout([*(page.get("nodes") or []),*read_ocr(i)]))
+    stitched=_comment_stitch(layouts) if len(layouts)>1 else (layouts[0],layouts)
+    if not stitched:return None
+    rows,placed=stitched
+    if not rows:return None
+    def matching(value,locations):
+        wanted=_comment_norm(value)
+        exact=[r for r in locations if r[0]==wanted]
+        return exact or [r for r in locations if wanted and wanted in r[0]]
+    def line(a,b):
+        return max(a[1],b[1])<min(a[3],b[3])
+    def left_aligned(a,b):
+        return abs(a[0]-b[0])<=max(a[3]-a[1],b[3]-b[1])
+    controls=[b for t,b in rows if re.fullmatch(r"reply(?: to .+)?",t)]
+    def body_pairs(author,text,locations):
+        for an,ab in matching(author,rows):
+            for tn,tb in matching(text,locations):
+                if an==tn and ab==tb:
+                    yield (ab,tb);continue
+                if ab[1]>tb[1] or not left_aligned(ab,tb):continue
+                # Actual Reply actions delimit successive message rows.
+                if any(ab[3]<=c[1]<=tb[1] for c in controls):continue
+                yield (ab,tb)
+    verified=[]
+    for pa,pb in body_pairs(parent_author,parent,placed[0]):
+        for ra,rb in body_pairs(reply_author,reply,placed[-1]):
+            if pb[3]>ra[1] or rb[1]<ra[1]:continue
+            # The creator badge belongs to the replying author's heading,
+            # not a label elsewhere above the response.
+            if not any((line(ra,cb) or ra==cb) and creator_badge(t)
+                       for t,cb in matching(badge,placed[-1])):continue
+            parent_level=max(pa[0],pb[0]);reply_level=min(ra[0],rb[0])
+            # Both actual reply heading and body must be deeper than both
+            # parent left edges; the midpoint separates the measured levels.
+            if reply_level<=parent_level:continue
+            split=(parent_level+reply_level)/2
+            # An intervening top-level message detaches the earlier parent.
+            # A nested sibling reply may intervene without changing thread.
+            intervening=[(t,b) for t,b in rows if pb[3]<=b[1] and b[3]<=ra[1]
+                         and not _comment_structure_label(t) and b[0]<=split]
+            if intervening:continue
+            verified.append((pa,pb,ra,rb))
+    if not verified:return None
+    signatures={(p[1],r[1]) for _,p,_,r in verified}
+    if len(signatures)!=1:return None
+    return dict(comment=parent,reply=reply,tone=exchange.get("tone",""),topic=exchange.get("topic",""))
+
+
 def _creator_comment_analysis(service,handle,item,check,config):
     """Read actual public creator-attributed parent/reply pairs only."""
     import brain,re
     pages=item.get("commentFrames") or []
     if not pages:return []
     schema=_object(dict(exchanges=dict(type="array",items=_object(dict(
+        parentAuthor=dict(type="string",description="Actual visible author label of the parent comment."),
         parentText=dict(type="string",description="Actual visible parent comment text."),
+        replyAuthor=dict(type="string",description="Actual visible author label of the creator reply, alongside its Creator badge or exact handle."),
         replyText=dict(type="string",description="Actual visible textual reply authored by this video's creator, not a summary of absence."),
         creatorLabel=dict(type="string",description="Actual visible exact account handle or Creator badge adjoining the reply author."),
         parentView=dict(type="integer",description="Actual supplied view showing this parent comment."),
@@ -197,51 +338,23 @@ def _creator_comment_analysis(service,handle,item,check,config):
         tone=dict(type="string"),topic=dict(type="string"))))))
     guide=RULES+"""
 Find only public parent comments with a visible actual reply from this video's creator.
-Return the actual visible parent words and actual creator response words, the exact visible
-Creator badge or account handle associated with the replying author, and the supplied
+Return the actual parent author and parent words, the actual replying author and response
+words, the exact visible Creator badge or account handle on that replying author’s heading, and the supplied
 view indices where the parent and creator reply appear. They must belong to the same thread
-using the actual displayed conversation structure. A comment without a displayed creator
+using the actual displayed conversation structure and nested reply indentation. If views
+differ, the adjacent views must visibly continue the same message thread. A comment without a displayed creator
 reply is not an exchange and contributes no entry. Do not include other replies or infer
 a response from a Like, heart or reaction. Tone and topic describe the real reply/comment.
 Do not reproduce song lyrics. Do not describe app controls or interface text as comment content.
 """
-    def norm(v):return " ".join(str(v).casefold().split())
     ocr_cache={}
-    def source_nodes(i):
-        # Native actual labels first. If accessibility omitted visible text,
-        # use local OCR of the full paired image for actual readable labels.
-        return pages[i].get("nodes") or [dict(label=x) for x in pages[i].get("text",[])]
     def read_ocr(i):
         if i not in ocr_cache:
             cached=pages[i].get("ocrNodes")
-            ocr_cache[i]=cached if isinstance(cached,list) else _comment_ocr(pages[i])
+            ocr_cache[i]=cached if isinstance(cached,list) and all(n.get("bounds") for n in cached) else _comment_ocr(pages[i])
         return ocr_cache[i]
-    def matches(nodes,text):
-        value=norm(text)
-        return [n for n in nodes if value and value in norm(n.get("label",""))]
-    def creator(text):
-        value=norm(text)
-        return norm(handle) in value or bool(re.search(r"\bcreator\b",value))
     def verify(exchange):
-        if not isinstance(exchange,dict):return None
-        parent=exchange.get("parentText","");reply=exchange.get("replyText","");author=exchange.get("creatorLabel","")
-        pi,ri=exchange.get("parentView"),exchange.get("replyView")
-        if not (type(pi) is int and type(ri) is int and 0<=pi<=ri<len(pages) and creator(author)):
-            return None
-        parents=source_nodes(pi);replies=source_nodes(ri)
-        parent_nodes=matches(parents,parent);reply_nodes=matches(replies,reply);author_nodes=matches(replies,author)
-        if not parent_nodes:parent_nodes=matches(read_ocr(pi),parent)
-        if not reply_nodes:reply_nodes=matches(read_ocr(ri),reply)
-        if not author_nodes:author_nodes=matches(read_ocr(ri),author)
-        if not (parent_nodes and reply_nodes and author_nodes):return None
-        # A creator label must adjoin the actual response in native reading
-        # order/geometry, and the parent precedes the child if co-visible.
-        # Exact native combined author/reply labels also provide the binding.
-        pairs=[(a,r) for a in author_nodes for r in reply_nodes if a is r or
-               (a.get("y") is not None and r.get("y") is not None and a["y"]<=r["y"])]
-        if not pairs:return None
-        if pi==ri and not any(p.get("y",0)<=r.get("y",0) for p in parent_nodes for _,r in pairs):return None
-        return dict(comment=parent,reply=reply,tone=exchange.get("tone",""),topic=exchange.get("topic",""))
+        return _verified_creator_exchange(pages,exchange,handle,read_ocr)
     def ask(indices):
         data=dict(subject=handle,publicCommentViews=[dict(index=i,nativeText=pages[i]["text"],nativeNodes=pages[i].get("nodes",[])) for i in indices])
         return _ask(service,check,config,guide,data,schema,[pages[i]["frame"] for i in indices],lane="tiktok-study")
@@ -379,7 +492,8 @@ var rows:[[String:Any]]=[]
 for o in r.results ?? [] {
  if let text=o.topCandidates(1).first?.string {
   let b=o.boundingBox
-  rows.append(["label":text,"x":Int(b.midX*1000),"y":Int((1-b.midY)*1000)])
+  rows.append(["label":text,"x":Int(b.midX*1000),"y":Int((1-b.midY)*1000),
+               "bounds":[Int(b.minX*1000),Int((1-b.maxY)*1000),Int(b.maxX*1000),Int((1-b.minY)*1000)]])
  }
 }
 print(String(data:try JSONSerialization.data(withJSONObject:rows),encoding:.utf8)!)
