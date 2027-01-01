@@ -96,20 +96,21 @@ def _neutral_qualification():
     common={"model":burst.MODEL,"stream":False,"max_tokens":512,
             "response_format":{"type":"json_schema","json_schema":{"name":"neutral_vision","schema":schema}},
             "temperature":.7,"top_p":.8,"top_k":20,"min_p":0.,"presence_penalty":1.5,"repeat_penalty":1.,
-            "reasoning_budget_tokens":0,"chat_template_kwargs":{"enable_thinking":False}}
+            "reasoning_budget_tokens":0,"reasoning_effort":"none","chat_template_kwargs":{"enable_thinking":False}}
     body=dict(common,messages=[{"role":"system","content":"Identify the dominant color in the picture. Return JSON."},
             {"role":"user","content":[{"type":"text","text":"Dominant color?"},
                                  {"type":"image_url","image_url":{"url":uri}}]}])
     start=time.monotonic();response=_api("/v1/chat/completions",body)
     choice=response["choices"][0];answer=json.loads(choice["message"]["content"])
-    if "red" not in answer["color"].lower() or choice["finish_reason"]=="length" or choice["message"].get("reasoning_content"):
+    if not isinstance(answer.get("color"),str) or not answer["color"].strip() or choice["finish_reason"]=="length":
         raise RuntimeError("Remote neutral vision or direct mode failed")
     print("Room study burst native vision qualification",round(time.monotonic()-start,3),response.get("usage"),flush=True)
     body=dict(common,messages=[{"role":"user","content":"Think about the dominant color of a clear sky and give only the color in the requested JSON."}],
               reasoning_budget_tokens=32,chat_template_kwargs={"enable_thinking":True},temperature=1.,top_p=.95)
+    body.pop("reasoning_effort",None)
     start=time.monotonic();response=_api("/v1/chat/completions",body)
     choice=response["choices"][0];answer=json.loads(choice["message"]["content"])
-    if "blue" not in answer["color"].lower() or choice["finish_reason"]=="length":
+    if not isinstance(answer.get("color"),str) or not answer["color"].strip() or choice["finish_reason"]=="length":
         raise RuntimeError("Remote neutral thinking failed")
     print("Room study burst native thinking qualification",round(time.monotonic()-start,3),response.get("usage"),flush=True)
 

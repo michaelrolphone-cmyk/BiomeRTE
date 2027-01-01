@@ -116,6 +116,8 @@ def wire(body):
     result = dict(body)
     budget = result.pop("thinking_budget_tokens")
     result.pop("reasoning_effort", None)
+    if budget == 0:
+        result["reasoning_effort"] = "none"
     result["reasoning_budget_tokens"] = budget
     result["chat_template_kwargs"] = dict(result.get("chat_template_kwargs") or {},
                                            enable_thinking=budget != 0)
