@@ -43,6 +43,12 @@ class StudyUnavailable(RuntimeError):
     """A coverage gap. Retain existing observations and retry from the UI."""
 
 
+class NavigationReobserve(StudyUnavailable):
+    """Measured read-only target has not dispatched; observe it again."""
+    before_dispatch=True
+    navigation_reobserve=True
+
+
 class Hidden(StudyUnavailable):
     """An explicit privacy notice, distinct from an empty or missing tab."""
 
@@ -1507,7 +1513,7 @@ class Browser:
                 ticket['ownerFollow']=dict(owner_follow)
             if readonly_navigation:
                 if not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')) or data!=_readonly_profile_point(ui,self.last_pair[2],readonly_navigation):
-                    raise StudyUnavailable('Exact read-only profile navigation proof unavailable')
+                    raise NavigationReobserve('Exact read-only profile navigation proof unavailable')
                 ticket['readOnlyNavigation']=dict(readonly_navigation)
             if target in android.TOUCH or target=='back' and visual_boxes:
                 # Obtain the original authenticated paired JPEG, if still
@@ -1527,7 +1533,9 @@ class Browser:
             elif measured_scroll:ticket['studyNavigationPurpose']='measured-study-scroll'
             else:ticket['studyNavigationPurpose']=target
             if (visual_navigation or readonly_navigation or measured_scroll or owner_follow and owner_follow.get('visual')) and not ticket.get('interactionProof'):
-                raise StudyUnavailable('Measured visible navigation proof unavailable')
+                if owner_follow:raise StudyUnavailable('Measured visible navigation proof unavailable')
+                print('Room study local navigation proof unavailable: '+json.dumps(dict(target=target,paired=bool(self.last_pair and self.last_pair[:2]==(ui.get('view'),ui.get('capturedAt'))),readonly=bool(readonly_navigation),semantic=semantic_navigation is not None,scroll=bool(measured_scroll),media=bool(media_hold),boxes=len(visual_boxes))),flush=True)
+                raise NavigationReobserve('Measured visible navigation proof unavailable')
             w.study_input = ticket
         try:
             while True:
@@ -1547,6 +1555,8 @@ class Browser:
                                     'Measured read-only profile navigation changed; reobserve',
                                     'Verified TikTok search editor changed')))
                             if stale_navigation:
+                                if before_dispatch and not owner_follow:
+                                    raise NavigationReobserve('Measured Android navigation target changed; reobserve: '+reason)
                                 exc=StudyUnavailable('Measured Android navigation target changed; reobserve: '+reason)
                                 exc.before_dispatch=before_dispatch
                                 exc.navigation_reobserve=not owner_follow
@@ -2291,23 +2301,24 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         self._menu_ocr_cache=(key,rows)
         return rows
 
-    def _menu_action(self,pair,labels):
+    def _menu_action(self,pair,labels,*,prefer_visual=False):
         ui,frame=pair
         import tiktok_study_notes as notes
         desired={' '.join(s.casefold().split()) for s in labels}
         nodes=[n for n in ui['nodes'] if ' '.join(_label(n).split()) in desired and not n.get('editable')]
-        if len(nodes)==1 and len(' '.join(_label(nodes[0]).split()).split())==max(len(x.split()) for x in desired):return dict(node=nodes[0],label=' '.join(_label(nodes[0]).split()))
+        native=(dict(node=nodes[0],label=' '.join(_label(nodes[0]).split())) if len(nodes)==1 and len(' '.join(_label(nodes[0]).split()).split())==max(len(x.split()) for x in desired) else None)
+        if native and not prefer_visual:return native
         # Some real accessibility providers expose a generic parent and
         # separate drawn label lines; bind the unique measured on-screen
         # phrase and its actual local parent/hit region.
         rows=self._joined_menu_rows(self._menu_ocr_rows(pair))
         matching=[(t,b) for t,b in rows if t in desired]
-        if not matching:return None
+        if not matching:return native
         words=max(len(t.split()) for t,b in matching)
-        hits=[b for t,b in matching if len(t.split())==words]
-        if len(hits)!=1:return None
-        l,t,r,b=hits[0]
-        return dict(point={'x':round((l+r)/2),'y':round((t+b)/2)},
+        hits=[(label,bounds) for label,bounds in matching if len(label.split())==words]
+        if len(hits)!=1:return native
+        label,(l,t,r,b)=hits[0]
+        return dict(label=label,point={'x':round((l+r)/2),'y':round((t+b)/2)},
                     box={'x1':l/1000,'y1':t/1000,'x2':r/1000,'y2':b/1000})
 
     def _tap_menu_action(self,pair,action,labels):
@@ -2327,16 +2338,17 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             return self._send(current,'tap',visual_navigation=True,visual_boxes=[chosen['box']],**point)
         try:
             return tap(ui,action)
-        except StudyUnavailable as exc:
-            if not exact or not getattr(exc,'before_dispatch',False) or 'target changed; reobserve' not in str(exc):raise
+        except NavigationReobserve:
+            if not exact:raise
             fresh=self._read(newer=True)
             share,speed,_,_=self._media_sheet(fresh)
             if fresh[0].get('package')!=ui.get('package') or not (share or speed):raise
-            rebound=self._menu_action(fresh,(exact,))
+            # If native semantic proof failed, the actual uniquely measured
+            # same OCR label may support its own local visual proof. Do not
+            # substitute a coordinate or choose a different menu option.
+            rebound=self._menu_action(fresh,(exact,),prefer_visual=action.get('node') is not None)
             if not rebound:raise
             print('Room study reobserved native menu action: '+exact,flush=True)
-            # This independent newly paired target may still be unavailable;
-            # let the observed failure drive the next native fallback.
             return tap(fresh[0],rebound)
 
     def _media_sheet(self,pair):
@@ -2379,7 +2391,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 pair=self._send(ui,'back',visual_navigation=bool(box),visual_boxes=[box] if box else (),
                                 semantic_navigation=node)
             except StudyUnavailable as exc:
-                if 'target changed; reobserve' not in str(exc):raise
+                if not isinstance(exc,NavigationReobserve):raise
                 # The rejected input never executed. Reobserve before
                 # deciding whether the exact actual modal is still open.
                 pair=self._read(newer=True)
@@ -2424,11 +2436,32 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         recovered=storage.recover_ready()
         if recovered is not None:
             return self._prepare_native_saved_video(pair,key,storage,recovered,time.time(),rate)
+        if storage.attempt and not storage.attempt.get("notStarted"):
+            # An exact item-specific acquisition intent already existed.
+            # It may have dispatched or lost its receipt. Never repeat Save
+            # merely because its MediaStore row was not yet bound.
+            storage.before={int(k):None for k in storage.attempt.get("before",())}
+            if storage.attempt.get("row") is not None:return pair,None
+            if storage.attempt.get("dispatched"):
+                while True:
+                    self.check()
+                    rows={k:v for k,v in storage.rows().items() if k not in storage.before}
+                    if len(rows)!=1:break
+                    candidate,(pending,size)=next(iter(rows.items()))
+                    if not pending and size>0:
+                        return self._prepare_native_saved_video(pair,key,storage,candidate,storage.attempt["started"],rate)
+                    if not pending:break
+                    pair=self._read(newer=True)
+                    current_movie=_movie(pair[0])
+                    if not current_movie or current_movie[0]!=identity:return pair,None
+            # No positive acquired row, or uncertain ownership: normal
+            # playback can proceed while the exact journal stays intact.
+            return pair,None
         point=self._hold_media_point(ui)
         if point:
             try:pair=self._send(ui,'hold',visual_navigation=True,media_hold=True,**point)
             except StudyUnavailable as exc:
-                if 'target changed; reobserve' not in str(exc):raise
+                if not isinstance(exc,NavigationReobserve):raise
                 return self._read(newer=True),None
             pair=self._read(newer=True)
         else:
@@ -2436,7 +2469,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if not share_node:return pair,None
             try:pair=self._tap_public_readonly(ui,share_node,share)
             except StudyUnavailable as exc:
-                if 'target changed; reobserve' not in str(exc):raise
+                if not isinstance(exc,NavigationReobserve):raise
                 return self._read(newer=True),None
             pair=self._read(newer=True)
         ui,frame=pair
@@ -2450,7 +2483,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         storage.attempt=None;storage.write_attempt(started=started)
         try:pair=self._tap_menu_action(pair,action,labels)
         except StudyUnavailable as exc:
-            if 'target changed; reobserve' not in str(exc):raise
+            if getattr(exc,"before_dispatch",False):
+                storage.write_attempt(notStarted=True)
+            if not isinstance(exc,NavigationReobserve):raise
             return self._restore_movie(self._read(newer=True),identity),None
         storage.write_attempt(dispatched=True)
         key_id=None
@@ -2582,7 +2617,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if point:
             try:menu=self._send(ui,'hold',visual_navigation=True,media_hold=True,**point)
             except StudyUnavailable as exc:
-                if 'target changed; reobserve' not in str(exc) and 'pixels changed; reobserve' not in str(exc):raise
+                if not isinstance(exc,NavigationReobserve):raise
                 return None
             menu=self._read(newer=True)
             if self._speed_options(menu):return menu
@@ -2742,7 +2777,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if saved is not None:return ui,saved
         try:(ui,frame),speed=self._observed_playback_speed((ui,frame))
         except StudyUnavailable as exc:
-            if 'target changed; reobserve' not in str(exc):raise
+            if not isinstance(exc,NavigationReobserve):raise
             original=_movie(ui)[0]
             ui,frame=self._restore_movie(self._read(newer=True),original)
             if getattr(self,'_study_pending_speed',False):ui,frame=self._restore_normal_speed((ui,frame),original)
