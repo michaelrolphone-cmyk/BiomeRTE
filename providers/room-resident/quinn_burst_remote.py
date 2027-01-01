@@ -79,7 +79,8 @@ def close_tunnel(data, mode):
         except ProcessLookupError:pass
     p=_tunnel_path(data)
     row=burst._read(p)
-    if isinstance(row,dict) and row.get("burst")==mode.get("burst"):
+    if (isinstance(row,dict) and row.get("burst")==mode.get("burst")
+            and row.get("lease")==mode.get("lease")):
         p.unlink(missing_ok=True)
 
 
@@ -165,8 +166,13 @@ else echo missing; fi"""
         raise RuntimeError("Remote standard artifact attestation failed")
     if _owned_tunnel(data,mode) is None:
         prior_tunnel=burst._read(_tunnel_path(data))
-        if isinstance(prior_tunnel,dict) and prior_tunnel.get("burst")==mode["burst"]:
-            raise RuntimeError("Retained Quinn SSH tunnel exited")
+        if isinstance(prior_tunnel,dict):
+            if prior_tunnel.get("burst")!=mode["burst"] or prior_tunnel.get("lease")!=mode["lease"]:
+                raise RuntimeError("Unexpected tunnel ownership receipt")
+            # Direct authenticated SSH and the remote artifact/service proof
+            # already succeeded. Retire the exact dead tunnel receipt, never
+            # signal a reused or unrelated PID; recreate its owned forward.
+            close_tunnel(data,mode)
         with socket.socket() as test:
             if test.connect_ex(("127.0.0.1",18778))==0:
                 raise RuntimeError("Unexpected local Quinn tunnel")
@@ -193,3 +199,4 @@ else echo missing; fi"""
     except BaseException:
         close_tunnel(data,mode)
         raise
+
