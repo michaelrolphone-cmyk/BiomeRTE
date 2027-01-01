@@ -78,15 +78,30 @@ def pulse(data,path):
     local_state=row.get("computeState")
     command=(path/"compute-control.json").exists()
     ready=burst._read(ready_path)
-    if mode.get("enabled") and local_state=="running" and not command and queued>0 and burst._ready(mode,ready):
-        return "running"
+    if mode.get("enabled") and local_state=="running" and not command and queued>0:
+        if burst._ready(mode,ready):return "running"
+        # Interrupted transport readiness is not a new provider admission.
+        # Requalify the existing running server independently of an active
+        # local item, which may legitimately finish during preparation.
+        try:return ensure_ready(data,path,mode)
+        except Exception:
+            burst.opt_out(data,expected=mode);close_tunnel(data,mode)
+            return "service-failed"
     if mode.get("enabled") and local_state=="stopped" and not command and queued<mode["threshold"] and not final_tail_proof(data,mode,queued):
         return "stopped"
     if not mode.get("enabled") and local_state=="stopped" and not command:
         close_tunnel(data,mode);return "disabled"
     # Check actual room state before stopping. A prepared .meta remains
     # retained through actual analysis until durable commit/removal.
-    active=activity(data)
+    if local_state=="stopped" and not command and mode.get("enabled"):
+        # A stopped provider cannot own any in-flight remote inference.
+        # Starting the approved backlog burst is independent of local work.
+        active=False
+    else:
+        try:active=activity(data)
+        except (OSError,ValueError):
+            if not command:raise
+            active=True  # Unknown activity may reconcile an already-issued command, never initiate stop.
     if active and not mode.get("enabled"):
         # Opt-out prevents new remote admissions. If the exact owned tunnel
         # still reports every slot idle, local work need not hold compute.

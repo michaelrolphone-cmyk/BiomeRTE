@@ -13,7 +13,7 @@ class Watcher(unittest.TestCase):
    with patch.object(w.vast,'shared_stop_fact',return_value=None), patch.object(w,'queued_count',return_value=29),patch.object(w,'reconcile') as rec:
     write('stopped')
     self.assertEqual(w.pulse(p,path),'stopped');rec.assert_not_called()
-   with patch.object(w.vast,'shared_stop_fact',return_value=None), patch.object(w,'queued_count',return_value=30),patch.object(w,'activity',return_value=False),patch.object(w,'reconcile',return_value='starting') as rec:
+   with patch.object(w.vast,'shared_stop_fact',return_value=None), patch.object(w,'queued_count',return_value=30),patch.object(w,'activity',side_effect=ValueError('no active pipeline')),patch.object(w,'reconcile',return_value='starting') as rec:
     self.assertEqual(w.pulse(p,path),'starting');rec.assert_called_once()
    write('running'); ready=p/'quinn-config/study-burst.json';ready.write_text('{}')
    def verify(*args,**kwargs):
@@ -39,6 +39,15 @@ class Watcher(unittest.TestCase):
    self.assertFalse(w.final_tail_proof(p,mode,2))
    s.set_coverage('sample','posts','complete',['missing'])
    self.assertFalse(w.final_tail_proof(p,mode,1))
+ def test_running_missing_ready_requalifies_independent_of_activity(self):
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d); (p/'quinn-config').mkdir(); path=p/'run';path.mkdir()
+   mode={'enabled':True,'lease':123,'burst':'a'*32,'model':'qwen3.5-9b','threshold':30}
+   (p/'quinn-config/study-burst-mode.json').write_text(json.dumps(mode))
+   (path/'vast-lease.json').write_text(json.dumps({'id':123,'state':'active','computeState':'running'}))
+   with patch.object(w.vast,'shared_stop_fact',return_value=None),patch.object(w,'queued_count',return_value=17),patch.object(w,'ensure_ready',return_value='ready') as ready,patch.object(w,'activity',side_effect=ValueError('no pipeline')):
+    self.assertEqual(w.pulse(p,path),'ready')
+    ready.assert_called_once()
  def test_disabled_is_dormant_until_terminal(self):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d); path=p/'run'; path.mkdir()
