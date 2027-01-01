@@ -1900,8 +1900,16 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                and _label(n) not in actions|{'follows you'}],key=lambda n:n['y'])
             # Actual row structure is a display title followed by its bare
             # username. Never treat a lone nickname as a verified handle.
+            def same_column(a,b):
+                return max(a['bounds'][0],b['bounds'][0])<min(a['bounds'][2],b['bounds'][2])
             possible=[n for n in candidates if re.fullmatch(HANDLE,'@'+_label(n).lstrip('@'))
-                      and any(m['bounds'][3]<=n['bounds'][1] for m in candidates)]
+                      and any(m['bounds'][3]<=n['bounds'][1] and same_column(m,n) for m in candidates)]
+            if possible:
+                # Text on an avatar is not the row's profile label. The
+                # actual title/username column is the aligned text column
+                # next to its measured relationship button.
+                nearest=max(possible,key=lambda n:n['bounds'][0])
+                possible=[n for n in possible if same_column(n,nearest)]
             if not possible:
                 # An actually visible complete row without a readable
                 # identity remains a coverage gap, never an empty endpoint.
@@ -1910,10 +1918,12 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                          button['bounds'][3]>=bottom and actions_here.intersection(('forward','down')))
                 if not clipped:result.append((None,button,None))
                 continue
-            node=possible[-1]
-            if node is not candidates[-1] and not _label(node).startswith('@'):
-                # A further visible line means the bare username role is
-                # ambiguous; retain the unverified row for coverage.
+            explicit=[n for n in possible if _label(n).startswith('@')]
+            node=_one(explicit) if explicit else _one(possible)
+            # Extra displayed relationship text below a username is not a
+            # different profile target. Only distinct candidate username
+            # lines are ambiguous, not other ordinary row metadata.
+            if node is None:
                 result.append((None,button,None));continue
             handle='@'+_label(node).lstrip('@')
             row=dict(node,_visualContact=True)
