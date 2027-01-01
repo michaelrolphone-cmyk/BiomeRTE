@@ -13,6 +13,7 @@ import threading
 import time
 
 import resident_sleep
+import resident_priority
 import tiktok_study_notes as notes
 
 SECTIONS = ("posts", "likes", "reposts", "following")
@@ -457,6 +458,17 @@ class Study:
                                 yield_phone()
                         except android.Hidden:status="private"
                         except Interrupted:raise
+                        except resident_priority.Yielded:
+                            # Navigation's own ticket can yield during a
+                            # transient priority handoff. It is not a section
+                            # failure: close only that iterator, retain its
+                            # durable known keys, and retry independently of
+                            # the prepared consumer once actual custody permits.
+                            if items is not None:items.close();items=None
+                            update(captureStatus="retrying",captureError="Yielded",
+                                   captureOperation="reopening after navigation yield")
+                            yield_phone()
+                            continue
                         except Exception as exc:
                             reason=str(exc) if isinstance(exc,android.StudyUnavailable) else type(exc).__name__
                             update(captureStatus="retrying",captureError=reason)
