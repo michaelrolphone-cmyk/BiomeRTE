@@ -1450,7 +1450,7 @@ class Browser:
                     return pair
             pair=self._read(newer=True)
 
-    def _send(self, ui, target, *, search=False, owner_follow=None, visual_navigation=False, readonly_navigation=None, semantic_navigation=None, measured_scroll=None, **data):
+    def _send(self, ui, target, *, search=False, owner_follow=None, visual_navigation=False, readonly_navigation=None, semantic_navigation=None, measured_scroll=None, media_hold=False, **data):
         import phone_control as android
         self.check()
         if target == 'open':
@@ -1518,7 +1518,7 @@ class Browser:
                     control=None if visual or readonly_navigation else android.control(ui,target,data)
                     proof=interaction_proof.create(ui,frame,target,data,
                          boxes=[visual['box']] if visual else (),control=control,
-                         semantic=semantic_navigation,scroll=measured_scroll)
+                         semantic=semantic_navigation,scroll=measured_scroll,media=media_hold)
                     if proof:ticket['interactionProof']=proof
             if semantic_navigation is not None:ticket['studyNavigationPurpose']='public-comment-control'
             elif readonly_navigation:ticket['studyNavigationPurpose']='profile-navigation'
@@ -2273,31 +2273,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         return pair
 
     def _hold_media_point(self,ui):
-        """Bind a real media-area native control, not an arbitrary rail tap."""
-        import phone_control as android
-        candidates=[]
-        for n in ui['nodes']:
-            label=_label(n);box=n.get('bounds')
-            if not box or n.get('editable') or not n.get('clickable'):continue
-            if re.search(r'\b(?:video player|media player|play video|pause video|playback|video content)\b',label):
-                if not re.search(r'\b(?:like|share|comment|save|report|follow|send)\b',label):
-                    candidates.append(n)
-        if not candidates:
-            # The actual video canvas occupies the space before the measured
-            # player side rail. Long-press its interior only after the app
-            # itself displayed the long-press instruction; the normal
-            # local target proof still validates the actual selected frame.
-            rail=[n for n in ui['nodes'] if re.match(r'(?:un)?like video|read or add comments|share video',_label(n)) and n.get('bounds')]
-            if not rail:return None
-            right=min(n['bounds'][0] for n in rail)
-            top=min(n['bounds'][1] for n in rail)
-            if right<=0:return None
-            point=dict(x=right//2,y=top if top>0 else 500)
-            hit=android.control(ui,'hold',point)
-            if hit and re.search(r'\b(?:like|share|comment|save|report|follow|send|profile)\b',_label(hit)):return None
-            return point
-        node=max(candidates,key=lambda n:(n['bounds'][2]-n['bounds'][0])*(n['bounds'][3]-n['bounds'][1]))
-        return dict(x=node['x'],y=node['y'])
+        from android import interaction_proof
+        binding=interaction_proof.media_hold_binding(ui)
+        return binding[0] if binding else None
 
     @staticmethod
     def _saved_audio_eligible(ui):
@@ -2428,7 +2406,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if getattr(self,'_study_hold_hint',False):
             point=self._hold_media_point(ui)
             if not point:return None
-            try:menu=self._send(ui,'hold',visual_navigation=True,**point)
+            try:menu=self._send(ui,'hold',visual_navigation=True,media_hold=True,**point)
             except StudyUnavailable as exc:
                 if 'target changed; reobserve' not in str(exc) and 'pixels changed; reobserve' not in str(exc):raise
                 return None
@@ -2458,10 +2436,83 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 return None
         return self._tap_public_readonly(ui,node,heading)
 
+    @staticmethod
+    def _playhead_sample(pair):
+        ui,frame=pair
+        for n in ui['nodes']:
+            m=re.fullmatch(r'(?:playback |video )?(?:progress[,:]? )?(\d+):([0-5]\d)\s*(?:/|of)\s*(\d+):([0-5]\d)',_label(n))
+            if m:
+                phase=int(m[1])*60+int(m[2]);total=int(m[3])*60+int(m[4])
+                if total and 0<=phase<=total:return (ui['capturedAt'],phase,total,1.,'seconds')
+        clock=_visual_seek_clock(ui,frame)
+        if clock:
+            region=_one(r for r in ui.get('scrollRegions',()) if str(r.get('label','')).casefold()=='seekbar')
+            if region and region.get('bounds'):
+                width=(region['bounds'][2]-region['bounds'][0])*ui.get('width',0)/1000
+                if width>0:
+                    # Same actual native-track spatial precision used by
+                    # the two-row visual boundary estimator.
+                    error=max(1.,1000*max(1,round(width*.003))/width)
+                    return (ui['capturedAt'],clock[0],clock[1],error,'fraction')
+        return None
+
+    def _measure_playhead(self,pair,identity):
+        first=self._playhead_sample(pair)
+        if first is None:return pair,None
+        latest=self._read(newer=True);second=self._playhead_sample(latest)
+        actual=_movie(latest[0])
+        if not actual or actual[0]!=identity or second is None or second[2:]!=first[2:]:return latest,None
+        elapsed=second[0]-first[0];advance=(second[1]-first[1])%first[2]
+        if elapsed<=0 or advance>first[2]/2:return latest,None
+        # Eight source-resolution units of motion bound the relative
+        # slope uncertainty to 25% from both endpoint errors, enough
+        # to distinguish a doubled slope from normal.
+        # For absolute media seconds the measurement window is derived from
+        # that exact time quantization; for normalized seek positions it
+        # follows the actual observed motion rather than a fixed timeout.
+        if first[4]=='seconds':
+            if first[2]<=8*first[3]:return latest,None
+            window=8*first[3]
+        elif advance>0:window=elapsed*8*first[3]/advance
+        else:return latest,None
+        previous=second;distance=advance
+        while elapsed<window and distance<8*first[3]:
+            current_pair=self._read(newer=True);current=self._playhead_sample(current_pair);actual=_movie(current_pair[0])
+            if not actual or actual[0]!=identity or current is None or current[2:]!=first[2:]:return current_pair,None
+            step=(current[1]-previous[1])%first[2]
+            if step>first[2]/2:return current_pair,None
+            distance+=step;previous=current;latest=current_pair;elapsed=current[0]-first[0]
+        if not elapsed or distance<=2*first[3]:return latest,None
+        return latest,(max(0.,distance-2*first[3])/elapsed,(distance+2*first[3])/elapsed,first[4],first[2])
+
+    @staticmethod
+    def _double_slope_verified(measured,baseline):
+        if not measured:return False
+        lo,hi,kind,total=measured
+        if kind=='seconds':return lo>1 and lo<=2<=hi
+        if not baseline or baseline[2:]!=(kind,total) or baseline[0]<=0:return False
+        return lo/baseline[1]>1 and lo/baseline[1]<=2<=hi/baseline[0]
+
+    def _restore_normal_speed(self,pair,identity):
+        menu=self._speed_menu(pair,identity)
+        if menu is None:raise StudyUnavailable('Native normal playback rate cannot be restored after speed selection')
+        ui,_=menu;one=self._playback_speed_node(ui,1)
+        if not one:raise StudyUnavailable('Native 1x playback option unavailable')
+        if not self._speed_selected(one):
+            is_one=lambda n:self._playback_speed_node(dict(nodes=[n]),1) is not None
+            selected=self._tap_public_readonly(ui,one,is_one)
+            menu=selected if self._speed_selected(self._playback_speed_node(selected[0],1)) else self._speed_menu(selected,identity)
+            if not menu or not self._speed_selected(self._playback_speed_node(menu[0],1)):
+                raise StudyUnavailable('Native normal playback rate restoration not verified')
+        self._study_pending_speed=False
+        return self._restore_movie(menu,identity)
+
     def _observed_playback_speed(self,pair):
-        """Use only a genuinely observed native speed option and readback."""
+        """Use only a selected native speed and independently measured media slope."""
         ui,frame=pair;identity=_movie(ui)[0]
-        # If the app does not expose a speed choice, continue native playback.
+        # A normal baseline is useful only when this native menu later
+        # confirms the original 1x selection.
+        pair,baseline=self._measure_playhead(pair,identity)
         menu=self._speed_menu(pair,identity)
         if menu is None:
             latest=self._read()
@@ -2470,27 +2521,30 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         ui,_=menu
         two=self._playback_speed_node(ui,2)
         one=self._playback_speed_node(ui,1)
-        # Never select an unlabeled or ambiguous speed control. If native
-        # selection evidence is omitted, do not guess a playback rate.
         if not two or not one or not (self._speed_selected(two) or self._speed_selected(one)):
-            restored=self._send(ui,'back')
-            if not _movie(restored[0]) or _movie(restored[0])[0]!=identity:raise StudyUnavailable('Original video not restored from speed menu')
-            return restored,1
+            return self._restore_movie(menu,identity),1
         if self._speed_selected(two):
-            restored=self._send(ui,'back')
-            if not _movie(restored[0]) or _movie(restored[0])[0]!=identity:raise StudyUnavailable('Original video not restored from speed menu')
-            return restored,2
-        is_two=lambda n:self._playback_speed_node(dict(nodes=[n]),2) is not None
-        chosen=self._tap_public_readonly(ui,two,is_two)
-        if self._speed_selected(self._playback_speed_node(chosen[0],2)):
-            restored=self._send(chosen[0],'back') if self._playback_speed_node(chosen[0],1) else chosen
+            self._study_pending_speed=True
+            baseline=None
+            restored=self._restore_movie(menu,identity)
         else:
-            confirm=self._speed_menu(chosen,identity)
+            # Without an absolute time clock or a meaningful normal slope
+            # there is no way to substantiate accelerated speech tempo.
+            if not baseline:return self._restore_movie(menu,identity),1
+            is_two=lambda n:self._playback_speed_node(dict(nodes=[n]),2) is not None
+            self._study_pending_speed=True
+            chosen=self._tap_public_readonly(ui,two,is_two)
+            confirm=chosen if self._speed_selected(self._playback_speed_node(chosen[0],2)) else self._speed_menu(chosen,identity)
             if confirm is None or not self._speed_selected(self._playback_speed_node(confirm[0],2)):
-                raise StudyUnavailable('Native playback speed change was not verified')
-            restored=self._send(confirm[0],'back')
-        if not _movie(restored[0]) or _movie(restored[0])[0]!=identity:raise StudyUnavailable('Original video not restored from speed menu')
-        return restored,2
+                return self._restore_normal_speed(chosen,identity),1
+            restored=self._restore_movie(confirm,identity)
+        restored,measured=self._measure_playhead(restored,identity)
+        if self._double_slope_verified(measured,baseline):
+            print('Room study verified playback slope: normal=%s accelerated=%s'%(baseline,measured),flush=True)
+            return restored,2
+        print('Room study speed unconfirmed; restoring native 1x',flush=True)
+        return self._restore_normal_speed(restored,identity),1
+
 
     def _watch(self, pair, key):
         import tiktok_study_audio as audio
@@ -2508,7 +2562,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         try:(ui,frame),speed=self._observed_playback_speed((ui,frame))
         except StudyUnavailable as exc:
             if 'target changed; reobserve' not in str(exc):raise
-            ui,frame=self._restore_movie(self._read(newer=True),_movie(ui)[0])
+            original=_movie(ui)[0]
+            ui,frame=self._restore_movie(self._read(newer=True),original)
+            if getattr(self,'_study_pending_speed',False):ui,frame=self._restore_normal_speed((ui,frame),original)
             speed=1
         identity, text = _movie(ui)
         print('Room study observed playback mode: speed=%d'%speed,flush=True)

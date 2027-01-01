@@ -8,6 +8,7 @@ accessibility state and geometry, not the animation painted behind it. No screen
 import hashlib
 import io
 import json
+import re
 
 TOUCH = ('tap','hold','swipe')
 FLAGS = ('label','x','y','bounds','editable','focused','clickable','selected','checked','editorState','textUnits','showingHint','hint')
@@ -179,7 +180,54 @@ def _semantic_target(ui,target,coords,selected=None,expected=None):
     return matches[0] if len(matches)==1 else None
 
 
-def _proof(ui,frame,target,data,boxes,control,scroll=None,semantic=None):
+def media_hold_binding(ui,coords=None):
+    """Measured native media canvas; only for its deliberate hold gesture.
+
+    A moving image is the target, not a changing button. Use the real
+    stacked media action rail, creator/sound identity, actual geometry and
+    current app focus. Unrelated taps keep their original proof contract.
+    """
+    if not ui or ui.get('blocked') or ui.get('sensitive'):return None
+    nodes=ui.get('nodes',())
+    if any(n.get('editable') for n in nodes):return None
+    def label(n):return ' '.join(str(n.get('label','')).casefold().split())
+    def role(n):
+        value=label(n)
+        m=re.match(r'((?:un)?like video|read or add comments?|share(?: this)? video|share|(?:un)?save video|add to favorites|remove from favorites)(?:$|[ ,:.])',value)
+        return m[1] if m else None
+    # A real modal/discussion layer must not inherit media-canvas authority.
+    if any(re.fullmatch(r'(?:close comments|close comments panel|send to|share to|copy link|playback speed|download video)',label(n)) for n in nodes):return None
+    anchors=[n for n in nodes if label(n).endswith(' profile') or label(n).startswith(('sound','original sound'))]
+    if not any(label(n).endswith(' profile') for n in anchors):return None
+    rails=[]
+    for right in (True,False):
+        rail=[n for n in nodes if role(n) and n.get('clickable') and isinstance(n.get('bounds'),list)
+              and len(n['bounds'])==4 and (n['x']>500 if right else n['x']<500)]
+        if len({role(n) for n in rail})<2:continue
+        left=min(n['bounds'][0] for n in rail);edge=max(n['bounds'][2] for n in rail)
+        top=min(n['bounds'][1] for n in rail);bottom=max(n['bounds'][3] for n in rail)
+        if not top<bottom:continue
+        bounds=[0,top,left,bottom] if right else [edge,top,1000,bottom]
+        if bounds[0]>=bounds[2]:continue
+        point=dict(x=(bounds[0]+bounds[2])//2,y=(top+bottom)//2)
+        chosen=coords or point
+        if not(bounds[0]<chosen['x']<bounds[2] and top<chosen['y']<bottom):continue
+        # The center cannot be an unrelated actionable control. A giant
+        # enclosing media layout is acceptable; keep all its flags in the
+        # ordinary local actionable-control fingerprint.
+        for n in nodes:
+            bb=n.get('bounds')
+            if not n.get('clickable') or not bb or not(bb[0]<=chosen['x']<=bb[2] and bb[1]<=chosen['y']<=bb[3]):continue
+            if not (bb[0]<=bounds[0] and bb[1]<=top and bb[2]>=bounds[2] and bb[3]>=bottom):
+                break
+        else:
+            rails.append((point,dict(bounds=bounds,
+                rail=digest(sorted((role(n),n['bounds'],bool(n.get('selected')),bool(n.get('checked'))) for n in rail)),
+                identity=digest(sorted((label(n),n.get('bounds')) for n in anchors)))))
+    return rails[0] if len(rails)==1 else None
+
+
+def _proof(ui,frame,target,data,boxes,control,scroll=None,semantic=None,media=False):
     image=_image(frame)
     if image is None:return None
     mapping=public_mapping(ui,list(image.size))
@@ -213,6 +261,13 @@ def _proof(ui,frame,target,data,boxes,control,scroll=None,semantic=None):
         result['controlBounds']=semantic['bounds']
         mask=_region(target,coords,image.size,boxes,{'bounds':semantic['bounds']})
         result['actionableControls']=_local_nodes(ui,mask,actionable=True,bound_bounds=result['controlBounds'])
+    if media:
+        binding=media_hold_binding(ui,coords) if target=='hold' else None
+        if not binding:return None
+        result['version']=7
+        result['mediaSurface']=binding[1]
+        local=_region(target,coords,image.size)
+        result['actionableControls']=_local_nodes(ui,local,actionable=True,bound_bounds=result['mediaSurface']['bounds'])
     if scroll is not None:
         result['scrollRegion']=dict(scroll)
         if 'gesture' in scroll:
@@ -222,16 +277,16 @@ def _proof(ui,frame,target,data,boxes,control,scroll=None,semantic=None):
     return result
 
 
-def create(ui,frame,target,data,boxes=(),control=None,scroll=None,semantic=None):
+def create(ui,frame,target,data,boxes=(),control=None,scroll=None,semantic=None,media=False):
     if target not in TOUCH:return None
-    return _proof(ui,frame,target,data,boxes,control,scroll,semantic)
+    return _proof(ui,frame,target,data,boxes,control,scroll,semantic,media)
 
 
 def verify(proof,ui,frame,target,data):
     """Return non-disclosing before/current evidence, never authority to replay."""
     result=dict(status='rejected',selectedView=(proof or {}).get('observedView'),
                 currentView=(ui or {}).get('view'),mapping=(proof or {}).get('mapping'))
-    if not isinstance(proof,dict) or proof.get('version') not in (1,2,3,4,5,6) or target not in TOUCH or proof.get('target')!=target:
+    if not isinstance(proof,dict) or proof.get('version') not in (1,2,3,4,5,6,7) or target not in TOUCH or proof.get('target')!=target:
         return dict(result,reason='No valid local Android interaction proof')
     try:
         if proof.get('coordinates')!=_coords(target,data):
@@ -244,7 +299,7 @@ def verify(proof,ui,frame,target,data):
             if target!='swipe' or not measured or measured[1]!=proof['coordinates']:
                 return dict(result,reason='Android measured scroll region or direction changed')
         current=_proof(ui,frame,target,data,proof.get('boxes',()),
-                       {'bounds':proof['controlBounds']} if proof.get('controlBounds') else None,scroll)
+                       {'bounds':proof['controlBounds']} if proof.get('controlBounds') else None,scroll,media=proof.get('version')==7)
     except (TypeError,ValueError,KeyError,OSError):
         current=None
     if current is None:
@@ -255,6 +310,10 @@ def verify(proof,ui,frame,target,data):
                   currentControlsSHA256=current['localControls'])
     if current['mapping']!=proof['mapping']:
         return dict(result,reason='Android focused surface or coordinate mapping changed')
+    if proof.get('version')==7:
+        if target!='hold' or current.get('mediaSurface')!=proof.get('mediaSurface') or current.get('actionableControls')!=proof.get('actionableControls'):
+            return dict(result,reason='Android measured media surface or local actionable controls changed')
+        return dict(result,status='verified',reason='Same focused native media canvas and deliberate hold target')
     if (proof.get('version') in (3,4) and proof.get('boundTarget')) or (proof.get('version')==5 and proof.get('semanticTarget')):
         # Moving text and other nonactionable media labels are not competing
         # native gesture recipients. Preserve the exact native target plus

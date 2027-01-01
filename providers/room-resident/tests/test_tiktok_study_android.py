@@ -620,3 +620,37 @@ class ObservedShareSheet(unittest.TestCase):
         self.assertTrue(hint)
         self.assertFalse(speed)
         self.assertNotIn('save video',labels)
+
+class MediaHoldProof(unittest.TestCase):
+    def test_moving_canvas_hold_uses_actual_rail_and_mapping_not_pixels(self):
+        from android import interaction_proof as proof
+        def n(label,x,y,b,click=True):
+            return dict(label=label,x=x,y=y,bounds=b,clickable=click,editable=False)
+        ui=dict(device='physical',physical=True,package='example.media',surface='app',view='old',
+                focusWindow=dict(kind='resumed-activity',package='example.media',windowId=3,windowType=1,rotation=0),
+                nodes=[n('Creator profile',930,300,[880,260,980,340]),n('Like video 4 likes',930,420,[880,380,980,460]),
+                       n('Read or add comments',930,535,[880,495,980,575]),n('Share video',930,650,[880,610,980,690]),
+                       n('Sound original',930,740,[880,700,980,780])])
+        point,binding=proof.media_hold_binding(ui)
+        a,b=jpeg(20),jpeg(240)
+        mark=proof.create(ui,a,'hold',point,media=True)
+        self.assertEqual(mark['version'],7)
+        fresh=dict(ui,view='new')
+        self.assertEqual(proof.verify(mark,fresh,b,'hold',point)['status'],'verified')
+        self.assertEqual(proof.verify(mark,fresh,b,'tap',point)['status'],'rejected')
+        changed=dict(fresh,focusWindow=dict(fresh['focusWindow'],windowId=4))
+        self.assertEqual(proof.verify(mark,changed,b,'hold',point)['status'],'rejected')
+        modal=dict(fresh,nodes=[*fresh['nodes'],n('Copy link',400,500,[320,450,480,550])])
+        self.assertEqual(proof.verify(mark,modal,b,'hold',point)['status'],'rejected')
+        unrelated=dict(fresh,nodes=[*fresh['nodes'],n('Different action',point['x'],point['y'],[point['x']-20,point['y']-20,point['x']+20,point['y']+20])])
+        self.assertEqual(proof.verify(mark,unrelated,b,'hold',point)['status'],'rejected')
+
+class EffectivePlaybackSlope(unittest.TestCase):
+    def test_verified_absolute_and_normalized_slopes_not_button_claim(self):
+        verify=study.Browser._double_slope_verified
+        self.assertTrue(verify((1.6,2.3,'seconds',100),None))
+        self.assertFalse(verify((.8,1.3,'seconds',100),None))
+        self.assertFalse(verify((1.,2.2,'seconds',100),None))
+        self.assertTrue(verify((3.5,4.5,'fraction',1000),(1.8,2.2,'fraction',1000)))
+        self.assertFalse(verify((3.5,4.5,'fraction',1000),None))
+        self.assertFalse(verify((1.8,2.2,'fraction',1000),(1.8,2.2,'fraction',1000)))
