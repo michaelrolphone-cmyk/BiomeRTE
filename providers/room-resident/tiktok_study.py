@@ -518,7 +518,10 @@ class Study:
                     retained=self.world.db.execute("SELECT count(*) FROM tiktok_study_items WHERE handle=? AND section=?",(handle,section)).fetchone()[0]
                 update(analysisActive=True,analysisStartedAt=time.time(),analysisSection=section)
                 self.status("analyzing",friend=position,section=section,retained=retained)
-                try:self.retain(handle,section,item,identity)
+                try:
+                    import quinn_study_burst
+                    with quinn_study_burst.prepared_item(service.data,handle,section,item['key'],meta is not None):
+                        self.retain(handle,section,item,identity)
                 except Interrupted:raise
                 except Exception as exc:
                     self.failed(exc);self.section_errors.setdefault(handle,{})[section]=self.last_error

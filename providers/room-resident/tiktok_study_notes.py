@@ -140,7 +140,8 @@ def _ask(service, check, config, guide, evidence, schema, frames=(), *, lane="ti
                 # Keep third-party screen contents out of the raw HTTP log.
                 token = model_log.context.set((None, "tiktok_study"))
                 try:
-                    return brain._complete(body, headers)
+                    import quinn_study_burst
+                    return quinn_study_burst.complete(body, headers)
                 except HTTPError as exc:
                     if getattr(exc, "context_overflow", False):
                         raise _TooLarge("Model rejected study context size") from exc
