@@ -12,6 +12,8 @@ import json
 import os
 import signal
 import socket
+import sqlite3
+import uuid
 import subprocess
 import time
 import urllib.request
@@ -55,6 +57,8 @@ def _current_ssh(data, run_path, mode):
 
 def _ssh(ssh, command, *, data=None, timeout=60):
     p=subprocess.run([*ssh,command],input=data,capture_output=True,timeout=timeout)
+    if p.returncode==255:
+        raise ConnectionError("Remote Quinn SSH unavailable")
     if p.returncode:
         raise RuntimeError("Remote Quinn command failed")
     return p.stdout.decode(errors="replace")
@@ -116,6 +120,19 @@ def _neutral_qualification():
     print("Room study burst native thinking qualification",round(time.monotonic()-start,3),response.get("usage"),flush=True)
 
 
+def _saved(data):
+    conn=sqlite3.connect((Path(data)/"room.sqlite").resolve().as_uri()+"?mode=ro",uri=True)
+    try:return conn.execute("SELECT count(*) FROM tiktok_study_items").fetchone()[0]
+    finally:conn.close()
+
+def _can_relaunch(prior, qualified, mode, epoch, saved):
+    if not prior or prior.get("burst")!=mode["burst"] or prior.get("runningEpoch")!=epoch:
+        return True  # genuinely resumed container, first launch
+    if not qualified or qualified.get("burst")!=mode["burst"] or qualified.get("runningEpoch")!=epoch or qualified.get("launchId")!=prior.get("launchId") or qualified.get("qualifiedAt",0)<prior.get("at",0):
+        return False  # no proof that previous launch ever worked
+    recovered=prior.get("recoverySaved")
+    return recovered is None or saved>recovered
+
 def ensure_ready(data, run_path, mode):
     """Start retained artifacts when the verified lease is running.
 
@@ -147,18 +164,42 @@ tr '\\0' ' ' < /proc/$(cat setup.pid)/cmdline | grep -Eq 'setup.sh|llama-server'
 else echo missing; fi"""
     state=_ssh(ssh,command).strip().splitlines()[-1]
     if state=="missing":
-        # A failed launch must be surfaced instead of spinning endlessly.
+        # Distinguish a proven post-ready server death from a launch that
+        # never qualified. A repeated recovery requires real saved progress.
         launch_receipt=Path(run_path)/"quinn-service-launch.json"
-        prior=burst._read(launch_receipt)
-        if prior and prior.get("burst")==mode["burst"] and prior.get("runningEpoch")==running_epoch:
-            raise RuntimeError("Retained Quinn service launch failed")
+        last_ready=Path(run_path)/"quinn-last-qualified.json"
+        prior=burst._read(launch_receipt);qualified=burst._read(last_ready)
+        saved=_saved(data)
+        if not _can_relaunch(prior,qualified,mode,running_epoch,saved):
+            raise RuntimeError("Retained Quinn service failed without new qualified progress")
+        recovery=bool(prior and prior.get("burst")==mode["burst"] and prior.get("runningEpoch")==running_epoch)
+        if recovery:
+            try:
+                raw=_ssh(ssh,"cd "+ROOT+"; if test -f service-exit.json; then cat service-exit.json; fi").strip()
+                exit_receipt=json.loads(raw) if raw else {}
+                if exit_receipt.get("launchId")==prior.get("launchId") and type(exit_receipt.get("exitCode")) is int:
+                    print("Room study native server exit",exit_receipt["exitCode"],flush=True)
+            except (OSError,ValueError,RuntimeError):pass
+            close_tunnel(data,mode)
+        launch_id=uuid.uuid4().hex
+        # Record intent before the only launch; a lost SSH acknowledgement
+        # is reconciled against the native process rather than replayed.
+        attempt={"burst":mode["burst"],"runningEpoch":running_epoch,"at":time.time(),"launchId":launch_id}
+        if recovery:attempt["recoverySaved"]=saved
+        burst._atomic(launch_receipt,attempt)
         command=("set -eu; umask 077; mkdir -p "+ROOT+"; cd "+ROOT+
-            "; cat >setup.sh; printf '%s  %s\\n' "+expected+" setup.sh | sha256sum -c; chmod 700 setup.sh; "
-            "nohup bash setup.sh </dev/null >setup-resume.log 2>&1 & echo $! >setup.pid")
+            "; cat >setup.sh; printf '%s  %s\\n' "+expected+" setup.sh | sha256sum -c; chmod 700 setup.sh; "+
+            "nohup env QUINN_LAUNCH_ID="+launch_id+" bash setup.sh </dev/null >setup-resume.log 2>&1 & echo $! >setup.pid")
         _ssh(ssh,command,data=src)
-        burst._atomic(launch_receipt,{"burst":mode["burst"],"runningEpoch":running_epoch,"at":time.time()})
+        print("Room study service launch", "post-ready-recovery" if recovery else "retained-start",flush=True)
         return "pending"
-    if state!="ready":return "pending"
+    if state!="ready":
+        prior=burst._read(Path(run_path)/"quinn-service-launch.json") or {}
+        qualified=burst._read(Path(run_path)/"quinn-last-qualified.json") or {}
+        if (qualified.get("burst")==mode["burst"] and qualified.get("runningEpoch")==running_epoch
+                and qualified.get("launchId")==prior.get("launchId") and qualified.get("qualifiedAt",0)>=prior.get("at",0)):
+            raise ConnectionError("Previously qualified remote service health unavailable")
+        return "pending"
     command=("cd "+ROOT+"; cat version.txt; sha256sum models/Qwen3.5-9B-Q4_K_M.gguf "
              "models/mmproj-Qwen3.5-9B-BF16.gguf")
     proof=_ssh(ssh,command)
@@ -191,6 +232,9 @@ else echo missing; fi"""
             if burst._read(burst.mode_path(data))!=mode:
                 close_tunnel(data,mode)
                 return "disabled"
+            launch=burst._read(Path(run_path)/"quinn-service-launch.json") or {}
+            burst._atomic(Path(run_path)/"quinn-last-qualified.json",{"burst":mode["burst"],"runningEpoch":running_epoch,
+                "launchId":launch.get("launchId"),"qualifiedAt":time.time(),"saved":_saved(data)})
             burst._atomic(burst.receipt_path(data),{"burst":mode["burst"],"lease":mode["lease"],"model":burst.MODEL,
                 "modelSHA256":burst.MODEL_SHA,"projectorSHA256":burst.PROJECTOR_SHA,"runtime":RUNTIME,
                 "qualifiedAt":time.time()})

@@ -52,4 +52,10 @@ fi
 "$server" --version 2>&1 | tee version.txt
 grep -q '7b923e6' version.txt
 printf 'starting configured model %s\n' "$(date -Is)"
-exec "$server" --model "$PWD/models/Qwen3.5-9B-Q4_K_M.gguf" --mmproj "$PWD/models/mmproj-Qwen3.5-9B-BF16.gguf" --alias qwen3.5-9b --host 127.0.0.1 --port 18778 --parallel 2 --ctx-size 65536 --no-kv-unified --fit off --batch-size 2048 --ubatch-size 512 --cache-type-k f16 --cache-type-v f16 --flash-attn auto --gpu-layers all --jinja --reasoning-format deepseek --reasoning-budget -1 --metrics --slots --no-webui --log-disable
+set +e
+"$server" --model "$PWD/models/Qwen3.5-9B-Q4_K_M.gguf" --mmproj "$PWD/models/mmproj-Qwen3.5-9B-BF16.gguf" --alias qwen3.5-9b --host 127.0.0.1 --port 18778 --parallel 2 --ctx-size 65536 --no-kv-unified --fit off --batch-size 2048 --ubatch-size 512 --cache-type-k f16 --cache-type-v f16 --flash-attn auto --gpu-layers all --jinja --reasoning-format deepseek --reasoning-budget -1 --metrics --slots --no-webui --log-disable
+
+rc=$?
+printf '{"launchId":"%s","exitCode":%s,"at":%s}\n' "${QUINN_LAUNCH_ID:-unknown}" "$rc" "$(date +%s)" > service-exit.json.tmp
+mv service-exit.json.tmp service-exit.json
+exit "$rc"

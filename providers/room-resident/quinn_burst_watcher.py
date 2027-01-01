@@ -2,7 +2,7 @@
 The retained lease guardian remains independent and enforces the budget floor.
 """
 from pathlib import Path
-import fcntl,json,math,os,sqlite3,sys,time,urllib.request
+import fcntl,json,math,os,sqlite3,subprocess,sys,time,urllib.request,urllib.error
 import quinn_study_burst as burst
 from quinn_burst_lifecycle import reconcile,desired_for
 from quinn_burst_remote import ensure_ready,close_tunnel,_api
@@ -64,6 +64,35 @@ def activity(data):
         raise ValueError("Study analysis activity unavailable")
     return pipeline["analysisActive"]
 
+def qualify(data,path,mode):
+    path=Path(path);failure=path/"quinn-requalification-failure.json"
+    try:
+        state=ensure_ready(data,path,mode)
+        if state=="ready":failure.unlink(missing_ok=True)
+        return state
+    except Exception as error:
+        now=time.time();prior=burst._read(failure) or {}
+        first=prior.get("firstAt",now) if prior.get("burst")==mode["burst"] else now
+        transient=(isinstance(error,(OSError,subprocess.TimeoutExpired,vast.TransientCloudUnavailable))
+                   and (not isinstance(error,urllib.error.HTTPError) or error.code>=500))
+        detail=str(error) if type(error) is RuntimeError and str(error) in (
+            "Retained Quinn service failed without new qualified progress",
+            "Remote Quinn command failed","Remote standard artifact attestation failed",
+            "Unexpected tunnel ownership receipt","Unexpected local Quinn tunnel",
+            "Unexpected remote model","Remote neutral vision or direct mode failed",
+            "Remote neutral thinking failed","Qualified remote Quinn service lost") else None
+        record={"burst":mode["burst"],"lease":mode["lease"],"firstAt":first,"at":now,
+                "errorType":type(error).__name__,"transient":transient,"detail":detail}
+        if isinstance(error,urllib.error.HTTPError):record["httpStatus"]=error.code
+        atomic_json(failure,record)
+        print("Room study requalification",record["errorType"],detail or "",flush=True)
+        # Reconcile transport loss within the existing provider retry window.
+        # Never replay a launch operation or keep paid idle indefinitely.
+        if transient and now-first<vast.Client.RETRY_WINDOW:
+            return "connection-delayed"
+        burst.opt_out(data,expected=mode);close_tunnel(data,mode)
+        return "service-failed"
+
 def pulse(data,path):
     data=Path(data);path=Path(path)
     mode_path=burst.mode_path(data);ready_path=burst.receipt_path(data)
@@ -83,10 +112,7 @@ def pulse(data,path):
         # Interrupted transport readiness is not a new provider admission.
         # Requalify the existing running server independently of an active
         # local item, which may legitimately finish during preparation.
-        try:return ensure_ready(data,path,mode)
-        except Exception:
-            burst.opt_out(data,expected=mode);close_tunnel(data,mode)
-            return "service-failed"
+        return qualify(data,path,mode)
     if mode.get("enabled") and local_state=="stopped" and not command and queued<mode["threshold"] and not final_tail_proof(data,mode,queued):
         return "stopped"
     if not mode.get("enabled") and local_state=="stopped" and not command:
@@ -128,10 +154,7 @@ def pulse(data,path):
     if state=="blocked":
         burst.opt_out(data,expected=mode);close_tunnel(data,mode);return "blocked"
     if state=="running" and mode.get("enabled") and queued>0 and not burst._ready(mode,burst._read(ready_path)):
-        try:return ensure_ready(data,path,mode)
-        except Exception:
-            # Known failed preparation returns prepared work to the Mac.
-            burst.opt_out(data,expected=mode);close_tunnel(data,mode);return "service-failed"
+        return qualify(data,path,mode)
     return state
 
 def run(data,path):

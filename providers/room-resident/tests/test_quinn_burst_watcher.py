@@ -48,6 +48,19 @@ class Watcher(unittest.TestCase):
    with patch.object(w.vast,'shared_stop_fact',return_value=None),patch.object(w,'queued_count',return_value=17),patch.object(w,'ensure_ready',return_value='ready') as ready,patch.object(w,'activity',side_effect=ValueError('no pipeline')):
     self.assertEqual(w.pulse(p,path),'ready')
     ready.assert_called_once()
+ def test_transient_qualification_does_not_opt_out(self):
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d);mode={'burst':'a','lease':12}
+   with patch.object(w,'ensure_ready',side_effect=ConnectionError('private')),patch.object(w.burst,'opt_out') as opt,patch.object(w,'close_tunnel'):
+    self.assertEqual(w.qualify(p,p,mode),'connection-delayed')
+    opt.assert_not_called()
+    self.assertNotIn('private',(p/'quinn-requalification-failure.json').read_text())
+ def test_known_failed_qualification_returns_local(self):
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d);mode={'burst':'a','lease':12}
+   with patch.object(w,'ensure_ready',side_effect=RuntimeError('Retained Quinn service failed without new qualified progress')),patch.object(w.burst,'opt_out') as opt,patch.object(w,'close_tunnel'):
+    self.assertEqual(w.qualify(p,p,mode),'service-failed')
+    opt.assert_called_once()
  def test_disabled_is_dormant_until_terminal(self):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d); path=p/'run'; path.mkdir()
