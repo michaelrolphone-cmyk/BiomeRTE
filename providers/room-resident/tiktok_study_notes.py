@@ -327,6 +327,88 @@ def _verified_creator_exchange(pages,exchange,handle,read_ocr):
     return dict(comment=parent,reply=reply,tone=exchange.get("tone",""),topic=exchange.get("topic",""))
 
 
+def _measured_creator_exchanges(pages,handle,read_ocr):
+    """Recover definite, structurally observed pairs independently of model proposals."""
+    target=_comment_norm(handle)
+    def aligned(a,b):
+        return abs(a[0]-b[0])<=max(a[3]-a[1],b[3]-b[1])
+    def same_line(a,b):
+        return max(a[1],b[1])<min(a[3],b[3])
+    def key(x):return (_comment_norm(x["comment"]),_comment_norm(x["reply"]))
+    found={}
+    # Match individual pages and coherent consecutive runs. A run is
+    # built only where the existing measured overlap proves continuity.
+    # Retain original view indices for the same verifier used by the model.
+    def contexts():
+        for source in ("native","ocr"):
+            run=[];indices=[];raw={}
+            def flush():
+                if len(run)>1:
+                    stitched=_comment_stitch(run)
+                    if stitched:yield stitched[0],stitched[1],list(indices),dict(raw)
+            for i,page in enumerate(pages):
+                nodes=(page.get("nodes") or []) if source=="native" else read_ocr(i)
+                layout=_comment_layout(nodes)
+                names={_comment_norm(n.get("label","")):n.get("label","") for n in nodes}
+                if layout:
+                    yield layout,[layout],[i],names
+                if not layout or (run and not _comment_stitch([run[-1],layout])):
+                    yield from flush();run=[];indices=[];raw={}
+                if layout:run.append(layout);indices.append(i);raw.update(names)
+            yield from flush()
+    for rows,placed,indices,raw in contexts():
+            def views_for(text,body):
+                return [indices[i] for i,view in enumerate(placed) if (text,body) in view]
+            meaningful=[(t,b) for t,b in rows if not _comment_structure_label(t)]
+            controls=[b for t,b in rows if re.fullmatch(r"reply(?: to .+)?",t) or re.fullmatch(r"(?:\\d{1,2}[-/]\\d{1,2}(?:[-/]\\d{2,4})?|\\d+(?:s|m|h|d|w|y)(?: ago)?) reply",t)]
+            for badge,bb in rows:
+                # A creator badge must be on the actual author line. Exact
+                # handle headings also qualify in the existing verifier.
+                creator=(badge=="creator" or badge.endswith(" · creator") or badge.endswith(" creator") or target in re.findall(r"@[\\w.-]+",badge))
+                if not creator:continue
+                authors=[(t,b) for t,b in meaningful if same_line(b,bb) and b[2]<=bb[2] and b[0]<bb[0]]
+                if badge!="creator":authors.append((badge,bb))
+                if not authors:continue
+                for author,ab in authors:
+                    replies=[(t,b) for t,b in meaningful if b[1]>=ab[3] and aligned(ab,b)
+                             and not any(ab[3]<=c[1]<=b[1] for c in controls)]
+                    if not replies:continue
+                    first_y=min(b[1] for _,b in replies)
+                    replies=[(t,b) for t,b in replies if b[1]==first_y]
+                    if len(replies)!=1:continue
+                    reply,rb=replies[0]
+                    # Find the closest actual shallower Reply action, then
+                    # its nearest aligned body and author on that message.
+                    # A nested sibling's Reply control is not the parent.
+                    candidates=[]
+                    for c in sorted((c for c in controls if c[3]<=ab[1]),key=lambda b:b[1],reverse=True):
+                        bodies=[(t,b) for t,b in meaningful if b[3]<=c[1] and b[0]<ab[0] and b[0]<rb[0]]
+                        for parent,pb in sorted(bodies,key=lambda x:x[1][3],reverse=True):
+                            if any(pb[3]<=d[1]<c[1] for d in controls):continue
+                            headings=[(t,b) for t,b in meaningful if b[3]<=pb[1] and aligned(b,pb)
+                                      and not any(b[3]<=d[1]<=pb[1] for d in controls)]
+                            if not headings:continue
+                            py=max(b[3] for _,b in headings)
+                            headings=[(t,b) for t,b in headings if b[3]==py]
+                            if len(headings)!=1:continue
+                            parent_author,pa=headings[0]
+                            parent_views=views_for(parent,pb)
+                            reply_views=set(views_for(reply,rb))&set(views_for(badge,bb))
+                            for pi in parent_views:
+                                for ri in sorted(reply_views):
+                                    if pi>ri:continue
+                                    proposed=dict(parentAuthor=raw[parent_author],parentText=raw[parent],replyAuthor=raw[author],
+                                                  replyText=raw[reply],creatorLabel=raw[badge],parentView=pi,replyView=ri,tone="",topic="")
+                                    confirmed=_verified_creator_exchange(pages,proposed,handle,read_ocr)
+                                    if confirmed:candidates.append((pb[3],confirmed))
+                    if candidates:
+                        nearest=max(y for y,_ in candidates)
+                        unique={key(v):v for y,v in candidates if y==nearest}
+                        if len(unique)==1:
+                            value=next(iter(unique.values()));found.setdefault(key(value),value)
+    return list(found.values())
+
+
 def _creator_comment_analysis(service,handle,item,check,config):
     """Read actual public creator-attributed parent/reply pairs only."""
     import brain,re
@@ -373,8 +455,17 @@ Do not reproduce song lyrics. Do not describe app controls or interface text as 
                 try:result+=ask(indices[middle-1:middle+1]).get("exchanges",[])
                 except (brain.TruncatedResponse,_TooLarge):pass
             return result
+    measured=_measured_creator_exchanges(pages,handle,read_ocr)
     verified=[x for candidate in study(list(range(len(pages)))) if (x:=verify(candidate)) is not None]
-    return list({_json(x):x for x in verified}.values())
+    def key(x):return (_comment_norm(x["comment"]),_comment_norm(x["reply"]))
+    result={key(x):x for x in measured}
+    for value in verified:
+        ident=key(value)
+        if ident in result:
+            # Preserve exact measured words while attaching the model’s semantic interpretation.
+            result[ident].update(tone=value.get("tone",""),topic=value.get("topic",""))
+        else:result[ident]=value
+    return list(result.values())
 
 
 def _semantic_body(analysis,title):
