@@ -58,3 +58,14 @@ class CreatorThread(unittest.TestCase):
         self.assertIsNotNone(verify([p0,p1],proposal(parentView=1,replyView=1,parentAuthor="Reader B",parentText="Shared new parent")))
 
 if __name__=="__main__":unittest.main()
+
+class ExactCoverageAfterLoading(unittest.TestCase):
+    def test_two_overlapping_message_views_cover_four_after_empty_initial_view(self):
+        from tiktok_study_android import _comment_exact_layout_total
+        from tiktok_study_notes import _comment_layout
+        initial=_comment_layout([node("Loading",300,500)])
+        a=_comment_layout(parent("A","Alpha",100)+parent("B","Bravo",210)+parent("C","Charlie",320))
+        b=_comment_layout(parent("B","Bravo",100)+parent("C","Charlie",210)+parent("D","Delta",320))
+        self.assertTrue(_comment_exact_layout_total([initial,a,b],4))
+        self.assertFalse(_comment_exact_layout_total([initial,a,b],5))
+        self.assertFalse(_comment_exact_layout_total([a,initial,b],4))

@@ -1316,6 +1316,36 @@ def _comment_anchored_total(layouts):
     return len({root(i) for i in range(len(parent))})
 
 
+def _comment_message_view_runs(layouts):
+    """Only contiguous actual views with a measured comment action.
+
+    A drawer may initially show loading/chrome rather than any messages.
+    Such a view cannot contribute message geometry, nor invalidate later
+    independently complete coverage. Preserve all original pages for
+    creator analysis; this helper only establishes the exact count.
+    """
+    runs=[];current=[]
+    for layout in layouts:
+        if _comment_message_actions(layout):
+            current.append(layout)
+        elif current:
+            runs.append(current);current=[]
+    if current:runs.append(current)
+    return runs
+
+
+def _comment_exact_layout_total(layouts,count):
+    import tiktok_study_notes as notes
+    for run in _comment_message_view_runs(layouts):
+        # Require a coherent measured stitch or exact single viewport,
+        # never count distinct text globally or infer omitted comments.
+        if any(_comment_message_actions(view)==count for view in run):return True
+        stitched=notes._comment_stitch(run)
+        if stitched and (_comment_message_actions(stitched[0])==count
+                         or _comment_anchored_total(run)==count):return True
+    return False
+
+
 def _comment_exact_coverage(ui,region,frames):
     """An exact displayed total can disambiguate a stale native scroll action."""
     count=_comment_advertised_count(ui)
@@ -1326,9 +1356,7 @@ def _comment_exact_coverage(ui,region,frames):
     # message geometry as creator-thread verification. No guessed page count.
     import tiktok_study_notes as notes
     layouts=[notes._comment_layout(page.get('nodes') or []) for page in frames]
-    if not layouts or not all(layouts):return False
-    stitched=notes._comment_stitch(layouts)
-    return bool(stitched and _comment_message_actions(stitched[0])==count)
+    return _comment_exact_layout_total(layouts,count)
 
 
 def _comment_scroll_points(ui,region,*,reverse=False,limit=None):
@@ -2727,7 +2755,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     joined=_comment_message_actions(stitched[0]) if stitched else None
                     anchored=_comment_anchored_total(layouts)
                     results.append((counts,joined,anchored))
-                if count is not None and any(count in counts or joined==count or anchored==count for counts,joined,anchored in results):break
+                if count is not None and any(_comment_exact_layout_total(layouts,count) for layouts in layout_sets):break
                 sr=region(pair[0]) or {}
                 print("Room study comment endpoint unresolved: advertised=%s measuredText/nativeRows=%s nativeActions=%s region=%s"%(count,results,sr.get("nativeActions"),sr.get("bounds")),flush=True)
                 raise StudyUnavailable('Public comment viewport unchanged after measured interior scroll; endpoint unverified')
