@@ -45,6 +45,10 @@ tar -xf cudart-llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz -C runtime
 server=$(find "$PWD/runtime" -type f -name llama-server -print -quit)
 test -n "$server"
 export LD_LIBRARY_PATH="$(find "$PWD/runtime" -type f -name '*.so*' -printf '%h\n' | sort -u | paste -sd:):$(printenv LD_LIBRARY_PATH || true)"
+# The minimal CUDA Ubuntu image lacks the binary's OpenMP runtime.
+if ldd "$server" | grep -q 'libgomp.so.1 => not found'; then
+ DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libgomp1
+fi
 "$server" --version 2>&1 | tee version.txt
 grep -q '7b923e6' version.txt
 printf 'starting configured model %s\n' "$(date -Is)"
