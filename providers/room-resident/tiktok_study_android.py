@@ -3382,13 +3382,42 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if not data:raise StudyUnavailable('Measured '+binding['kind']+' target unavailable')
         return self._send(ui,'tap',readonly_navigation=binding,**data)
 
-    def _return_from_item(self,profile,section,handle):
+    def _return_from_item(self,profile,section,handle,expected_followed=None):
         def returned(v):
             return self._section_top(v,section,handle) is not None if section in TABS else _active(v,section)
+
+        def back(current):
+            # Preserve the live Following iterator when an actual Back
+            # validation proves no native input started. A fresh paired
+            # observation must be the returned list, its subject header,
+            # or the same opened account in the same focused window.
+            expected=expected_followed or _header(current)
+            original_window=current.get('focusWindow') or {}
+            unavailable=any(_label(n)=='account not found' for n in current['nodes'])
+            while True:
+                try:return self._send(current,'back')
+                except NavigationReobserve:
+                    if section!='following':raise
+                    fresh=self._read(newer=True)
+                    ui,frame=fresh
+                    if returned(ui) or _header(ui)==handle:
+                        return fresh
+                    window=ui.get('focusWindow') or {}
+                    if ui['package'] not in PACKAGES or window!=original_window:
+                        raise
+                    actual=_header(ui)
+                    if not actual:actual,_=self._profile_header_measurement(ui['nodes'])
+                    if not actual:actual,_=self._profile_header_measurement(self._menu_ocr_rows(fresh))
+                    if not (expected and actual==expected or unavailable and
+                            any(_label(n)=='account not found' for n in ui['nodes'])):
+                        raise
+                    # No previous gesture ran; use this new paired view.
+                    current=ui
+
         if _header(profile)==handle:
             pair=self._read()
         else:
-            pair=self._send(profile,'back')
+            pair=back(profile)
         while not returned(pair[0]):
             ui,frame=pair
             if ui['package'] not in PACKAGES:raise StudyUnavailable('Android left TikTok while returning from an item')
@@ -3410,7 +3439,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             # an ordinary Back before the same actual list becomes visible.
             # No typing/submission/draft deletion occurs.
             if _movie(ui) or any(n.get('editable') and n.get('focused') for n in ui['nodes']) or _header(ui):
-                pair=self._send(ui,'back')
+                pair=back(ui)
             else:
                 pair=self._read(newer=True)
         return pair
@@ -3597,7 +3626,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             # Normally return before Qwen starts. A navigation failure
             # after genuine complete playback must not discard that capture.
             return_error=None
-            try:self._return_from_item(profile,section,handle)
+            try:self._return_from_item(profile,section,handle,
+                                       expected_followed=item.get('followed') if item and section=='following' else None)
             except StudyUnavailable as exc:
                 if not item:raise
                 return_error=exc
