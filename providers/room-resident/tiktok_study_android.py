@@ -1507,7 +1507,7 @@ class Browser:
                 if not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')) or data!=_readonly_profile_point(ui,self.last_pair[2],readonly_navigation):
                     raise StudyUnavailable('Exact read-only profile navigation proof unavailable')
                 ticket['readOnlyNavigation']=dict(readonly_navigation)
-            if target in android.TOUCH:
+            if target in android.TOUCH or target=='back' and visual_boxes:
                 # Obtain the original authenticated paired JPEG, if still
                 # exactly the observation whose measured target we selected.
                 # No arbitrary rebind if the source is already unavailable.
@@ -1534,7 +1534,7 @@ class Browser:
                     if 'ok' in ticket:
                         if not ticket['ok']:
                             reason=ticket.get('error') or 'Android declined study navigation'
-                            if reason=='Android focused surface or coordinate mapping changed':
+                            if reason in ('Android focused surface or coordinate mapping changed','Screen changed, inspect it again','Android focused window changed','Android focused modal mapping changed','Observed native modal no longer available','Android modal controls changed','Android observed modal label changed'):
                                 raise StudyUnavailable('Measured Android navigation target changed; reobserve: '+reason)
                             raise StudyUnavailable(reason)
                         break
@@ -2317,14 +2317,37 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         return share,speed,hold_hint,visible
 
     def _restore_movie(self,pair,identity):
-        ui,frame=pair
-        share,speed,hint,_=self._media_sheet(pair)
-        if hint:self._study_hold_hint=True
-        if share or speed:
-            pair=self._send(ui,'back')
-        actual=_movie(pair[0])
-        if not actual or actual[0]!=identity:raise StudyUnavailable('Original authored player not restored after native media menu')
-        return pair
+        while True:
+            ui,frame=pair
+            share,speed,hint,_=self._media_sheet(pair)
+            if hint:self._study_hold_hint=True
+            if not (share or speed):
+                actual=_movie(ui)
+                if not actual or actual[0]!=identity:raise StudyUnavailable('Original authored player not restored after native media menu')
+                return pair
+            # Bind native Back to an actual visible modal title/action,
+            # not changing video pixels behind it. Prefer native semantic
+            # labels; measured static OCR geometry is also valid.
+            anchor=self._menu_action(pair,('playback speed','share with','send to','share to','copy link','report','captions'))
+            # Multiple menu actions can be present. Choose one distinctive
+            # exact observed anchor instead of requiring all to be unique.
+            if anchor is None:
+                for title in ('playback speed','share with','send to','share to','copy link','report','captions'):
+                    anchor=self._menu_action(pair,(title,))
+                    if anchor:break
+            node=anchor.get('node') if anchor else None
+            box=anchor.get('box') if anchor else None
+            if node and node.get('bounds'):
+                l,t,r,b=node['bounds'];box=dict(x1=l/1000,y1=t/1000,x2=r/1000,y2=b/1000)
+            try:
+                pair=self._send(ui,'back',visual_navigation=bool(box),visual_boxes=[box] if box else (),
+                                semantic_navigation=node)
+            except StudyUnavailable as exc:
+                if 'target changed; reobserve' not in str(exc):raise
+                # The rejected input never executed. Reobserve before
+                # deciding whether the exact actual modal is still open.
+                pair=self._read(newer=True)
+
 
     def _hold_media_point(self,ui):
         from android import interaction_proof
@@ -2625,7 +2648,6 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         else:
             # Without an absolute time clock or a meaningful normal slope
             # there is no way to substantiate accelerated speech tempo.
-            if not baseline and not qualified:return self._restore_movie(menu,identity),1
             self._study_pending_speed=True
             chosen=self._tap_menu_action(menu,two,self._speed_labels(2))
             confirm=chosen if self._speed_selected_in_pair(chosen,2) else self._speed_menu(chosen,identity)
@@ -2637,11 +2659,20 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             self.service.tiktok_study_speed_qualification=(self.bridge,self.session,restored[0]['package'])
             print('Room study verified playback slope: normal=%s accelerated=%s'%(baseline,measured),flush=True)
             return restored,2
-        if qualified and measured is None:
-            print('Room study native 2x selection verified on previously slope-qualified device',flush=True)
-            return restored,2
-        print('Room study speed unconfirmed; restoring native 1x',flush=True)
-        return self._restore_normal_speed(restored,identity),1
+        # A genuinely selected native 2x is sufficient for the requested
+        # accelerated playback even if this particular video has no clock.
+        # A measured contradiction is different: return to actual Normal.
+        contradictory=False
+        if measured:
+            lo,hi,kind,total=measured
+            if kind=='seconds':contradictory=not (lo<=2<=hi)
+            elif baseline and baseline[2:]==(kind,total) and baseline[0]>0:
+                contradictory=not (lo/baseline[1]<=2<=hi/baseline[0])
+        if contradictory:
+            print('Room study native speed contradicted by measured clock; restoring Normal',flush=True)
+            return self._restore_normal_speed(restored,identity),1
+        print('Room study actual native 2x selected; independent slope unavailable or inconclusive',flush=True)
+        return restored,2
 
 
     def _watch(self, pair, key):
@@ -2698,7 +2729,15 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 if evidence:
                     received=capture.stop(valid=True,clip_start=playback.start,clip_end=playback.last,wrap_at=getattr(playback,'wrap_at',None)) if capture else None
                     if media_duration and playback.last>playback.start:
-                        print('Room study observed playback slope: selected=%d secondsMedia=%.3f secondsWall=%.3f ratio=%.3f'%(speed,media_duration,playback.last-playback.start,media_duration/(playback.last-playback.start)),flush=True)
+                        elapsed=playback.last-playback.start
+                        ratio=media_duration/elapsed
+                        print('Room study observed playback slope: selected=%d secondsMedia=%.3f secondsWall=%.3f ratio=%.3f'%(speed,media_duration,elapsed,ratio),flush=True)
+                        # Native whole-second labels have one second of
+                        # endpoint uncertainty; normal rate must fit while
+                        # 2x does not, before overriding the selected rate.
+                        if speed==2 and abs(media_duration-elapsed)<=2 and abs(media_duration-2*elapsed)>2:
+                            speed=1
+                            print('Room study actual complete media cycle verified normal tempo; no correction',flush=True)
                     if received is not None:received["playbackSpeed"]=speed
                     capture=None
                     raw_count=len(playback.frames);selection_started=time.monotonic()

@@ -157,12 +157,14 @@ class NativeSavedVideo:
         if serial!=self.serial:raise ValueError("Wrong USB device")
         self.before=self.rows()
     def command(self,*args,**kwargs):
-        return subprocess.run([self.adb,"-s",self.serial,"shell","content",*args],check=True,**kwargs)
+        import shlex
+        return subprocess.run([self.adb,"-s",self.serial,"shell",shlex.join(["content",*args])],check=True,**kwargs)
     def rows(self):
         # Quote SQL for the Android shell; package comes from the exact allowlisted app.
         q=self.command("query","--uri",self.URI,"--projection","_id:is_pending:_size",
-                       "--where",f"\"owner_package_name='{self.package}'\"",
+                       "--where",f"owner_package_name='{self.package}'",
                        capture_output=True,text=True,timeout=4)
+        if q.stderr.strip():raise ValueError("Native MediaStore query failed")
         rows={}
         for line in q.stdout.splitlines():
             m=re.search(r"_id=(\d+), is_pending=(\d+), _size=(\d+)",line)

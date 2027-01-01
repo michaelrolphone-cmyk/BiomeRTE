@@ -373,7 +373,11 @@ def validate(cmd, state):
         try:validate_bound_edit(state,cmd.get("target"),cmd["input"])
         except ValueError as error:raise Declined(str(error)) from error
     elif cmd.get("view") != state["view"]:
-        raise Declined("Screen changed, inspect it again")
+        proof=cmd.get("interactionProof") or {}
+        # Only this explicit native modal Back proof may use the freshly
+        # revalidated actual modal instead of an old full-screen view.
+        if not (cmd.get("target")=="back" and proof.get("version")==8 and proof.get("target")=="back"):
+            raise Declined("Screen changed, inspect it again")
     if state["sensitive"] and cmd.get("target") not in ("back", "home"):
         raise Declined("Private or unavailable screen, owner input needed")
 

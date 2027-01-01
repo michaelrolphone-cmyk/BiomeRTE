@@ -308,7 +308,40 @@ def _proof(ui,frame,target,data,boxes,control,scroll=None,semantic=None,media=Fa
     return result
 
 
+def _modal_anchor(ui,selected=None,expected=None):
+    matches=[]
+    for n in ui.get('nodes',()):
+        if not n.get('label') or n.get('editable') or not n.get('bounds'):continue
+        value=digest({k:n[k] for k in FLAGS if k in n})
+        if selected is not None and n!=selected:continue
+        if expected is not None and value!=expected:continue
+        matches.append(value)
+    return matches[0] if len(matches)==1 else None
+
+
+def _modal_back_proof(ui,frame,boxes,semantic=None,expected=None):
+    """A native Back is bound to the actual observed modal, not backdrop pixels."""
+    image=_image(frame)
+    if image is None:return None
+    mapping=public_mapping(ui,list(image.size))
+    if not mapping or not boxes:return None
+    from PIL import Image,ImageDraw
+    mask=Image.new('1',image.size,0);draw=ImageDraw.Draw(mask)
+    for box in boxes:
+        if not isinstance(box,dict) or not all(isinstance(box.get(k),(int,float)) and 0<=box[k]<=1 for k in ('x1','y1','x2','y2')):return None
+        if box['x1']>=box['x2'] or box['y1']>=box['y2']:return None
+        a=_pixels((round(box['x1']*1000),round(box['y1']*1000)),image.size)
+        z=_pixels((round(box['x2']*1000),round(box['y2']*1000)),image.size)
+        draw.rectangle((a[0],a[1],z[0],z[1]),fill=1)
+    anchor=_modal_anchor(ui,selected=semantic,expected=expected) if semantic is not None or expected else None
+    if (semantic is not None or expected) and not anchor:return None
+    return dict(version=8,mapping=mapping,target='back',coordinates={},boxes=list(boxes),
+                observedView=ui.get('view'),screenSHA256=hashlib.sha256(frame).hexdigest(),
+                localControls=_local_nodes(ui,mask,actionable=True),localPixels=_local_pixels(image,mask),modalAnchor=anchor)
+
+
 def create(ui,frame,target,data,boxes=(),control=None,scroll=None,semantic=None,media=False):
+    if target=='back' and data=={}:return _modal_back_proof(ui,frame,boxes,semantic)
     if target not in TOUCH:return None
     return _proof(ui,frame,target,data,boxes,control,scroll,semantic,media)
 
@@ -317,6 +350,18 @@ def verify(proof,ui,frame,target,data):
     """Return non-disclosing before/current evidence, never authority to replay."""
     result=dict(status='rejected',selectedView=(proof or {}).get('observedView'),
                 currentView=(ui or {}).get('view'),mapping=(proof or {}).get('mapping'))
+    if isinstance(proof,dict) and proof.get('version')==8 and target=='back' and data=={} and proof.get('target')=='back':
+        current=_modal_back_proof(ui,frame,proof.get('boxes',()),expected=proof.get('modalAnchor'))
+        if not current:return dict(result,reason='Observed native modal no longer available')
+        result.update(currentMapping=current['mapping'],selectedScreenSHA256=proof.get('screenSHA256'),
+                      currentScreenSHA256=current['screenSHA256'],selectedTargetSHA256=proof.get('localPixels'),
+                      currentTargetSHA256=current['localPixels'],selectedControlsSHA256=proof.get('localControls'),
+                      currentControlsSHA256=current['localControls'])
+        if current['mapping']!=proof.get('mapping'):return dict(result,reason='Android focused modal mapping changed')
+        if current['localControls']!=proof.get('localControls'):return dict(result,reason='Android modal controls changed')
+        if not proof.get('modalAnchor') and current['localPixels']!=proof.get('localPixels'):
+            return dict(result,reason='Android observed modal label changed')
+        return dict(result,status='verified',reason='Same actual focused modal and measured Back target')
     if not isinstance(proof,dict) or proof.get('version') not in (1,2,3,4,5,6,7) or target not in TOUCH or proof.get('target')!=target:
         return dict(result,reason='No valid local Android interaction proof')
     try:

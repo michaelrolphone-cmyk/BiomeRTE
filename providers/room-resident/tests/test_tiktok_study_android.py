@@ -713,3 +713,19 @@ class ActualPlaybackMenu(unittest.TestCase):
         groups=study.Browser._joined_menu_rows(rows)
         self.assertIn(('playback speed',[196,580,319,610]),groups)
         self.assertNotIn(('playback display',[196,580,464,610]),groups)
+
+class ActualModalBackProof(unittest.TestCase):
+    def test_same_native_modal_can_rebind_back_despite_moving_background(self):
+        from android import interaction_proof as proof
+        node=dict(label='Playback speed',x=500,y=700,bounds=[338,681,661,703],clickable=False,editable=False)
+        ui=dict(device='physical',physical=True,package='example.media',surface='modal',view='old',
+                focusWindow=dict(kind='resumed-activity',package='example.media',windowId=3,windowType=1,rotation=0),
+                nodes=[node])
+        box=dict(x1=.338,y1=.681,x2=.661,y2=.703)
+        mark=proof.create(ui,jpeg(20),'back',{},boxes=[box],semantic=node)
+        self.assertEqual(mark['version'],8)
+        self.assertEqual(proof.verify(mark,dict(ui,view='new'),jpeg(240),'back',{})['status'],'verified')
+        self.assertEqual(proof.verify(mark,dict(ui,nodes=[]),jpeg(240),'back',{})['status'],'rejected')
+        changed=dict(ui,focusWindow=dict(ui['focusWindow'],windowId=4))
+        self.assertEqual(proof.verify(mark,changed,jpeg(240),'back',{})['status'],'rejected')
+        self.assertEqual(proof.verify(mark,ui,jpeg(20),'tap',{'x':500,'y':700})['status'],'rejected')
