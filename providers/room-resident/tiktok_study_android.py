@@ -1582,7 +1582,14 @@ class Browser:
                             # actual physical receipt explicitly attests
                             # inputStarted=False, with uncertainty excluded.
                             before_dispatch=(not ticket.get('issued') or ticket.get('notStarted') is True)
-                            stale_navigation=(reason in ('Android input already pending','Android focused surface or coordinate mapping changed','Screen changed, inspect it again','Android focused window changed','Android focused modal mapping changed','Observed native modal no longer available','Android modal controls changed','Android observed modal label changed')
+                            stale_navigation=(reason in ('Android input already pending','Android focused surface or coordinate mapping changed','Screen changed, inspect it again','Android focused window changed','Android focused modal mapping changed','Observed native modal no longer available','Android modal controls changed','Android observed modal label changed',
+                                'Android gesture coordinates changed','Android measured scroll region or direction changed',
+                                'Current authenticated Android target image unavailable','Android measured media surface or local actionable controls changed',
+                                'Android gesture target or overlapping actionable controls changed',
+                                'Android measured scroll overlapping actionable controls changed',
+                                'Android gesture target or overlapping controls changed','Android measured native semantic target changed',
+                                'Android measured gesture target changed','Android native target semantic child changed',
+                                'Android gesture target pixels changed; reobserve')
                                 or any(reason==prefix or reason.startswith(prefix+':') for prefix in (
                                     'Observed Android navigation target changed; reobserve',
                                     'Measured Android navigation target changed; reobserve',
