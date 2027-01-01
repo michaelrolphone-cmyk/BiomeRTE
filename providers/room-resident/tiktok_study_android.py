@@ -1304,6 +1304,96 @@ class _Playback:
         return [self.frames[i] for i in sorted(chosen)]
 
 
+
+def _comment_region_nodes(ui, region):
+    b=region.get('bounds')
+    if not b:return []
+    l,t,r,z=b
+    return [n for n in ui['nodes'] if n.get('label') and not n.get('editable')
+            and n.get('bounds') and l<=n['x']<=r and t<=n['y']<=z]
+
+
+def _comment_viewport(ui, region):
+    # Player animation and capture sequence are not comment-list movement.
+    return tuple(sorted((_label(n),tuple(n['bounds'])) for n in _comment_region_nodes(ui,region)))
+
+
+def _comment_message_actions(rows):
+    """Distinct actual Reply action lines, not OCR counts or generic buttons."""
+    spans=[]
+    for text,b in sorted(rows,key=lambda row:row[1][1]):
+        if not re.fullmatch(r'reply(?: to .+)?',text):continue
+        if spans and b[1]<spans[-1][1]:
+            spans[-1]=(min(spans[-1][0],b[1]),max(spans[-1][1],b[3]))
+        else:spans.append((b[1],b[3]))
+    return len(spans)
+
+
+def _comment_first_observed(ui,region):
+    """Actual first-comment marker and its fully present heading/body."""
+    rows=_comment_region_nodes(ui,region);t=region['bounds'][1]
+    for marker in rows:
+        if _label(marker)!='first comment':continue
+        preceding=[n for n in rows if t<n['bounds'][1] and n['bounds'][3]<=marker['bounds'][1]
+                   and not re.fullmatch(r'reply|like|share|close|dismiss|[\d,.-]+',_label(n))]
+        if len({(_label(n),tuple(n['bounds'])) for n in preceding})>1:return True
+    return False
+
+
+def _comment_advertised_count(ui):
+    counts=set()
+    for n in ui['nodes']:
+        m=re.fullmatch(r'([\d,]+) comments?',_label(n))
+        if m:counts.add(int(m.group(1).replace(',','')))
+    return next(iter(counts)) if len(counts)==1 else None
+
+
+def _comment_exact_coverage(ui,region,frames):
+    """An exact displayed total can disambiguate a stale native scroll action."""
+    count=_comment_advertised_count(ui)
+    if count is None:return False
+    current=[(_label(n),n['bounds']) for n in _comment_region_nodes(ui,region)]
+    if _comment_message_actions(current)==count:return True
+    # For longer drawers use the same independently measured overlapping
+    # message geometry as creator-thread verification. No guessed page count.
+    import tiktok_study_notes as notes
+    layouts=[notes._comment_layout(page.get('nodes') or []) for page in frames]
+    if not layouts or not all(layouts):return False
+    stitched=notes._comment_stitch(layouts)
+    return bool(stitched and _comment_message_actions(stitched[0])==count)
+
+
+def _comment_scroll_points(ui,region,*,reverse=False,limit=None):
+    """Try actual interior message rows; edge dividers/composers are not touch origins."""
+    l,t,r,b=region['bounds'];span=b-t
+    measured=[n for n in _comment_region_nodes(ui,region)
+              if t<n['bounds'][1]<n['bounds'][3]<b
+              and not re.fullmatch(r'reply(?: to .+)?|like|share|close|dismiss|[\d,.]+',_label(n))]
+    ys=sorted(set(n['y'] for n in measured if t<n['y']<b))
+    # Start/end inside actual list content, not its one-pixel boundary.
+    # Use the complete visible message extent and the geometry's middle
+    # interval as independent candidate routes.
+    if len(ys)>1:edges=[(ys[0],ys[-1])]
+    else:edges=[]
+    edges.append((t+span//4,b-span//4))
+    cols=[(l+r)//2]
+    if measured:
+        from statistics import median
+        cols.append(round(median(n['x'] for n in measured)))
+    seen=set()
+    for lo,hi in edges:
+        if limit is not None and hi-lo>limit:
+            mid=(lo+hi)//2;lo=mid-limit//2;hi=lo+limit
+        if not t<lo<hi<b:continue
+        for x in cols:
+            if not l<x<r:continue
+            y,y2=(lo,hi) if reverse else (hi,lo)
+            key=(x,y,y2)
+            if key in seen:continue
+            seen.add(key)
+            yield dict(x=x,y=y,x2=x,y2=y2)
+
+
 class Browser:
     def __init__(self, service, check):
         self.service, self.check = service, check
@@ -2327,17 +2417,47 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             return self._comment_list_region(v)
         def anchor(v,b):
             if not b:return set()
-            return {n['label'] for n in v['nodes'] if not n.get('editable') and n.get('label')
+            import tiktok_study_notes as notes
+            return {_label(n) for n in v['nodes'] if not n.get('editable') and n.get('label')
                     and b[0]<=n['x']<=b[2] and b[1]<=n['y']<=b[3]
-                    and not self._reply_expander(n) and _label(n) not in ('reply','like','close','dismiss')}
+                    and not self._reply_expander(n) and not notes._comment_structure_label(_label(n))
+                    and _label(n)!='first comment'}
+        attempted=set()
+        def advance(pair,*,reverse=False,limit=None):
+            v,frame=pair;sr=region(v)
+            if not sr:return pair,False
+            before=_comment_viewport(v,sr)
+            for point in _comment_scroll_points(v,sr,reverse=reverse,limit=limit):
+                signature=(before,reverse,tuple(point.values()))
+                if signature in attempted:continue
+                attempted.add(signature)
+                measured=_measured_study_scroll(v,sr,point)
+                if not measured:continue
+                moved=self._wait(self._send(v,'swipe',measured_scroll=measured,**point),
+                                 lambda x:self._comments_panel(x) or self._comments_unavailable(x))
+                fresh=region(moved[0])
+                if not fresh or _comment_viewport(moved[0],fresh)!=before:return moved,True
+                # A native receipt can be accepted while the divider, an
+                # empty edge or stale scroll action leaves the list unmoved.
+                # Re-observe this actual list and try another measured route.
+                pair=moved;v,frame=pair;sr=fresh
+            return pair,False
+        # A reopened drawer can retain its old offset. Measure the real
+        # start before collecting; never assume its previously held offset.
+        while True:
+            self.check();v,frame=pair;sr=region(v)
+            if not sr or not set(sr.get('nativeActions',())).intersection(('backward','up')):break
+            pair,moved=advance(pair,reverse=True)
+            if not moved:
+                if _comment_first_observed(pair[0],region(pair[0])):break
+                raise StudyUnavailable('Public comment beginning did not move from measured reverse control')
         while True:
             self.check();v,frame=pair
             if self._comments_unavailable(v):break
             if not self._comments_panel(v):raise StudyUnavailable('Public comments drawer is no longer open')
             if not collect(pair):
                 pair=self._send(v,'back');continue
-            # Expansion is a read-only actual native control. Never press
-            # Reply, Like, Send, or any editable composer.
+            # Expansion is read-only; never press an actual reply composer.
             choices=[n for n in v['nodes'] if self._reply_expander(n)]
             pending=[n for n in choices if (v['view'],n['label'],n['x'],n['y']) not in expanded]
             if pending:
@@ -2350,36 +2470,30 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if any(END.fullmatch(x) or re.fullmatch(r'no more (?:comments|replies)|end of comments',x) for x in labels) or sr and not actions.intersection(('forward','down')):
                 break
             if not bounds:
-                # Native hierarchy explicitly exposes the actual drawer but
-                # no scroll region: its visible content is the accessible list.
-                # Do not invent replies outside the observed public panel.
                 if v.get('hierarchyComplete'):break
                 pair=self._read(newer=True);continue
-            left,top,right,bottom=bounds
+            # A real exact displayed count and all of its actual Reply
+            # rows can establish coverage even when Android leaves
+            # the forward accessibility action enabled at the bottom.
+            if _comment_exact_coverage(v,sr,frames):break
             before=anchor(v,bounds)
-            # Move the last complete visible text row toward the top, so
-            # adjacent native viewport evidence overlaps without a fixed page cap.
-            rows=[n['bounds'] for n in v['nodes'] if n.get('bounds') and n.get('label')
-                  and not n.get('editable') and top<n['bounds'][1]<n['bounds'][3]<bottom]
-            last=max((b[1] for b in rows),default=bottom)
-            step=max(1,last-top)
-            x=(left+right)//2
-            point=dict(x=x,y=bottom-1,x2=x,y2=max(top+1,bottom-1-step))
-            pair=self._wait(self._send(v,'swipe',measured_scroll=_measured_study_scroll(v,sr,point),**point),
-                            lambda x:self._comments_panel(x) or self._comments_unavailable(x))
-            after=anchor(pair[0],bounds)
+            pair,moved=advance(pair)
+            if not moved:
+                if _comment_exact_coverage(pair[0],region(pair[0]),frames):break
+                raise StudyUnavailable('Public comment viewport unchanged after measured interior scroll; endpoint unverified')
+            after=anchor(pair[0],(region(pair[0]) or {}).get('bounds'))
             if before and after and not before.intersection(after):
-                # Preserve the missed overlap by re-observing the actual
-                # intervening drawer position with the reverse native scroll.
-                reverse=set((region(pair[0]) or {}).get('nativeActions',()))
-                if reverse.intersection(('backward','up')):
-                    back=max(1,step//2)
-                    current_region=region(pair[0])
-                    point=dict(x=x,y=top+1,x2=x,y2=min(bottom-1,top+1+back))
-                    pair=self._wait(self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],current_region,point),**point),
-                                    lambda x:self._comments_panel(x) or self._comments_unavailable(x))
-            # Actual endpoint/no native forward is handled next; no
-            # arbitrary number of comments, pages or replies.
+                # Recover actual adjacent overlap instead of silently
+                # accepting an unseen interval. Derive the smaller route
+                # from the measured drawer height, not a fixed page cap.
+                current=region(pair[0]);back=(current['bounds'][3]-current['bounds'][1])//2
+                while back>0 and before and after and not before.intersection(after):
+                    pair,recovered=advance(pair,reverse=True,limit=back)
+                    current=region(pair[0]);after=anchor(pair[0],current.get('bounds') if current else None)
+                    if not recovered:break
+                    back//=2
+                if not before.intersection(after):
+                    raise StudyUnavailable('Public comment adjacent viewport has no shared message anchor')
         collect(pair)
         # Return the actual same video through normal Back. The supplied
         # player identity is independent of the contents of its drawer.
