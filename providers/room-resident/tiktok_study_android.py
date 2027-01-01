@@ -1874,6 +1874,65 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         opened=self._wait(opened,lambda v:_header(v)==handle)
         return self._observe_default_posts(opened,handle,allow_navigation=False)
 
+    def _following_profile_rows(self,pair):
+        """Actual measured two-line following rows, not relationship controls.
+
+        Only the owner's selected subject's Following section uses this
+        fallback. Automatic friend/mutual discovery remains native-only.
+        """
+        ui,frame=pair
+        native=_contacts(ui,False)
+        region=_study_list_region(ui)
+        if not region or not region.get('bounds'):return native
+        left,top,right,bottom=region['bounds']
+        rows=[n for n in self._menu_ocr_rows(pair) if n.get('bounds') and
+              left<=n['x']<=right and top<n['y']<bottom]
+        actions={'follow','follow back','following','friends','requested','message','remove'}
+        buttons=sorted([n for n in rows if _label(n) in actions],key=lambda n:n['y'])
+        result=list(native)
+        for i,button in enumerate(buttons):
+            lo=top if i==0 else (buttons[i-1]['y']+button['y'])/2
+            hi=bottom if i==len(buttons)-1 else (button['y']+buttons[i+1]['y'])/2
+            # Existing positively identified native row owns this card.
+            if any(lo<n['y']<hi for _,n,_ in native):continue
+            candidates=sorted([n for n in rows if lo<n['y']<hi
+                               and n['bounds'][2]<button['bounds'][0]
+                               and _label(n) not in actions|{'follows you'}],key=lambda n:n['y'])
+            # Actual row structure is a display title followed by its bare
+            # username. Never treat a lone nickname as a verified handle.
+            possible=[n for n in candidates if re.fullmatch(HANDLE,'@'+_label(n).lstrip('@'))
+                      and any(m['bounds'][3]<=n['bounds'][1] for m in candidates)]
+            if not possible:
+                # An actually visible complete row without a readable
+                # identity remains a coverage gap, never an empty endpoint.
+                actions_here=set(region.get('nativeActions',()))
+                clipped=(button['bounds'][1]<=top and actions_here.intersection(('up','backward')) or
+                         button['bounds'][3]>=bottom and actions_here.intersection(('forward','down')))
+                if not clipped:result.append((None,button,None))
+                continue
+            node=possible[-1]
+            if node is not candidates[-1] and not _label(node).startswith('@'):
+                # A further visible line means the bare username role is
+                # ambiguous; retain the unverified row for coverage.
+                result.append((None,button,None));continue
+            handle='@'+_label(node).lstrip('@')
+            row=dict(node,_visualContact=True)
+            result.append((_hash(handle),row,handle))
+        return sorted(result,key=lambda r:r[1]['y'])
+
+    def _tap_following_profile(self,pair,node):
+        if not node.get('_visualContact'):return self._tap(pair[0],node)
+        import phone_control as android
+        ui,frame=pair
+        if not _active(ui,'following') or not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):
+            raise NavigationReobserve('Measured following row requires current paired list')
+        point=dict(x=round(node['x']),y=round(node['y']))
+        hit=android.control(ui,'tap',point)
+        if hit and (hit.get('editable') or _label(hit) in ('follow','follow back','following','unfollow','friends','requested','message','remove')):
+            raise StudyUnavailable('Measured following row overlaps an external action')
+        l,t,r,b=node['bounds']
+        return self._send(ui,'tap',visual_navigation=True,visual_boxes=[dict(x1=l/1000,y1=t/1000,x2=r/1000,y2=b/1000)],**point)
+
     def _pages(self, pair, section, *, mutual=False, subject=None, known=()):
         """Re-anchor every item on the current viewport after back or analysis.
 
@@ -1888,6 +1947,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         def entries(snapshot):
             ui, frame = snapshot
             if section in ROWS:
+                if section=='following' and subject is not None and not mutual:
+                    return self._following_profile_rows(snapshot)
                 return _contacts(ui, False)
             covers={}
             rows=_tiles(ui,frame,section,verified_top=self._section_top(ui,section,subject),covers=covers)
@@ -3381,7 +3442,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         incomplete = False
         for page, (key,node,followed) in self._pages(pair, section, subject=handle, known=known):
             opened = (self._tap_readonly_profile(page,handle,section,node,key=key)
-                      if section in TABS else self._tap(page[0],node))
+                      if section in TABS else self._tap_following_profile(page,node))
             try:
                 if followed:
                     (profile,frame),actual=self._opened_followed_profile(opened)
