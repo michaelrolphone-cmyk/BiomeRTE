@@ -69,3 +69,25 @@ class NativeSavedVideoTests(unittest.TestCase):
         self.assertEqual(store.new_ready(),12)
         store.rows.return_value={11:(0,100),12:(0,50),13:(0,100)}
         self.assertIsNone(store.new_ready())
+
+class NativeSavedJournalTests(unittest.TestCase):
+    def test_only_exact_recorded_row_is_reused(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from tiktok_study_audio import NativeSavedVideo
+        with tempfile.TemporaryDirectory() as t:
+            d=NativeSavedVideo.__new__(NativeSavedVideo)
+            d.data=Path(t);d.package='com.zhiliaoapp.musically';d.before={11:(0,100)}
+            d.bind_attempt('item-a',('creator',('sound',)))
+            d.write_attempt(dispatched=True)
+            with patch.object(d,'rows',return_value={11:(0,100),12:(0,200)}):
+                self.assertIsNone(d.recover_ready())
+                self.assertEqual(d.record_ready(12)['row'],12)
+            fresh=NativeSavedVideo.__new__(NativeSavedVideo)
+            fresh.data=Path(t);fresh.package=d.package;fresh.before={11:(0,100),12:(0,200)}
+            fresh.bind_attempt('item-a',('creator',('sound',)))
+            with patch.object(fresh,'rows',return_value={11:(0,100),12:(0,200)}):
+                self.assertEqual(fresh.recover_ready(),12)
+            fresh.bind_attempt('item-b',('creator',('sound',)))
+            self.assertIsNone(fresh.recover_ready())

@@ -143,7 +143,10 @@ class NativeSavedVideo:
     No TikTok private paths, caches, network URL, or broad storage scan.
     """
     URI="content://media/external/video/media"
-    def __init__(self,service,ui):
+    def __init__(self,service,ui,check=lambda:None):
+        self.check=check
+        self.attempt=None
+        self.data=Path(service.data)
         if (ui.get("device"),ui.get("physical"))!=("physical",True) or ui.get("package") not in PACKAGES:
             raise ValueError("No paired TikTok device")
         path=Path(service.data)/"tiktok-study-audio.json"
@@ -158,7 +161,66 @@ class NativeSavedVideo:
         self.before=self.rows()
     def command(self,*args,**kwargs):
         import shlex
-        return subprocess.run([self.adb,"-s",self.serial,"shell",shlex.join(["content",*args])],check=True,**kwargs)
+        cmd=[self.adb,"-s",self.serial,"shell",shlex.join(["content",*args])]
+        # MediaStore indexing and USB reads can legitimately exceed four
+        # seconds. Poll only for caller cancellation, not an elapsed-time
+        # rejection of an otherwise progressing native acquisition.
+        if kwargs.pop("capture_output",False):
+            kwargs.update(stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        kwargs.pop("timeout",None)
+        with subprocess.Popen(cmd,**kwargs) as proc:
+            try:
+                while True:
+                    self.check()
+                    try:
+                        out,err=proc.communicate(timeout=.25)
+                        break
+                    except subprocess.TimeoutExpired:continue
+            except BaseException:
+                proc.kill();proc.communicate()
+                raise
+            result=subprocess.CompletedProcess(cmd,proc.returncode,out,err)
+            result.check_returncode()
+            return result
+    def bind_attempt(self,key,identity):
+        import hashlib
+        token=hashlib.sha256(repr((key,identity,self.package)).encode()).hexdigest()
+        folder=self.data/"tiktok-study-saved-acquisitions"
+        folder.mkdir(mode=0o700,exist_ok=True)
+        self.journal=folder/(token+".json")
+        self.attempt=None
+        if self.journal.exists():
+            data=json.loads(self.journal.read_text())
+            if data.get("token")==token and data.get("package")==self.package:
+                self.attempt=data
+        self.token=token
+        return self.attempt
+    def write_attempt(self,**fields):
+        if self.attempt is None:
+            self.attempt=dict(token=self.token,package=self.package,before=list(self.before),started=time.time())
+        self.attempt.update(fields)
+        fd,name=tempfile.mkstemp(dir=self.journal.parent,prefix=".save-")
+        try:
+            with os.fdopen(fd,"w") as f:
+                json.dump(self.attempt,f);f.flush();os.fsync(f.fileno())
+            os.replace(name,self.journal)
+        finally:
+            if os.path.exists(name):os.unlink(name)
+    def recover_ready(self):
+        # Reuse an exact row already observed and recorded for this item;
+        # an unbound orphan from an interrupted old acquisition is never
+        # guessed to belong to a different video.
+        if not self.attempt or not self.attempt.get("row"):return None
+        row=self.attempt["row"];before=set(self.attempt.get("before",()))
+        current=self.rows().get(row)
+        if row in before or not current or current[0] or current[1]!=self.attempt.get("size"):return None
+        self.before={int(k):None for k in before}
+        return row
+    def record_ready(self,row):
+        pending,size=self.rows()[row]
+        if pending or not size:raise ValueError("Native saved row incomplete")
+        self.write_attempt(row=row,size=size)
+        return dict(token=self.token,row=row,size=size,package=self.package,before=list(self.before))
     def rows(self):
         # Quote SQL for the Android shell; package comes from the exact allowlisted app.
         q=self.command("query","--uri",self.URI,"--projection","_id:is_pending:_size",
@@ -177,15 +239,34 @@ class NativeSavedVideo:
         key,(pending,size)=next(iter(new.items()))
         return key if not pending and size>0 else None
     def read(self,key,path):
-        if key in self.before or self.new_ready()!=key:raise ValueError("Unbound saved media")
+        if key in self.before or (getattr(self,"attempt",None) and self.attempt.get("row")!=key) or (not getattr(self,"attempt",None) and self.new_ready()!=key):raise ValueError("Unbound saved media")
         with open(path,"wb") as out:
             self.command("read","--uri",f"{self.URI}/{key}",stdout=out,stderr=subprocess.PIPE)
         size=self.rows().get(key,(1,0))[1]
         if not size or Path(path).stat().st_size!=size:raise ValueError("Incomplete saved media")
     def remove(self,key):
-        if key not in self.before and self.new_ready()==key:
+        if key not in self.before and (self.new_ready()==key or getattr(self,"attempt",None) and self.attempt.get("row")==key and self.rows().get(key)==(0,self.attempt.get("size"))):
             self.command("delete","--uri",f"{self.URI}/{key}",capture_output=True,timeout=4)
             if key in self.rows():raise ValueError("Native saved media still present")
+
+def cleanup_native_saved_receipt(service,receipt,check=lambda:None):
+    if not isinstance(receipt,dict) or not re.fullmatch(r"[0-9a-f]{64}",str(receipt.get("token",""))):return False
+    path=Path(service.data)/"tiktok-study-saved-acquisitions"/(receipt["token"]+".json")
+    if not path.exists():return False
+    current=json.loads(path.read_text())
+    for k in ("token","row","size","package","before"):
+        if current.get(k)!=receipt.get(k):return False
+    if receipt["row"] in receipt["before"]:return False
+    device=NativeSavedVideo(service,dict(device="physical",physical=True,package=receipt["package"]),check)
+    rows=device.rows()
+    if receipt["row"] in rows:
+        if rows[receipt["row"]]!=(0,receipt["size"]):return False
+        device.before={int(k):None for k in receipt["before"]}
+        device.attempt=current
+        device.remove(receipt["row"])
+        if receipt["row"] in device.rows():return False
+    path.unlink()
+    return True
 
 def inspect_saved_video(path,check=lambda:None):
     """Read original video midpoint and audio from a creator-enabled local file."""

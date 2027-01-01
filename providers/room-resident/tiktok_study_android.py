@@ -2395,8 +2395,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         import tempfile,shutil
         ui,frame=pair;identity,text=_movie(ui)
         if not self._saved_audio_eligible(ui):return pair,None
-        try:storage=audio.NativeSavedVideo(self.service,ui)
+        try:storage=audio.NativeSavedVideo(self.service,ui,self.check)
         except (OSError,ValueError,KeyError,subprocess.SubprocessError):return pair,None
+        try:storage.bind_attempt(key,identity)
+        except (OSError,ValueError):return pair,None
         share=lambda n:bool(re.fullmatch(r'(?:share|share video|share this video)',_label(n)))
         # Match the actual existing paired observation cadence, not a
         # frame budget. The saved file is decoded locally.
@@ -2406,6 +2408,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         elapsed=ui['capturedAt']-previous['capturedAt'];sequences=ui['frameSequence']-previous['frameSequence']
         rate=getattr(self,'_study_capture_rate',None) or (sequences/elapsed if elapsed>0 and sequences>0 else None)
         if rate is None:return pair,None
+        recovered=storage.recover_ready()
+        if recovered is not None:
+            return self._prepare_native_saved_video(pair,key,storage,recovered,time.time(),rate)
         point=self._hold_media_point(ui)
         if point:
             try:pair=self._send(ui,'hold',visual_navigation=True,media_hold=True,**point)
@@ -2429,10 +2434,12 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if not action or not (sheet or menu) or not any(x in visible for x in labels):
             return self._restore_movie(pair,identity),None
         started=time.time();self._study_operation('saving creator-enabled native video')
+        storage.attempt=None;storage.write_attempt(started=started)
         try:pair=self._tap_menu_action(pair,action,labels)
         except StudyUnavailable as exc:
             if 'target changed; reobserve' not in str(exc):raise
             return self._restore_movie(self._read(newer=True),identity),None
+        storage.write_attempt(dispatched=True)
         key_id=None
         try:
             while True:
@@ -2454,6 +2461,18 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 return pair,None
             if not _movie(pair[0]) or _movie(pair[0])[0]!=identity:pair=self._send(pair[0],'back')
             if not _movie(pair[0]) or _movie(pair[0])[0]!=identity:raise StudyUnavailable('Original player changed after native save')
+            return self._prepare_native_saved_video(pair,key,storage,key_id,started,rate)
+        except (OSError,ValueError,subprocess.SubprocessError) as exc:
+            print('Room study native save acquisition unavailable: '+type(exc).__name__,flush=True)
+            return pair,None
+
+    def _prepare_native_saved_video(self,pair,key,storage,key_id,started,rate):
+        import tiktok_study_audio as audio
+        import tempfile,shutil
+        identity,text=_movie(pair[0])
+        try:
+            receipt=storage.record_ready(key_id)
+            self._study_native_saved_receipt=receipt
             with tempfile.TemporaryDirectory(prefix='room-study-native-save-') as t:
                 from pathlib import Path
                 dest=Path(t)/'video.mp4';storage.read(key_id,dest)
@@ -2482,15 +2501,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     ocrSamples=[dict(frame=0,text=midpoint_rows[0])],wholeClipText=whole,
                     mediaLabels=_player_media_labels(pair[0]),audio=dict(status='unavailable'),
                     _audioCapture=received,audioIdentity=capture_id,audioClipEnd=ended,
-                    playback='creator-enabled native Save video',watchedSeconds=duration,capturedAt=started)
+                    playback='creator-enabled native Save video',watchedSeconds=duration,capturedAt=started,_nativeSavedReceipt=receipt)
         except (OSError,ValueError,subprocess.SubprocessError) as exc:
             print('Room study native save preparation unavailable: '+type(exc).__name__,flush=True)
             return pair,None
-        finally:
-            if key_id is not None:
-                try:storage.remove(key_id)
-                except (OSError,ValueError,subprocess.SubprocessError):
-                    print('Room study native saved media cleanup could not be confirmed',flush=True)
 
     @staticmethod
     def _playback_speed_node(ui, speed):
@@ -2561,6 +2575,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if self._speed_options(menu):return menu
             heading=self._menu_action(menu,('playback speed','speed'))
             if heading:return self._tap_menu_action(menu,heading,('playback speed','speed'))
+            print('Room study native speed heading unavailable after observed hold',flush=True)
             self._restore_movie(menu,identity)
             return None
         return None
@@ -2699,6 +2714,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
 
 
     def _watch(self, pair, key):
+        self._study_native_saved_receipt=None
         import tiktok_study_audio as audio
         ui, frame = self._wait(pair, _movie)
         self._study_operation('observing authored post')
@@ -2781,7 +2797,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                     audio=dict(status='unavailable',reason='no paired digital speech source'),
                                     _audioCapture=received,audioIdentity=audio_id,audioClipEnd=playback.last,
                                     playback=evidence, playbackSpeed=speed, watchedSeconds=round(playback.last-playback.start,3),
-                                    capturedAt=playback.start)
+                                    capturedAt=playback.start,_nativeSavedReceipt=self._study_native_saved_receipt)
                 ui, frame = self._read(newer=True)
         finally:
             if ocr:ocr.close()
