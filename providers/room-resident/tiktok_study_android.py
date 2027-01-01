@@ -2606,13 +2606,22 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         return bool(value>sum(v for name,v in chroma.items() if name!=desired[0]))
 
     def _speed_menu(self,pair,identity):
+        # Only the current paired observation can bind the next native
+        # gesture. Previous menu inspection may already have advanced it.
         ui,frame=pair
+        if not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):
+            pair=self._read();ui,frame=pair
+        def open_heading(current,heading):
+            # Native tap ACK is not the submenu's selected-state readback.
+            # Observe the next actual paired frame after the transition.
+            self._tap_menu_action(current,heading,('playback speed','speed'))
+            return self._read(newer=True)
         if self._speed_options(pair):return pair
         # If already inside the actual native hold menu, use its visible
         # measured label. Some builds draw that phrase across two lines.
         sheet,speed,_,_=self._media_sheet(pair)
         heading=self._menu_action(pair,('playback speed','speed')) if sheet or speed else None
-        if heading:return self._tap_menu_action(pair,heading,('playback speed','speed'))
+        if heading:return open_heading(pair,heading)
         point=self._hold_media_point(ui)
         if point:
             try:menu=self._send(ui,'hold',visual_navigation=True,media_hold=True,**point)
@@ -2622,7 +2631,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             menu=self._read(newer=True)
             if self._speed_options(menu):return menu
             heading=self._menu_action(menu,('playback speed','speed'))
-            if heading:return self._tap_menu_action(menu,heading,('playback speed','speed'))
+            if heading:return open_heading(menu,heading)
             print('Room study native speed heading unavailable after observed hold',flush=True)
             self._restore_movie(menu,identity)
             return None
@@ -2695,14 +2704,29 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if not baseline or baseline[2:]!=(kind,total) or baseline[0]<=0:return False
         return lo/baseline[1]>1 and lo/baseline[1]<=2<=hi/baseline[0]
 
+    def _confirmed_speed_menu(self,pair,identity):
+        # A successful speed tap may have closed the menu, or a following
+        # heading tap may still be animating. Reobserve the live submenu
+        # rather than reusing the stale player captured before it opened.
+        latest=self._read()
+        if self._speed_options(latest):return latest
+        menu=self._speed_menu(latest,identity)
+        if menu is not None:
+            latest=self._read(newer=True)
+            if self._speed_options(latest):return latest
+        else:
+            latest=self._read()
+            if self._speed_options(latest):return latest
+        return None
+
     def _restore_normal_speed(self,pair,identity):
-        menu=self._speed_menu(pair,identity)
+        menu=self._confirmed_speed_menu(pair,identity)
         if menu is None:raise StudyUnavailable('Native normal playback rate cannot be restored after speed selection')
         one=self._menu_action(menu,self._speed_labels(1))
         if not one:raise StudyUnavailable('Native Normal playback option unavailable')
         if not self._speed_selected_in_pair(menu,1):
             selected=self._tap_menu_action(menu,one,self._speed_labels(1))
-            menu=selected if self._speed_selected_in_pair(selected,1) else self._speed_menu(selected,identity)
+            menu=self._confirmed_speed_menu(selected,identity)
             if not menu or not self._speed_selected_in_pair(menu,1):
                 raise StudyUnavailable('Native normal playback rate restoration not verified')
         self._study_pending_speed=False
@@ -2732,14 +2756,21 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             baseline=None
             restored=self._restore_movie(menu,identity)
         else:
-            # Without an absolute time clock or a meaningful normal slope
-            # there is no way to substantiate accelerated speech tempo.
             self._study_pending_speed=True
             chosen=self._tap_menu_action(menu,two,self._speed_labels(2))
-            confirm=chosen if self._speed_selected_in_pair(chosen,2) else self._speed_menu(chosen,identity)
-            if confirm is None or not self._speed_selected_in_pair(confirm,2):
-                return self._restore_normal_speed(chosen,identity),1
-            restored=self._restore_movie(confirm,identity)
+            confirm=self._confirmed_speed_menu(chosen,identity)
+            if confirm is None:
+                # This does not establish Normal, and the requested 2x
+                # action may have already executed. Do not reset based on
+                # a stale player; recover actual native selected state.
+                raise NavigationReobserve('Native playback speed selection needs current menu readback')
+            if self._speed_selected_in_pair(confirm,2):
+                restored=self._restore_movie(confirm,identity)
+            elif self._speed_selected_in_pair(confirm,1):
+                self._study_pending_speed=False
+                return self._restore_movie(confirm,identity),1
+            else:
+                raise NavigationReobserve('Native playback speed selected state needs reobservation')
         restored,measured=self._measure_playhead(restored,identity)
         if self._double_slope_verified(measured,baseline):
             self.service.tiktok_study_speed_qualification=(self.bridge,self.session,restored[0]['package'])
@@ -2762,6 +2793,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
 
 
     def _watch(self, pair, key):
+        self._study_pending_speed=False
         self._study_native_saved_receipt=None
         import tiktok_study_audio as audio
         ui, frame = self._wait(pair, _movie)
@@ -2776,12 +2808,26 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         (ui,frame),saved=self._try_native_saved_video((ui,frame),key)
         if saved is not None:return ui,saved
         try:(ui,frame),speed=self._observed_playback_speed((ui,frame))
-        except StudyUnavailable as exc:
-            if not isinstance(exc,NavigationReobserve):raise
+        except NavigationReobserve:
             original=_movie(ui)[0]
-            ui,frame=self._restore_movie(self._read(newer=True),original)
-            if getattr(self,'_study_pending_speed',False):ui,frame=self._restore_normal_speed((ui,frame),original)
-            speed=1
+            latest=self._read()
+            if getattr(self,'_study_pending_speed',False):
+                confirm=self._confirmed_speed_menu(latest,original)
+                if confirm is None:raise
+                if self._speed_selected_in_pair(confirm,2):speed=2
+                elif self._speed_selected_in_pair(confirm,1):speed=1
+                else:raise
+                ui,frame=self._restore_movie(confirm,original)
+                if speed==2:
+                    (ui,frame),measured=self._measure_playhead((ui,frame),original)
+                    if measured and measured[2]=='seconds' and not measured[0]<=2<=measured[1]:
+                        (ui,frame),speed=self._restore_normal_speed((ui,frame),original),1
+                self._study_pending_speed=False
+                print('Room study reobserved selected native playback rate: %d'%speed,flush=True)
+            else:
+                # No pending speed selection; observe original actual player.
+                ui,frame=self._restore_movie(latest,original)
+                speed=1
         identity, text = _movie(ui)
         print('Room study observed playback mode: speed=%d'%speed,flush=True)
         media_duration=None

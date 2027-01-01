@@ -749,3 +749,22 @@ class NativeMenuReobservation(unittest.TestCase):
                 b._tap_menu_action(old,dict(node=first,label='download'),('download',))
             observe.assert_not_called()
             self.assertEqual(tap.call_count,1)
+
+class NativeSpeedFreshReadback(unittest.TestCase):
+    def test_current_actual_submenu_wins_over_stale_player(self):
+        from unittest.mock import patch
+        b=study.Browser(None,lambda:None)
+        stale=(dict(view='player-before'),b'old')
+        real=(dict(view='actual-speed-menu'),b'new')
+        with patch.object(b,'_read',return_value=real), patch.object(b,'_speed_options',side_effect=lambda pair:pair==real), patch.object(b,'_speed_menu') as open_menu:
+            self.assertEqual(b._confirmed_speed_menu(stale,('creator',())),real)
+            open_menu.assert_not_called()
+
+    def test_waits_fresh_paired_submenu_frame_after_heading(self):
+        from unittest.mock import patch
+        b=study.Browser(None,lambda:None)
+        player=(dict(view='player'),b'player')
+        transition=(dict(view='transition'),b'transition')
+        submenu=(dict(view='selected-menu'),b'menu')
+        with patch.object(b,'_read',side_effect=[player,submenu]), patch.object(b,'_speed_options',side_effect=lambda pair:pair==submenu), patch.object(b,'_speed_menu',return_value=transition):
+            self.assertEqual(b._confirmed_speed_menu(player,('creator',())),submenu)
