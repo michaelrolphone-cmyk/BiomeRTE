@@ -1,8 +1,9 @@
 """Nightly TikTok study. Only the Android adapter can issue a handset command.
 
 World.lock protects the authoritative SQLite connection. Android waits, model
-admission and inference must all take place outside that lock. Raw pixels and
-screen text live only until an item has been interpreted.
+admission and inference must all take place outside that lock. Video pixels and
+screen text live only until interpreted. Owner-requested Following profile
+metadata is a separate durable source, independent of generated memories.
 """
 from contextlib import contextmanager
 import hashlib
@@ -18,7 +19,7 @@ import tiktok_study_notes as notes
 
 SECTIONS = ("posts", "following", "likes", "reposts")
 HANDLE = re.compile(r"@[\w.]+",re.UNICODE)
-TABLES = ("tiktok_study_follow_requests", "tiktok_study_requests", "tiktok_study_items", "tiktok_study_item_identity", "tiktok_study_scans", "tiktok_study_profiles", "tiktok_study_cache")
+TABLES = ("tiktok_study_follow_requests", "tiktok_study_requests", "tiktok_study_items", "tiktok_study_item_identity", "tiktok_study_scans", "tiktok_study_profiles", "tiktok_study_cache", "tiktok_study_profile_sources")
 
 
 class Interrupted(Exception):
@@ -37,6 +38,9 @@ def initialize(db):
         """CREATE TABLE IF NOT EXISTS tiktok_study_items(
             handle TEXT, section TEXT, item TEXT, note INTEGER UNIQUE, analysis TEXT,
             PRIMARY KEY(handle,section,item))""",
+        """CREATE TABLE IF NOT EXISTS tiktok_study_profile_sources(
+            handle TEXT, item TEXT, captured REAL, source TEXT NOT NULL,
+            PRIMARY KEY(handle,item))""",
         """CREATE TABLE IF NOT EXISTS tiktok_study_item_identity(
             handle TEXT, section TEXT, item TEXT, cover BLOB, variation REAL,
             PRIMARY KEY(handle,section,item))""",
@@ -53,6 +57,27 @@ def initialize(db):
             digest TEXT PRIMARY KEY, result TEXT)""",
     ):
         db.execute(sql)
+
+
+def retain_profile_source(db,handle,item):
+    """Retain the exact captured profile-header input, never a model summary.
+
+    The source has its own lifetime, separate from the prepared queue and
+    semantic note. Only metadata and the already cropped profile header are
+    retained; no followed account's video, full screen, or audio enters it.
+    """
+    source={k:item[k] for k in ("key","followed","text","metadataOCR","capturedAt","studyScope") if k in item}
+    if item.get("studyScope")=="profile":
+        source["frames"]=item.get("frames",[])
+    else:
+        source["frames"]=[]
+    db.execute("INSERT OR IGNORE INTO tiktok_study_profile_sources VALUES(?,?,?,?)",
+               (handle,item["key"],item.get("capturedAt"),json.dumps(source,ensure_ascii=False,allow_nan=False)))
+
+
+def profile_source(db,handle,key):
+    row=db.execute("SELECT source FROM tiktok_study_profile_sources WHERE handle=? AND item=?",(handle,key)).fetchone()
+    return json.loads(row[0]) if row else None
 
 
 def follow_request(db, handle, added):
@@ -202,6 +227,9 @@ class Study:
 
     def retain(self, handle, section, item, identity=None):
         self.check_analysis()
+        if section=="following":
+            with self.transaction(analysis=True) as db:
+                retain_profile_source(db,handle,item)
         captured=item.pop("_audioCapture",None)
         if captured is not None:
             self._analysis_stage("local speech")
@@ -311,6 +339,14 @@ class Study:
         from tiktok_study_prepared import PreparedStore
         service=self.service
         store=PreparedStore(service.data);store.cleanup()
+        # Migrate exact ready source observations before either worker can
+        # consume or remove their old queue payloads. Already committed
+        # semantic notes are not original source and cannot be reconstructed.
+        for meta in store.records(handle,"following"):
+            try:captured,_=store.load(meta)
+            except (OSError,ValueError):continue
+            with self.transaction(analysis=True) as db:
+                retain_profile_source(db,handle,captured)
         burst.clear_producer_complete(service.data)
         terminal={"complete","private"}
         intended=tuple(sections)
@@ -404,6 +440,19 @@ class Study:
                             else:cleanup_saved(old_item)
                             store.remove(meta)
                     cached=store.records(handle,section)
+                    if section=="following":
+                        # A process interruption after source commit but
+                        # before queue publication must not require another
+                        # visit to the actual account.
+                        queued={m["key"] for m in cached}
+                        with self.transaction(analysis=True) as db:
+                            archived=db.execute("SELECT item,source FROM tiktok_study_profile_sources WHERE handle=? ORDER BY captured,item",(handle,)).fetchall()
+                        for key,raw in archived:
+                            if key not in known and key not in queued:
+                                item=json.loads(raw)
+                                if item["key"]!=key:raise ValueError("Followed profile source identity mismatch")
+                                store.put(handle,section,item,None)
+                        cached=store.records(handle,section)
                     with self.world.lock:
                         fallback=getattr(service,"tiktok_study_ready_capture",{}).get((self.night["id"],handle,section),{})
                         fallback_rows=list(fallback.values())
@@ -441,6 +490,12 @@ class Study:
                                     with self.world.lock:service.tiktok_study_phone_owned=False
                                 key=item["key"]
                                 if not isinstance(key,str) or not key.strip():raise ValueError("Missing stable item key")
+                                if section=="following":
+                                    # The actual header metadata is complete
+                                    # now, even if Quinn/queue preparation
+                                    # later fails or this canonical key is known.
+                                    with self.transaction(analysis=True) as db:
+                                        retain_profile_source(db,handle,item)
                                 if key in phone_known:continue
                                 ident=browser.cover_identities.record(key)
                                 update(captureStatus="preparing",captureOperation="local preparation")
