@@ -409,6 +409,74 @@ def _measured_creator_exchanges(pages,handle,read_ocr):
     return list(found.values())
 
 
+def _complete_measured_comments(pages,handle,read_ocr,measured):
+    """True only when actual complete message coverage and creator rows agree.
+
+    The captured drawer is unchanged. This decides whether semantic
+    interpretation needs the same pixels again, not whether to retain them.
+    """
+    import tiktok_study_android as android
+    layouts=[_comment_layout([*(p.get("nodes") or []),*read_ocr(i)]) for i,p in enumerate(pages)]
+    if not layouts or not all(layouts):return False
+    totals=[android._comment_advertised_count({"nodes":p.get("nodes") or []}) for p in pages]
+    if len(set(totals))!=1 or totals[0] is None:return False
+    count=totals[0]
+    # Reuse the exact same actual endpoint proof as the capture producer.
+    stitched=_comment_stitch(layouts)
+    if not stitched:return False
+    counts=[android._comment_message_actions(rows) for rows in layouts]
+    if not (count in counts or android._comment_message_actions(stitched[0])==count
+            or android._comment_anchored_total(layouts)==count):return False
+    target=_comment_norm(handle)
+    known={_comment_norm(x["reply"]) for x in measured}
+    def line(a,b):return max(a[1],b[1])<min(a[3],b[3])
+    def aligned(a,b):return abs(a[0]-b[0])<=max(a[3]-a[1],b[3]-b[1])
+    def is_creator(t):return t=="creator" or t.endswith(" · creator") or t.endswith(" creator") or target in re.findall(r"@[\w.-]+",t)
+    for rows in layouts:
+        controls=[b for t,b in rows if re.fullmatch(r"reply(?: to .+)?",t) or
+                  re.fullmatch(r"(?:\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?|\d+(?:s|m|h|d|w|y)(?: ago)?) reply",t)]
+        for badge,bb in rows:
+            if not is_creator(badge):continue
+            headings=[b for t,b in rows if line(b,bb) and b[0]<bb[0] and not _comment_structure_label(t)]
+            if badge!="creator":headings.append(bb)
+            # Every visible creator attribution must correspond to one of
+            # the positively verified reply texts on its actual heading.
+            # Clipped/unreadable/unresolved rows retain the visual fallback.
+            if not any(t in known and b[1]>=a[3] and aligned(a,b)
+                       and not any(a[3]<=c[1]<=b[1] for c in controls)
+                       for a in headings for t,b in rows):return False
+    return True
+
+
+def _interpret_measured_creator_replies(service,check,config,pairs):
+    """Use exact observed words for tone/topic; never ask vision to find them again."""
+    if not pairs:return []
+    import brain
+    schema=_object(dict(exchanges=dict(type="array",items=_object(dict(
+        index=dict(type="integer"),tone=dict(type="string"),topic=dict(type="string"))))))
+    guide=RULES+"""
+    Interpret only the supplied actual parent comments and creator replies.
+    Describe the natural tone of the reply and what the parent comment is about,
+    using its actual wording. Do not invent an exchange, infer private feelings,
+    or repeat the words as interpretation. Keep each supplied index."""
+    result=[dict(x) for x in pairs]
+    def study(indices):
+        check()
+        payload=[dict(index=i,comment=result[i]["comment"],reply=result[i]["reply"]) for i in indices]
+        try:
+            answer=_ask(service,check,config,guide,dict(exchanges=payload),schema)
+        except (brain.TruncatedResponse,_TooLarge):
+            if len(indices)<2:return
+            middle=len(indices)//2
+            study(indices[:middle]);study(indices[middle:]);return
+        for row in answer.get("exchanges",[]) if isinstance(answer,dict) else []:
+            if not isinstance(row,dict) or type(row.get("index")) is not int or row["index"] not in indices:continue
+            for key in ("tone","topic"):
+                if isinstance(row.get(key),str) and row[key].strip():result[row["index"]][key]=_content_text(row[key])
+    study(list(range(len(result))))
+    return result
+
+
 def _creator_comment_analysis(service,handle,item,check,config):
     """Read actual public creator-attributed parent/reply pairs only."""
     import brain,re
@@ -442,8 +510,19 @@ Do not reproduce song lyrics. Do not describe app controls or interface text as 
         return ocr_cache[i]
     def verify(exchange):
         return _verified_creator_exchange(pages,exchange,handle,read_ocr)
+    measured=_measured_creator_exchanges(pages,handle,read_ocr)
+    if _complete_measured_comments(pages,handle,read_ocr,measured):
+        return _interpret_measured_creator_replies(service,check,config,measured)
     def ask(indices):
-        data=dict(subject=handle,publicCommentViews=[dict(index=i,nativeText=pages[i]["text"],nativeNodes=pages[i].get("nodes",[])) for i in indices])
+        views=[]
+        for i in indices:
+            page=pages[i];nodes=[*(page.get("nodes") or []),*read_ocr(i)]
+            labels={_comment_norm(x.get("label","")):x.get("label","") for x in nodes}
+            # One actual measured label/rectangle per row: no duplicated
+            # full native hierarchy or unrelated player background labels.
+            rows=[dict(label=labels[t],bounds=b) for t,b in _comment_layout(nodes)]
+            views.append(dict(index=i,commentRows=rows))
+        data=dict(subject=handle,publicCommentViews=views)
         return _ask(service,check,config,guide,data,schema,[pages[i]["frame"] for i in indices],lane="tiktok-study")
     def study(indices):
         try:return ask(indices).get("exchanges",[])
@@ -455,7 +534,6 @@ Do not reproduce song lyrics. Do not describe app controls or interface text as 
                 try:result+=ask(indices[middle-1:middle+1]).get("exchanges",[])
                 except (brain.TruncatedResponse,_TooLarge):pass
             return result
-    measured=_measured_creator_exchanges(pages,handle,read_ocr)
     verified=[x for candidate in study(list(range(len(pages)))) if (x:=verify(candidate)) is not None]
     def key(x):return (_comment_norm(x["comment"]),_comment_norm(x["reply"]))
     result={key(x):x for x in measured}
