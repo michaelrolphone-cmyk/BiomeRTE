@@ -2461,6 +2461,56 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         pair=self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point)
                         pair=wait_grid(pair)
                         pair,after=observed(pair)
+                        if section in TABS:
+                            # Some real native grids retain a forward action
+                            # at the lower endpoint. A delivered swipe alone
+                            # proves nothing. Corroborate the stationary full
+                            # forward gesture by moving backward, returning
+                            # to the same measured endpoint, and confirming
+                            # actual forward motion is exhausted again.
+                            def grid_identity(snapshot):
+                                v=snapshot[0];r=_study_list_region(v)
+                                return ((v.get('focusWindow') or {}).get('windowId'),r.get('id'))
+                            def viewport_signature(rows):
+                                return [(k,tuple(n.get('bounds') or ())) for k,n,_ in rows if k]
+                            def extent(snapshot, reverse=False):
+                                v=snapshot[0];r=_study_list_region(v);l,t,rgt,b=r['bounds'];x=(l+rgt)//2
+                                point=dict(x=x,y=t+1 if reverse else b-1,x2=x,y2=b-1 if reverse else t+1)
+                                moved=wait_grid(self._send(v,'swipe',measured_scroll=_measured_study_scroll(v,r,point),**point))
+                                receipt=self.last_navigation_receipt
+                                moved,items=observed(moved)
+                                return moved,items,receipt
+                            first_id=grid_identity(before_full)
+                            first_signature=viewport_signature(before_full_rows)
+                            first_receipt=self.last_navigation_receipt
+                            same_stationary=(first_signature and first_signature==viewport_signature(after)
+                                and first_id==grid_identity(pair))
+                            if same_stationary:
+                                stationary=pair;stationary_rows=after
+                                reverse,reverse_rows,reverse_receipt=extent(stationary,reverse=True)
+                                if grid_identity(reverse)!=first_id or viewport_signature(reverse_rows)==first_signature:
+                                    raise StudyUnavailable('Measured grid did not move in either direction; endpoint unverified')
+                                returned,returned_rows,return_receipt=extent(reverse)
+                                if grid_identity(returned)==first_id and anchor(returned_rows)==anchor(stationary_rows):
+                                    final,final_rows,final_receipt=extent(returned)
+                                    if (grid_identity(final)==first_id and viewport_signature(final_rows)==viewport_signature(returned_rows)
+                                            and anchor(final_rows)<=set(known)|seen):
+                                        if partial:
+                                            raise StudyUnavailable('Incomplete list evidence: '+'; '.join(sorted(partial)))
+                                        self.section_coverage_evidence=dict(kind='observed-grid-motion-endpoint',subject=subject,section=section,
+                                            region=first_id[1],window=first_id[0],
+                                            firstFrame=before_full[0]['frameSequence'],stationaryFrame=stationary[0]['frameSequence'],
+                                            reverseFrame=reverse[0]['frameSequence'],returnFrame=returned[0]['frameSequence'],
+                                            frameSequence=final[0]['frameSequence'],
+                                            firstForwardReceipt=first_receipt,reverseReceipt=reverse_receipt,
+                                            returnReceipt=return_receipt,finalForwardReceipt=final_receipt,
+                                            nativeActions=sorted(_study_list_region(final[0]).get('nativeActions',())),
+                                            visibleKeysDigest=_hash(*sorted(anchor(final_rows))),verifiedDistinct=len(set(known)|seen),
+                                            nativeEndpointClaimed=False)
+                                        return
+                                    pair,after=final,final_rows
+                                else:
+                                    pair,after=returned,returned_rows
                         if measured_following:
                             evidence=self._following_population_receipt(before_full,before_full_rows,pair,after,subject,known)
                             if evidence:
