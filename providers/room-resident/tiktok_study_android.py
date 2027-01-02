@@ -469,11 +469,11 @@ class _ThumbnailSlots:
         self.scope=list(scope)
         self.path=pathlib.Path(data)/'tiktok-study-thumbnail-slots'/(_hash(*map(str,scope))+'.json')
         self.rows=[];self.sources={};self.variation=float(variation);self.last=None
-        self.bound=False;self.current=[];self.last_ui=None
+        self.bound=False;self.current=[];self.last_ui=None;self.layout=None
         if self.path.exists():
             prior=json.loads(self.path.read_text())
             if prior['scope']!=self.scope:raise ValueError('Thumbnail crawl scope mismatch')
-            self.rows=prior['rows'];self.sources=prior['sources']
+            self.rows=prior['rows'];self.sources=prior['sources'];self.layout=prior.get('layout')
             self.variation=max(self.variation,prior['variation'])
     @staticmethod
     def _groups(rows,covers):
@@ -493,7 +493,7 @@ class _ThumbnailSlots:
     def _write(self,ui=None):
         import os,tempfile
         self.path.parent.mkdir(parents=True,exist_ok=True)
-        payload=dict(scope=self.scope,rows=self.rows,sources=self.sources,variation=self.variation,
+        payload=dict(scope=self.scope,rows=self.rows,sources=self.sources,variation=self.variation,layout=self.layout,
                      viewport=dict(offsets=self.current,frameSequence=ui.get('frameSequence'),
                          window=(ui.get('focusWindow') or {}).get('windowId'),
                          region=_study_list_region(ui).get('id')) if ui else None)
@@ -504,8 +504,49 @@ class _ThumbnailSlots:
             os.replace(name,self.path)
         finally:
             if os.path.exists(name):os.unlink(name)
-    def resolve(self,ui,rows,covers,*,top=False,extend=True,receipt=None):
-        groups=self._groups(rows,covers)
+    def _complete_groups(self,groups,frame,terminal):
+        # Column count and full-cell dimensions come from genuinely measured
+        # grid rows, not an app-specific number. A clipped/auxiliary widget
+        # must not become a new ordinal row.
+        prior_width=max((len(r['keys']) for r in self.rows),default=0)
+        width=max(prior_width,max((len(g) for g in groups),default=0))
+        if not width:return []
+        full=[g for g in groups if len(g)==width]
+        if full and self.layout is None:
+            boxes=[[e[2]['bounds'] for e in g] for g in full]
+            self.layout=dict(columns=[[min(b[j][0] for b in boxes),max(b[j][2] for b in boxes)] for j in range(width)],
+                             height=[min(b[3]-b[1] for row in boxes for b in row),max(b[3]-b[1] for row in boxes for b in row)])
+        if self.layout is None:return []
+        columns=self.layout['columns'];heights=self.layout['height']
+        # Native coordinates are normalized; an actual pixel of measurement
+        # rounding follows the paired image dimensions.
+        if frame:
+            with Image.open(io.BytesIO(frame)) as im:
+                correction_x=1000/im.width;correction_y=1000/im.height
+        else:correction_x=correction_y=0
+        def column(entry):
+            l,t,r,b=entry[2]['bounds'];h=b-t
+            if h<heights[0]-correction_y or h>heights[1]+correction_y:return None
+            choices=[j for j,(x,z) in enumerate(columns) if l>=x-correction_x and r<=z+correction_x and l<=x+correction_x and r>=z-correction_x]
+            return _one(choices)
+        result=[]
+        for i,g in enumerate(groups):
+            col=[column(e) for e in g]
+            if col==list(range(len(columns))):result.append(g);continue
+            if not (terminal and i==len(groups)-1 and frame and col==list(range(len(g))) and len(g)<len(columns)):continue
+            # A genuine final incomplete row has actual blank grid cells,
+            # not missing accessibility controls over visible thumbnails.
+            top=max(e[2]['bounds'][1] for e in g);bottom=min(e[2]['bounds'][3] for e in g)
+            with Image.open(io.BytesIO(frame)) as im:
+                blanks=[]
+                for left,right in columns[len(g):]:
+                    x1,y1,x2,y2=[round(v*d/1000) for v,d in zip((left,top,right,bottom),im.size*2)]
+                    cell=im.crop((x1,y1,x2,y2)).convert('RGB')
+                    extrema=cell.getextrema();blanks.append(all(a==b for a,b in extrema))
+            if blanks and all(blanks):result.append(g)
+        return result
+    def resolve(self,ui,rows,covers,*,top=False,extend=True,receipt=None,frame=None,terminal=False):
+        groups=self._complete_groups(self._groups(rows,covers),frame,terminal)
         if not groups:return [(None,n,f) for _,n,f in rows]
         shape=tuple(tuple(tuple(e[2]['bounds']) for e in g) for g in groups)
         same=self.last and self.last[0]==shape and self.last[1]==(receipt,(ui.get('focusWindow') or {}).get('windowId'))
@@ -2338,6 +2379,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         slots=getattr(self,'thumbnail_slots',None) if section in ('likes','reposts') else None
         slots_active=False
         slots_top=False
+        slots_terminal=False
         def entries(snapshot):
             ui, frame = snapshot
             if section in ROWS:
@@ -2352,7 +2394,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 if slots_active and slots or edge=='top' and actions.intersection(('up','backward')) or edge=='bottom' and actions.intersection(('forward','down')):
                     covers.pop(ident,None)
             if slots_active and slots:
-                return slots.resolve(ui,rows,covers,top=slots_top,receipt=getattr(self,'last_navigation_receipt',None))
+                return slots.resolve(ui,rows,covers,top=slots_top,receipt=getattr(self,'last_navigation_receipt',None),frame=frame,terminal=slots_terminal)
             resolver=getattr(self,'cover_identities',None)
             return resolver.resolve(ui,rows,covers) if resolver else rows
 
@@ -2482,6 +2524,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 return
             keys = [row[0] for row in rows if row[0]]
             if not keys:
+                if slots:raise ThumbnailRouteReobserve('Ordered thumbnail viewport needs measured overlap')
                 raise StudyUnavailable('No identifiable list entries or explicit empty marker')
             if section=='following' and subject is not None and not mutual:
                 self._study_operation('reading followed profile list')
@@ -2556,6 +2599,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         pair=fresh
                         previous=[(k,n['y']) for k,n,_ in endpoint_rows]
                         continue
+                    if slots:
+                        slots_terminal=True
+                        pair,fresh_rows=observed(fresh)
+                        if anchor(fresh_rows)-set(known)-seen:continue
                     self.section_coverage_evidence=dict(kind='observed-native-grid-endpoint',subject=subject,section=section,
                         region=fresh_region['id'],window=(fresh_ui.get('focusWindow') or {}).get('windowId'),
                         firstFrame=endpoint[0]['frameSequence'],frameSequence=fresh_ui['frameSequence'],
@@ -2646,6 +2693,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                     final,final_rows,final_receipt=extent(returned)
                                     if (grid_identity(final)==first_id and viewport_signature(final_rows)==viewport_signature(returned_rows)
                                             and anchor(final_rows)<=set(known)|seen):
+                                        if slots:
+                                            slots_terminal=True
+                                            pair,verified_rows=observed(final)
+                                            if anchor(verified_rows)-set(known)-seen:continue
                                         if slots and not slots.keys()<=set(known)|seen:partial.add('unobserved ordered thumbnail slots')
                                         if partial:
                                             raise StudyUnavailable('Incomplete list evidence: '+'; '.join(sorted(partial)))
@@ -4048,7 +4099,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         if slots:
                             region=_study_list_region(ui)
                             for ident in _clipped_tiles(rows,region):covers.pop(ident,None)
-                            rows=slots.resolve(ui,rows,covers,extend=False,receipt=getattr(self,'last_navigation_receipt',None))
+                            rows=slots.resolve(ui,rows,covers,extend=False,receipt=getattr(self,'last_navigation_receipt',None),frame=image,terminal=True)
                         elif resolver:rows=resolver.resolve(ui,rows,covers)
                         measured=_one(n for k,n,_ in rows if k==key)
                         if measured:
