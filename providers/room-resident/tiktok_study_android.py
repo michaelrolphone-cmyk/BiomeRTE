@@ -3789,7 +3789,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         return (heading and (composer or close or 'reply' in labels)) or (composer and close)
 
     @staticmethod
-    def _comment_list_region(ui):
+    def _comment_drawer_bounds(ui):
         # A public drawer is a child of the video player. Scroll only a
         # native region actually inside its measured heading/composer
         # extent, not the full-screen player/pager behind the sheet.
@@ -3803,6 +3803,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         # edge; the actual composer identifies its lower edge if exposed.
         top=min(n['bounds'][1] for n in top_nodes)
         bottom=max((n['bounds'][3] for n in bottom_nodes),default=1000)
+        return [0,top,1000,bottom]
+
+    @staticmethod
+    def _comment_list_region(ui):
+        bounds=Browser._comment_drawer_bounds(ui)
+        if not bounds:return {}
+        _,top,_,bottom=bounds
         regions=[r for r in ui.get('scrollRegions',()) if r.get('bounds')
                  and top<=r['bounds'][1]<r['bounds'][3]<=bottom]
         return _study_list_region(dict(scrollRegions=regions))
@@ -3926,6 +3933,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         frames=[];seen_views=set();expanded=set();ocr_cache={};captured_pages={}
         import tiktok_study_notes as notes
         def region(v):return self._comment_list_region(v)
+        def capture_bounds(v):return (region(v) or {}).get('bounds') or self._comment_drawer_bounds(v)
         def bounded(nodes,bounds):
             if not bounds:return []
             return [n for n in nodes if isinstance(n.get("bounds"),(list,tuple)) and len(n["bounds"])==4
@@ -3939,8 +3947,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if key in captured_pages:captured_pages[key]["ocrNodes"]=ocr_cache[key]
             return ocr_cache[key]
         def layouts_for(pair):
-            v,frame=pair;bounds=(region(v) or {}).get("bounds")
-            native=_comment_region_nodes(v,region(v) or {})
+            v,frame=pair;bounds=capture_bounds(v)
+            native=_comment_region_nodes(v,dict(bounds=bounds))
             visible=bounded(ocr_for(pair),bounds)
             return notes._comment_layout(visible),notes._comment_layout([*native,*visible])
         def coherent(before,after):
@@ -3960,7 +3968,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if identity not in seen_views:
                 seen_views.add(identity)
                 key=hashlib.sha256(frame).hexdigest()
-                page=dict(frame=_url(frame),text=public,nodes=nodes,commentBounds=(region(v) or {}).get("bounds"))
+                page=dict(frame=_url(frame),text=public,nodes=nodes,commentBounds=capture_bounds(v))
                 if key in ocr_cache:page["ocrNodes"]=ocr_cache[key]
                 frames.append(page);captured_pages[key]=page
             return True
@@ -4008,7 +4016,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if not collect(pair):
                 pair=self._send(v,'back');continue
             # Expansion is read-only; never press an actual reply composer.
-            bounds=(region(v) or {}).get('bounds')
+            bounds=capture_bounds(v)
             choices=[n for n in bounded(v['nodes'],bounds) if self._reply_expander(n)]
             pending=[n for n in choices if (v['view'],n['label'],n['x'],n['y']) not in expanded]
             if pending:
@@ -4036,7 +4044,19 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if any(END.fullmatch(x) or re.fullmatch(r'no more (?:comments|replies)|end of comments',x) for x in labels) or sr and not actions.intersection(('forward','down')):
                 break
             if not bounds:
-                if v.get('hierarchyComplete'):break
+                # A collapsed or short drawer can have no native scrollbar.
+                # Its visible heading/composer still define a real comment
+                # area, and visible expanders above have to be exhausted.
+                # If a displayed total exists, count actual message rows
+                # instead of treating a complete accessibility tree as a
+                # completed comment thread.
+                count=_comment_advertised_count(v)
+                if count is not None and _comment_exact_coverage(v,dict(bounds=capture_bounds(v)),frames):break
+                if count is not None:
+                    a,b=layouts_for(pair)
+                    if _comment_message_actions(a)==count or _comment_message_actions(b)==count:break
+                    raise StudyUnavailable('Public comment population incomplete in measured non-scrollable drawer')
+                if v.get('hierarchyComplete') and capture_bounds(v):break
                 pair=self._read(newer=True);continue
             # A real exact displayed count and all of its actual Reply
             # rows can establish coverage even when Android leaves
