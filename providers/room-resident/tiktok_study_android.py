@@ -457,6 +457,114 @@ class _CoverIdentities:
         return (value,self.variation) if value else None
 
 
+class _ThumbnailSlots:
+    """Durable ordered grid identity, separate from semantic video memories.
+
+    A cover is an anchor for a row, not a post ID. Identical covers in
+    different observed slots remain different posts. A fresh viewport can
+    extend the crawl only through an observed common contiguous row.
+    """
+    def __init__(self,data,scope,variation=0.):
+        import pathlib
+        self.scope=list(scope)
+        self.path=pathlib.Path(data)/'tiktok-study-thumbnail-slots'/(_hash(*map(str,scope))+'.json')
+        self.rows=[];self.sources={};self.variation=float(variation);self.last=None
+        self.bound=False;self.current=[];self.last_ui=None
+        if self.path.exists():
+            prior=json.loads(self.path.read_text())
+            if prior['scope']!=self.scope:raise ValueError('Thumbnail crawl scope mismatch')
+            self.rows=prior['rows'];self.sources=prior['sources']
+            self.variation=max(self.variation,prior['variation'])
+    @staticmethod
+    def _groups(rows,covers):
+        groups=[]
+        for i,(key,n,_) in enumerate(rows):
+            if not key or id(n) not in covers:continue
+            l,t,r,b=n['bounds']
+            group=next((g for g in groups if min(b,g[1])>max(t,g[0])),None)
+            if group is None:group=[t,b,[]];groups.append(group)
+            group[0]=max(group[0],t);group[1]=min(group[1],b)
+            group[2].append((i,key,n,bytes(covers[id(n)]).hex()))
+        return [sorted(g[2],key=lambda e:e[2]['bounds'][0]) for g in sorted(groups,key=lambda g:g[0])]
+    @staticmethod
+    def _distance(old,new):
+        if len(old)!=len(new):return float('inf')
+        return sum(_cover_distance(bytes.fromhex(a),bytes.fromhex(b[3])) for a,b in zip(old,new))/len(old)
+    def _write(self,ui=None):
+        import os,tempfile
+        self.path.parent.mkdir(parents=True,exist_ok=True)
+        payload=dict(scope=self.scope,rows=self.rows,sources=self.sources,variation=self.variation,
+                     viewport=dict(offsets=self.current,frameSequence=ui.get('frameSequence'),
+                         window=(ui.get('focusWindow') or {}).get('windowId'),
+                         region=_study_list_region(ui).get('id')) if ui else None)
+        fd,name=tempfile.mkstemp(dir=self.path.parent)
+        try:
+            with os.fdopen(fd,'w') as out:
+                json.dump(payload,out,allow_nan=False,separators=(',',':'));out.flush();os.fsync(out.fileno())
+            os.replace(name,self.path)
+        finally:
+            if os.path.exists(name):os.unlink(name)
+    def resolve(self,ui,rows,covers,*,top=False,extend=True,receipt=None):
+        groups=self._groups(rows,covers)
+        if not groups:return [(None,n,f) for _,n,f in rows]
+        shape=tuple(tuple(tuple(e[2]['bounds']) for e in g) for g in groups)
+        same=self.last and self.last[0]==shape and self.last[1]==(receipt,(ui.get('focusWindow') or {}).get('windowId'))
+        if same and len(self.last[2])==len(groups):
+            self.variation=max(self.variation,max(self._distance(a,b) for a,b in zip(self.last[2],groups)))
+        self.last=(shape,(receipt,(ui.get('focusWindow') or {}).get('windowId')),[[e[3] for e in g] for g in groups])
+        if not self.rows:
+            if not top:return [(None,n,f) for _,n,f in rows]
+            offset=0
+        else:
+            candidates=[]
+            # Match ordered complete row sequences; local thumbnail ties
+            # cannot create extra independent posts.
+            for start in range(len(self.rows)):
+                common=min(len(groups),len(self.rows)-start)
+                if not common:continue
+                ds=[self._distance(self.rows[start+j]['covers'],groups[j]) for j in range(common)]
+                if all(d<=self.variation for d in ds):
+                    candidates.append((common,sum(ds)/common,start))
+            if top:candidates=[x for x in candidates if x[2]==0]
+            candidates.sort(key=lambda x:(-x[0],x[1]))
+            if not candidates or len(candidates)>1 and candidates[0][:2]==candidates[1][:2]:
+                return [(None,n,f) for _,n,f in rows]
+            offset=candidates[0][2]
+            if offset+len(groups)>len(self.rows):
+                if not extend or not self.bound and not top:return [(None,n,f) for _,n,f in rows]
+                if self.current and not set(self.current).intersection(range(offset,min(offset+len(groups),len(self.rows)))):
+                    return [(None,n,f) for _,n,f in rows]
+        if top or self.rows:self.bound=True
+        mapped={}
+        for j,g in enumerate(groups):
+            pos=offset+j
+            if pos==len(self.rows):
+                if not extend:break
+                self.rows.append(dict(covers=[e[3] for e in g],
+                    keys=[_hash('thumbnail-slot-v1',*map(str,self.scope),str(pos),str(col)) for col in range(len(g))]))
+            if pos>=len(self.rows) or len(g)!=len(self.rows[pos]['keys']):continue
+            for e,key in zip(g,self.rows[pos]['keys']):mapped[e[0]]=key
+        self.current=list(range(offset,offset+len(groups)))
+        self.last_ui=ui;self._write(ui)
+        return [(mapped.get(i),n,f) for i,(_,n,f) in enumerate(rows)]
+    def keys(self):
+        return {key for row in self.rows for key in row['keys']}
+    def can_resume(self,known):
+        return bool(self.current and all(key in known for row in self.rows[:self.current[0]] for key in row['keys']))
+    def record(self,key):
+        for row in self.rows:
+            if key in row['keys']:return bytes.fromhex(row['covers'][row['keys'].index(key)]),self.variation
+        return None
+    def source(self,key,ui,identity,text,ocr,labels):
+        native=sorted(set(m.group(1) for n in ui['nodes'] for m in re.finditer(r'(?:/video/|(?:video|post) id[: ]+)(\d{5,})\b',str(n.get('label','')),re.I)))
+        # Raw measured author/caption/credit values, independent of Qwen.
+        previous=self.sources.get(key)
+        if previous and (previous['author']!=identity[0] or previous['nativePostIds'] and native and set(previous['nativePostIds']).isdisjoint(native)):
+            raise ThumbnailRouteReobserve('Opened player differs from the durable ordered thumbnail slot')
+        self.sources[key]=dict(nativePostIds=native,author=identity[0],sound=list(identity[1]),
+                               text=text,metadataOCR=ocr,mediaLabels=labels)
+        self._write(self.last_ui)
+
 def _tiles(ui, frame, section, *, verified_top=None, covers=None):
     """Native post ID when exposed, otherwise the visible cover and stable label.
 
@@ -2227,6 +2335,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 raise StudyUnavailable('Returned to a different account')
             return self._section_top(v,section,subject) is not None if section in TABS else (_active(v,section) or mutual and _active(v,'friends'))
 
+        slots=getattr(self,'thumbnail_slots',None) if section in ('likes','reposts') else None
+        slots_active=False
+        slots_top=False
         def entries(snapshot):
             ui, frame = snapshot
             if section in ROWS:
@@ -2238,8 +2349,10 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             region=_study_list_region(ui);actions=set(region.get('nativeActions',())) if region else set()
             clipped=_clipped_tiles(rows,region)
             for ident,edge in clipped.items():
-                if edge=='top' and actions.intersection(('up','backward')) or edge=='bottom' and actions.intersection(('forward','down')):
+                if slots_active and slots or edge=='top' and actions.intersection(('up','backward')) or edge=='bottom' and actions.intersection(('forward','down')):
                     covers.pop(ident,None)
+            if slots_active and slots:
+                return slots.resolve(ui,rows,covers,top=slots_top,receipt=getattr(self,'last_navigation_receipt',None))
             resolver=getattr(self,'cover_identities',None)
             return resolver.resolve(ui,rows,covers) if resolver else rows
 
@@ -2315,7 +2428,15 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 if evidence:
                     self.section_coverage_evidence=evidence
                     return
-        while True:
+        # Resume a previously anchored complete prefix at the actual live
+        # viewport; otherwise re-establish the genuine profile beginning.
+        if slots and slots.rows:
+            slots_active=True
+            _,resume_rows=observed(pair)
+            resume=any(k for k,_,_ in resume_rows) and slots.can_resume(known)
+            slots_active=resume
+        else:resume=False
+        while not resume:
             self.check()
             pair,rows=observed(pair)
             ui=pair[0]
@@ -2341,10 +2462,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         # Observe the actual same measured grid twice before assigning
         # navigation aliases; this measures local JPEG/cover variation, not
         # a fixed image similarity threshold or guessed item rank.
+        if slots:
+            slots_active=True;slots_top=not resume
         if section in TABS and getattr(self,'cover_identities',None):
             entries(pair)
             fresh=self._read(newer=True)
             if active(fresh[0]):pair=fresh;entries(pair)
+        slots_top=False
         seen, previous, stalled, partial = set(), None, 0, set()
         scroll_limit=None
         while True:
@@ -2366,7 +2490,9 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             # projection size; duplicate/unidentified tiles still are gaps.
             if ui.get('hierarchyComplete') is False:
                 partial.add('legacy native hierarchy truncated')
-            if len(rows)!=len(set(keys)):partial.add('unidentified or duplicate visible items')
+            if slots:
+                if not keys:raise ThumbnailRouteReobserve('Ordered thumbnail viewport needs measured overlap')
+            elif len(rows)!=len(set(keys)):partial.add('unidentified or duplicate visible items')
             viewport = [(k,n['y']) for k,n,_ in rows]
             if previous and not set(keys).intersection(k for k,_ in previous):
                 partial.add('adjacent viewport has no shared item anchor')
@@ -2436,6 +2562,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         firstNativeActions=sorted(actions),nativeActions=sorted(fresh_actions),
                         explicitEnd=explicit,visibleKeysDigest=_hash(*sorted(anchor(fresh_rows))),
                         verifiedDistinct=len(set(known)|seen))
+                if slots and not slots.keys()<=set(known)|seen:partial.add('unobserved ordered thumbnail slots')
                 if partial:
                     raise StudyUnavailable('Incomplete list evidence: '+'; '.join(sorted(partial)))
                 return
@@ -2498,13 +2625,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                 point=dict(x=x,y=t+1 if reverse else b-1,x2=x,y2=b-1 if reverse else t+1)
                                 began=time.monotonic()
                                 moved=wait_grid(self._send(v,'swipe',measured_scroll=_measured_study_scroll(v,r,point),**point))
-                                receipt=self.last_navigation_receipt
+                                receipt=getattr(self,'last_navigation_receipt',None)
                                 moved,items=observed(moved)
                                 moved,items=settle(moved,items,time.monotonic()-began)
                                 return moved,items,receipt
                             first_id=grid_identity(before_full)
                             first_signature=viewport_signature(before_full_rows)
-                            first_receipt=self.last_navigation_receipt
+                            first_receipt=getattr(self,'last_navigation_receipt',None)
                             pair,after=settle(pair,after,time.monotonic()-dispatch_began)
                             same_stationary=(first_signature and first_signature==viewport_signature(after)
                                 and first_id==grid_identity(pair))
@@ -2519,6 +2646,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                     final,final_rows,final_receipt=extent(returned)
                                     if (grid_identity(final)==first_id and viewport_signature(final_rows)==viewport_signature(returned_rows)
                                             and anchor(final_rows)<=set(known)|seen):
+                                        if slots and not slots.keys()<=set(known)|seen:partial.add('unobserved ordered thumbnail slots')
                                         if partial:
                                             raise StudyUnavailable('Incomplete list evidence: '+'; '.join(sorted(partial)))
                                         self.section_coverage_evidence=dict(kind='observed-grid-motion-endpoint',subject=subject,section=section,
@@ -3915,8 +4043,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     top=self._section_top(ui,section,handle)
                     if top is not None:
                         covers={};rows=_tiles(ui,image,section,verified_top=top,covers=covers)
+                        slots=getattr(self,'thumbnail_slots',None)
                         resolver=getattr(self,'cover_identities',None)
-                        if resolver:rows=resolver.resolve(ui,rows,covers)
+                        if slots:
+                            region=_study_list_region(ui)
+                            for ident in _clipped_tiles(rows,region):covers.pop(ident,None)
+                            rows=slots.resolve(ui,rows,covers,extend=False,receipt=getattr(self,'last_navigation_receipt',None))
+                        elif resolver:rows=resolver.resolve(ui,rows,covers)
                         measured=_one(n for k,n,_ in rows if k==key)
                         if measured:
                             signature=(ui.get('view'),ui.get('surface'),key,tuple(measured.get('bounds') or ()))
@@ -3935,6 +4068,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         identity,text=_movie(profile)
         thumbnail=self._thumbnail(page,node)
         observed=_keyframe_text_observations([(0,frame)],{},self.check,preserve_spelling=True)
+        slots=getattr(self,'thumbnail_slots',None)
+        if slots:slots.source(key,profile,identity,text,list(observed[0]) if observed else [],_player_media_labels(profile))
         return profile,dict(key=key,text=text,frames=[_url(thumbnail)],
                             metadataOCR=list(observed[0]) if observed else [],
                             mediaLabels=_player_media_labels(profile),

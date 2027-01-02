@@ -475,6 +475,7 @@ class Study:
                     import base64
                     identities+= [(m["key"],base64.b64decode(m["cover"],validate=True),m["variation"]) for m in cached if "cover" in m]
                     browser.cover_identities=android._CoverIdentities(identities)
+                    browser.thumbnail_slots=(android._ThumbnailSlots(service.data,(self.night['id'],handle,section,nomination_added),browser.cover_identities.variation) if section in ('likes','reposts') else None)
                     phone_known=set(known)|{x["key"] for x in cached}
                     for meta in cached:out.put(("item",meta))
                     for key,item,identity in fallback_rows:
@@ -513,7 +514,7 @@ class Study:
                                     with self.transaction(analysis=True) as db:
                                         retain_profile_source(db,handle,item)
                                 if key in phone_known:continue
-                                ident=browser.cover_identities.record(key)
+                                ident=(browser.thumbnail_slots or browser.cover_identities).record(key)
                                 update(captureStatus="preparing",captureOperation="local preparation")
                                 item=prepare(item)
                                 with self.world.lock:self.check_analysis()
