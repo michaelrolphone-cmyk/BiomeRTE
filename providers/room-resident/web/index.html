@@ -496,6 +496,13 @@
       <h2 id="profiles-title">TikTok profiles</h2>
       <button type="button" id="profiles-refresh">Refresh</button>
     </div>
+    <div id="profiles-account-controls">
+      <label for="profiles-account">Account</label>
+      <select id="profiles-account" disabled><option value="">Loading accounts…</option></select>
+      <div class="profiles-row" id="profiles-request-controls">
+        <button id="profiles-remove" type="button" disabled>Remove request</button>
+      </div>
+    </div>
     <form id="profiles-add">
       <label for="profiles-username">Add a username for nightly indexing</label>
       <div class="profiles-row">
@@ -503,16 +510,22 @@
         <button type="submit" id="profiles-queue">Add</button>
       </div>
       <small>Sophia checks visible content during sleep. Mutual friends are included automatically.</small>
-      <p id="profiles-feedback" role="status"></p>
     </form>
+    <div id="profiles-discussion-controls">
+      <div class="profiles-row">
+        <label for="profiles-thread">Discussion</label>
+        <select id="profiles-thread" aria-label="Saved profile discussions" disabled><option value="">New discussion…</option></select>
+        <button id="profiles-thread-new" type="button" disabled>New discussion</button>
+      </div>
+      <div class="profiles-row">
+        <input id="profiles-thread-title" placeholder="Discussion title" aria-label="Discussion title" disabled>
+        <button id="profiles-thread-save" type="button" disabled>Save title</button>
+      </div>
+    </div>
+    <p id="profiles-feedback" role="status"></p>
     <p id="profiles-status" role="status"></p>
     <div id="profiles-list" hidden>
-      <label for="profiles-account">Account</label>
-      <select id="profiles-account"></select>
-      <div class="profiles-row">
-        <p id="profiles-progress"></p>
-        <button id="profiles-remove" type="button" hidden>Remove request</button>
-      </div>
+      <p id="profiles-progress"></p>
       <p id="profiles-retention" hidden>Removing a request keeps the notes. Mutual friends still update.</p>
       <div id="profiles-detail" hidden>
         <dl id="profiles-counts" aria-label="Saved observations and coverage"></dl>
@@ -520,15 +533,6 @@
           <summary>Profile overview</summary>
           <p id="profiles-summary"></p>
         </details>
-      </div>
-      <div class="profiles-row">
-        <label for="profiles-thread">Discussion</label>
-        <select id="profiles-thread" aria-label="Saved profile discussions"></select>
-        <button id="profiles-thread-new" type="button">New discussion</button>
-      </div>
-      <div class="profiles-row">
-        <input id="profiles-thread-title" placeholder="Discussion title" aria-label="Discussion title">
-        <button id="profiles-thread-save" type="button">Save title</button>
       </div>
       <div id="profiles-history" aria-label="Discussion history"></div>
       <form id="profiles-ask">

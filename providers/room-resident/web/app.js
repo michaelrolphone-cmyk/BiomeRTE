@@ -1447,6 +1447,11 @@ function mountTikTokStudy(api){
   const chats=new Map(),threadPicker=$('#profiles-thread'),threadTitle=$('#profiles-thread-title');
   const newThread=$('#profiles-thread-new'),saveThread=$('#profiles-thread-save'),history=$('#profiles-history');
   let active=false,selected='',retained=0,revision=0,saving=false,refreshTimer,replyTimer;
+  let selectedRequested=false,pickerEngaged=false,pendingAccounts=null,threadEngaged=false;
+  function requestControls(){
+    picker.disabled=saving||!Array.from(picker.options).some(o=>o.value);
+    remove.disabled=saving||!selected||!selectedRequested;
+  }
 
   async function call(action,fields={}){
     const data=await (await api('/api/memory',{method:'POST',cache:'no-store',
@@ -1463,7 +1468,10 @@ function mountTikTokStudy(api){
     const q=accountChat(selected);
     send.disabled=!selected||!retained||!question.value.trim()||q.submitting;
     newThread.disabled=!selected||!!q.creating;
+    threadPicker.disabled=!selected;
+    threadTitle.disabled=!selected||!q.selected;
     saveThread.disabled=!selected||!q.selected||!threadTitle.value.trim()||q.saving;
+    requestControls();
   }
   function draftFor(q,id=q.selected){return q.drafts.get(id)||''}
   function renderSources(target,items){
@@ -1514,19 +1522,28 @@ function mountTikTokStudy(api){
       if(active&&selected===handle&&q.selected===id){renderReply();replyTimer=setTimeout(()=>loadThread(handle,id),5000)}
     }
   }
+  function renderThreadPicker(q){
+    if(threadEngaged)return;
+    const signature=JSON.stringify(q.threads.map(t=>[t.id,t.title,t.pending]));
+    if(threadPicker.dataset.signature!==signature){
+      threadPicker.replaceChildren(new Option('New discussion…',''),...q.threads.map(t=>new Option(t.title+(t.pending?' · pending':''),t.id)));
+      threadPicker.dataset.signature=signature;
+    }
+    threadPicker.value=q.selected;
+  }
+  threadPicker.addEventListener('focus',()=>{threadEngaged=true});
+  threadPicker.addEventListener('blur',()=>{
+    threadEngaged=false;
+    if(selected)renderThreadPicker(accountChat(selected));
+  });
   async function loadThreads(handle){
     const q=accountChat(handle);
     try{
       const data=await call('thread-list',{handle});
       if(!active||selected!==handle)return;
       q.threads=data.threads||[];
-      const signature=JSON.stringify(q.threads.map(t=>[t.id,t.title,t.pending]));
-      if(threadPicker.dataset.signature!==signature){
-        threadPicker.replaceChildren(new Option('New discussion…',''),...q.threads.map(t=>new Option(t.title+(t.pending?' · pending':''),t.id)));
-        threadPicker.dataset.signature=signature;
-      }
       if(!q.selected&&q.threads.length&&!q.creating)q.selected=q.threads[0].id;
-      threadPicker.value=q.selected;
+      renderThreadPicker(q);
       const item=q.threads.find(t=>t.id===q.selected);
       if(document.activeElement!==threadTitle)threadTitle.value=q.titleDrafts.get(q.selected)??item?.title??'';
       question.value=draftFor(q);
@@ -1537,8 +1554,9 @@ function mountTikTokStudy(api){
     }
   }
   threadPicker.onchange=()=>{
+    threadEngaged=false;
     const q=accountChat(selected);q.drafts.set(q.selected,question.value);
-    q.selected=threadPicker.value;q.error='';
+    q.selected=threadPicker.value;q.error='';renderThreadPicker(q);
     threadTitle.value=q.titleDrafts.get(q.selected)??q.threads.find(t=>t.id===q.selected)?.title??'';
     question.value=draftFor(q);renderReply();return loadThread(selected,q.selected);
   };
@@ -1613,20 +1631,23 @@ function mountTikTokStudy(api){
     if(selected!==handle){
       clearTimeout(replyTimer);
       selected=handle;
+      selectedRequested=false;
+      threadEngaged=false;
       $('#profiles-detail').hidden=true;
       $('#profiles-counts').replaceChildren();
       delete $('#profiles-counts').dataset.signature;
       $('#profiles-summary').textContent='';
       $('#profiles-overview').open=false;
       question.value=handle?draftFor(accountChat(handle)):'';
-      threadPicker.replaceChildren();threadTitle.value='';
+      threadPicker.replaceChildren(new Option('New discussion…',''));delete threadPicker.dataset.signature;threadTitle.value='';
       renderReply();
     }
     $('#profiles-list').hidden=!handle;
-    if(!handle)return;
-    picker.value=handle;
+    if(!handle){selectedRequested=false;requestControls();return}
+    if(!pickerEngaged)picker.value=handle;
     retained=account.retained;
-    remove.hidden=$('#profiles-retention').hidden=!account.requested;
+    selectedRequested=!!account.requested;
+    $('#profiles-retention').hidden=!selectedRequested;
     $('#profiles-progress').textContent=account.phase.replaceAll('_',' ').replace(/^./,c=>c.toUpperCase())+' · '+retained+' saved';
     $('#profiles-prompt').textContent='Ask about '+handle;
     $('#profiles-context').textContent=retained?'Qwen uses only this account’s saved observations.':
@@ -1636,9 +1657,11 @@ function mountTikTokStudy(api){
   function showList(accounts,preferred){
     const signature=JSON.stringify(accounts.map(a=>a.handle));
     if(picker.dataset.accounts!==signature){
-      picker.replaceChildren(...accounts.map(a=>new Option(a.handle,a.handle)));
+      if(pickerEngaged){pendingAccounts=accounts;return}
+      picker.replaceChildren(...(accounts.length?accounts.map(a=>new Option(a.handle,a.handle)):[new Option('No accounts','')]));
       picker.dataset.accounts=signature;
     }
+    pendingAccounts=null;
     for(const handle of chats.keys())if(handle&&!accounts.some(a=>a.handle===handle))chats.delete(handle);
     const found=accounts.find(a=>a.handle===preferred);
     select(found||accounts[0]);
@@ -1653,7 +1676,7 @@ function mountTikTokStudy(api){
     const edit=action==='add'||action==='remove';
     let confirmed=false;
     if(edit){
-      saving=remove.disabled=picker.disabled=username.disabled=$('#profiles-queue').disabled=true;
+      saving=username.disabled=$('#profiles-queue').disabled=true;requestControls();
       feedback.textContent=action==='add'?'Adding…':'Removing request…';
     }
     refresh.disabled=true;
@@ -1690,7 +1713,7 @@ function mountTikTokStudy(api){
         status.textContent='';
       }else status.textContent=e.reported?e.message:'Could not refresh profiles. Check the connection and try again.';
     }finally{
-      if(edit)saving=remove.disabled=picker.disabled=username.disabled=$('#profiles-queue').disabled=false;
+      if(edit){saving=username.disabled=$('#profiles-queue').disabled=false;requestControls()}
       if(version===revision){
         refresh.disabled=false;
         if(active)refreshTimer=setTimeout(()=>load(),20000);
@@ -1700,9 +1723,17 @@ function mountTikTokStudy(api){
       }
     }
   }
+  picker.addEventListener('focus',()=>{pickerEngaged=true});
+  picker.addEventListener('blur',()=>{
+    pickerEngaged=false;
+    if(pendingAccounts){const accounts=pendingAccounts;showList(accounts,selected);if(active)void load('detail')}
+  });
   picker.onchange=()=>{
+    pickerEngaged=false;
     feedback.textContent='';
-    select({handle:picker.value,phase:'Loading',retained:0});
+    const handle=picker.value;
+    if(pendingAccounts){const accounts=pendingAccounts;showList(accounts,handle)}
+    else select({handle,phase:'Loading',retained:0});
     return load('detail');
   };
   refresh.onclick=()=>load();
@@ -1712,7 +1743,12 @@ function mountTikTokStudy(api){
     if(!name){feedback.textContent='Enter a TikTok username.';return}
     return load('add',name);
   };
-  remove.onclick=()=>load('remove',selected);
+  remove.onclick=()=>{
+    const handle=selected;
+    if(!handle||!selectedRequested||saving||remove.disabled)return;
+    if(!window.confirm('Remove the indexing request for '+handle+'? Unfinished prepared work for this account will be discarded. Saved notes remain.'))return;
+    if(selected===handle&&selectedRequested&&!saving)return load('remove',handle);
+  };
   return {setActive(value){
     if(active===value)return;
     active=value;

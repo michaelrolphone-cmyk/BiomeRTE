@@ -656,7 +656,21 @@ class Study:
                         # A not-yet-admitted analysis owns no model runtime.
                         # Phone/owner pause may yield it with the durable
                         # prepared bytes intact.
-                        quinn_study_burst.wait_for_ready(service.data,self.check,True)
+                        def admission_check():
+                            self.check()
+                            self.replan_if_changed()
+                            # The consumer has not acquired a model. If its
+                            # independent producer has yielded or stopped at
+                            # an incomplete section while the retained lease
+                            # is waiting for capture coverage, release this
+                            # old pipeline and reenter from durable records.
+                            # Do not hold the producer behind its own queue.
+                            if done.is_set() and self.pipeline.get("captureStatus") in ("yielded","failed","incomplete"):
+                                mode=quinn_study_burst.owner_status(service.data)
+                                if mode.get("enabled") and not mode.get("remoteReady"):
+                                    if errors:raise errors[0]
+                                    raise Interrupted()
+                        quinn_study_burst.wait_for_ready(service.data,admission_check,True)
                     update(analysisActive=True,analysisStartedAt=time.time(),analysisSection=section)
                     self.status("analyzing",friend=position,section=section,retained=retained)
                     try:

@@ -536,8 +536,11 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 #profiles-add small{margin-top:7px}
 #profiles [role=status]:not(:empty){font-size:14px;color:var(--peach);margin-top:10px}
 #profiles-list{margin-top:14px}
-#profiles-account+.profiles-row{margin-top:6px}
+#profiles-account-controls{margin-top:14px}
+#profiles-request-controls{justify-content:flex-end;margin-top:6px}
+#profiles-discussion-controls{display:grid;gap:8px;padding-top:13px}
 #profiles #profiles-remove{padding:7px;font-size:13px;background:none;text-decoration:underline;text-underline-offset:3px}
+#profiles #profiles-remove:enabled{color:#ffc1b5}
 #profiles-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(122px,100%),1fr));gap:7px;margin:12px 0 4px}
 #profiles-counts div{border:1px solid var(--line);padding:9px 11px;border-radius:10px;background:#ffffff04}
 #profiles-counts dt{font-size:14px;font-weight:550;font-variant-numeric:tabular-nums}
