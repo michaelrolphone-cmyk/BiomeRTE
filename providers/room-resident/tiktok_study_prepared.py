@@ -123,3 +123,16 @@ class PreparedStore:
             for p in self.root.iterdir():
                 if not p.is_symlink() and (_NAME.fullmatch(p.name) or p.name.startswith(".study-prepared-")):
                     p.unlink(missing_ok=True)
+
+
+def prepare_media_item(service,item,check):
+    """Finish the existing playback capture before any Qwen semantic work."""
+    check()
+    captured=item.pop("_audioCapture",None)
+    if captured is not None:
+        import tiktok_study_audio as audio
+        item["audio"]=audio.transcribe(captured,Path.home()/".local/share/biome-room/auxiliary-speech/v1.9.6",check)
+    import tiktok_study_notes as notes
+    notes.prepare_visual_ocr(item,check)
+    check()
+    return item

@@ -93,8 +93,13 @@ def _ask(service, check, config, guide, evidence, schema, frames=(), *, lane="ti
     import thought_budget
 
     with _interruptible(service, check):
-        slot, headers = brain.model_access(dict(config, shared_resident_inference=True,
-                                                admission_progress=lambda event: check()))
+        def priority():
+            try:check()
+            except Exception:return False
+            return True
+        options=dict(config, shared_resident_inference=True,admission_progress=lambda event: check())
+        if lane=="tiktok-dm-media":options["inference_priority"]=priority
+        slot, headers = brain.model_access(options)
         with slot as instance:
             check()
             content = [dict(type="text", text=_json(evidence))]
@@ -632,14 +637,14 @@ def _speech_source(item,section):
 SPEECH = RULES + """
 Capture the specific spoken meaning and distinct concrete points naturally and concisely, paraphrasing without quoting original words or identifying speakers. Include meaningful particulars rather than generic topic labels. Do not reproduce lyrics, music, contact details or personal identifiers. Ignore singing, garbled speech and unsupported claims. Describe the wording's tone when apparent, not acoustic vocal qualities from text alone. Return useful speech content and requested themes. Do not narrate recognition or source disclaimers."""
 
-def _interpret_speech(service,check,config,fields,audio,segments):
+def _interpret_speech(service,check,config,fields,audio,segments,**route):
     schema=_object({key:dict(type="string") for key in ("speechSummary",*fields)})
     import brain
     def study(rows):
         try:
             answer=_ask(service,check,config,SPEECH,
                         dict(interpret={k:(FIELDS[k] if k in FIELDS else "Natural presentation tone conveyed by actual wording") for k in fields},
-                             speechSamples=[x["text"] for x in rows]),schema,routine=True)
+                             speechSamples=[x["text"] for x in rows]),schema,routine=True,**route)
             if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
                 raise ValueError("Unexpected speech interpretation")
             return {k:_text(v) for k,v in answer.items()}
@@ -701,7 +706,7 @@ def prepare_visual_ocr(item,check):
         if isinstance(page,dict) and "frame" in page and "ocrNodes" not in page:
             page["ocrNodes"]=_comment_ocr(page)
 
-def _merge_descriptions(service,check,config,context,segments,description_schema,content_fields):
+def _merge_descriptions(service,check,config,context,segments,description_schema,content_fields,**route):
     """Combine only differing interpreted fields; exact details stay intact.
 
     Segment descriptions are already interpreted by Quinn. Identical fields
@@ -718,7 +723,7 @@ def _merge_descriptions(service,check,config,context,segments,description_schema
         guide=RULES+"""
 Combine the supplied already-interpreted passages, field by field. Return the requested JSON strings, preserving every distinct concrete observation, spoken meaning, differing interpretation and sequence. Consolidate repeated wording without inventing new information. Do not repeat unrelated fields; use the actual provided passages, not assumptions."""
         try:
-            answer=_ask(service,check,config,guide,dict(context,fields=changed),schema,routine=True)
+            answer=_ask(service,check,config,guide,dict(context,fields=changed),schema,routine=True,**route)
             if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
                 raise ValueError("Unexpected study merge response fields")
             # An empty answer cannot replace a nonempty observation. On a
@@ -805,7 +810,7 @@ WHOLE_TEXT=RULES+"""
 Read the full clip's chronological OCR content independently of its sampled visual frames. Record the specific meaning of every distinct readable creator-authored caption, in-video written statement, list entry and meaningful hashtag, preserving their concrete details and exact meaningful hashtag words. Do not summarize a list simply as a set of traits or topics. A record with alternateReadings contains alternative OCR readings of the same writing; interpret the actual reading where clear instead of counting each spelling as a separate fact. Do not invent missing words or claim multiple facts from alternative spellings. Ignore generic player controls, platform counters and navigation labels; the native interface is not the video's authored message. Record actual displayed track titles, artists, named sounds or original-sound credits separately, without inventing an unreadable title or reproducing lyrics. Return only the requested structured content; no source narration."""
 
 
-def _interpret_whole_text(service,check,config,label,rows):
+def _interpret_whole_text(service,check,config,label,rows,**route):
     """Interpret whole-clip written evidence once, with context-bound splits."""
     import brain
     schema=_object(dict(authoredStatements=dict(type="array",items=dict(type="string")),
@@ -814,7 +819,7 @@ def _interpret_whole_text(service,check,config,label,rows):
         check()
         try:
             answer=_ask(service,check,config,WHOLE_TEXT,
-                        dict(source=label,wholeClipText=part),schema,routine=True)
+                        dict(source=label,wholeClipText=part),schema,routine=True,**route)
         except (_TooLarge,brain.TruncatedResponse):
             if len(part)<2:raise
             mid=len(part)//2
@@ -866,11 +871,12 @@ This is a cursory scan of a liked or reposted post, not a watched video. Interpr
     return semantic_analysis(answer)
 
 
-def analyze(service, handle, section, item, check):
+def analyze(service, handle, section, item, check, *, shared=False):
     """Study all sampled frames, retaining evidence through actual context/output retries."""
-    if section!="posts":return _analyze_profile_or_thumbnail(service,handle,section,item,check)
+    if section!="posts" and not shared:return _analyze_profile_or_thumbnail(service,handle,section,item,check)
     import brain
-    label, fields = SECTIONS[section]
+    label, fields = ("Video shared in a direct message",("topics",)) if shared else SECTIONS[section]
+    route=dict(lane="tiktok-dm-media") if shared else {}
     frames = item["frames"]
     if not frames or not all(isinstance(f, str) and f.startswith(
             ("data:image/jpeg;base64,", "data:image/png;base64,")) for f in frames):
@@ -886,11 +892,12 @@ def analyze(service, handle, section, item, check):
     # Speech is the primary semantic evidence. Complete its interpretation
     # before requesting visual batches; images supplement, not replace it.
     if speech_segments:
-        audio=_interpret_speech(service,check,config,(*fields,"tone"),audio,speech_segments)
+        audio=_interpret_speech(service,check,config,(*fields,"tone"),audio,speech_segments,**route)
+        if shared and not audio.get("speechSummary"):raise ValueError("Shared video speech interpretation incomplete")
     # OCR covers the full clip; its meaning survives even when the selected
     # keyframes do not contain particular written statements.
     indices=_study_frame_indices(item,section)
-    text_points,text_sounds=_interpret_whole_text(service,check,config,label,_whole_text_evidence(item,indices))
+    text_points,text_sounds=_interpret_whole_text(service,check,config,label,_whole_text_evidence(item,indices),**route)
     content_fields=("description",*fields)
     if section!="following":content_fields+=("mood","atmosphere","tone")
     field_meanings = {"description": "Concrete subject, actions, setting and specific communicated meaning of the video; not descriptions of player chrome or generic screen text.",
@@ -936,7 +943,7 @@ def analyze(service, handle, section, item, check):
             if item.get("text") and _json(item["text"]) not in native_samples:
                 data["nativeOpeningAccessibility"]=item["text"]
             if item.get("mediaLabels"):data["contentRelevantMediaLabels"]=item["mediaLabels"]
-            answer = _ask(service,check,config,STUDY,data,schema,[frames[i] for i in indices])
+            answer = _ask(service,check,config,STUDY+("\nThe message sender shared this clip; do not assume they created it." if shared else ""),data,schema,[frames[i] for i in indices],**route)
         except (_TooLarge,brain.TruncatedResponse):
             # Retain the exact captured item in this analysis. Partition
             # actual frame evidence instead of discarding an entire clip.
@@ -944,16 +951,16 @@ def analyze(service, handle, section, item, check):
                 # Separate descriptions and objects on the same original
                 # frame where the combined structured result did not fit.
                 images=[frames[i] for i in indices]
-                answer=_ask(service,check,config,STUDY+"\\nReturn only the requested description fields.",data,description_schema,images)
+                answer=_ask(service,check,config,STUDY+"\\nReturn only the requested description fields.",data,description_schema,images,**route)
                 row=descriptions(answer)
                 object_schema=_object(dict(depictedPhysicalItems=schema["properties"]["depictedPhysicalItems"]))
-                observed=_ask(service,check,config,STUDY+"\\nReturn only the tangible item inventory.",data,object_schema,images)
+                observed=_ask(service,check,config,STUDY+"\\nReturn only the tangible item inventory.",data,object_schema,images,**route)
                 if not isinstance(observed,dict) or set(observed)!={"depictedPhysicalItems"}:raise ValueError("Unexpected object response fields")
                 return row,_object_rows(observed["depictedPhysicalItems"],set(indices),visible)
             mid=len(indices)//2
             parts=[study(indices[:mid]),study(indices[mid:])]
             segments=[x[0] for x in parts]
-            merged=_merge_descriptions(service,check,config,context,segments,description_schema,content_fields)
+            merged=_merge_descriptions(service,check,config,context,segments,description_schema,content_fields,**route)
             return merged,[obj for _,objects in parts for obj in objects]
         if not isinstance(answer,dict) or answer.keys()!=schema["properties"].keys():
             raise ValueError("Unexpected study response fields")
@@ -978,7 +985,7 @@ def analyze(service, handle, section, item, check):
         speech_tone=(audio.get("themes") or {}).pop("tone","")
         if speech_tone and section!="following":
             row["tone"]="; ".join(dict.fromkeys(x for x in (row.get("tone"),speech_tone) if x))
-    replies=_creator_comment_analysis(service,handle,item,check,config) if section=="posts" else []
+    replies=_creator_comment_analysis(service,handle,item,check,config) if section=="posts" and not shared else []
     return semantic_analysis(dict(row,audio=audio,objects=list(unique.values()),commentReplies=replies))
 
 

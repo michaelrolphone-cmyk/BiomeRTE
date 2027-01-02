@@ -17,12 +17,16 @@ def _prompts(context, persona, remaining):
 reply text for this conversation. The Android worker handles navigation and sending.
 The first user turn contains saved background for this thread. Profile observations are tentative.
 Each subsequent user turn is a new message from your conversation partner. Respond to them together.
+SharedMedia describes the actual video/post observed from an incoming message.
+Use that knowledge to respond naturally to what was sent, not to a native
+card placeholder. Do not confuse the video's creator or speech with the sender.
 Return a JSON object with a replies array of 1 to {remaining} messages in sending order.
 Each string is the actual message to send. Use as many as the conversation calls for within this range."""
     inputs = [{"role": "user", "content": row["text"]} for row in context["new"]]
     sources = {
         "memory": (context.get("memory") or "").splitlines(keepends=True),
         "profile": (context.get("profile") or "").splitlines(keepends=True),
+        "earlierMedia": context.get("earlierSharedMedia",[]),
         "earlierMessages": [
             {"from": context["account"] if row["direction"] == "out" else context["handle"],
              "text": row["text"]}
@@ -34,6 +38,7 @@ Each string is the actual message to send. Use as many as the conversation calls
         background = dict(yourAccount=context["account"], conversationWith=context["handle"],
                           conversationNote=context.get("note"), profileNote=context.get("profileNote"),
                           partialContext=partial, earlierMessages=sources["earlierMessages"],
+                          earlierSharedMedia=sources["earlierMedia"],sharedMedia=context.get("sharedMedia",[]),
                           memory="".join(sources["memory"]), profile="".join(sources["profile"]))
         yield [{"role": "system", "content": persona + "\n\n" + guide},
                {"role": "user", "content": notes._json(background)}, *inputs]
@@ -42,7 +47,7 @@ Each string is the actual message to send. Use as many as the conversation calls
         key = max((key for key in sources if sources[key]), key=lambda k: len(notes._json(sources[k])))
         rows = sources[key]
         half = len(rows) // 2
-        sources[key] = rows[len(rows)-half:] if key == "earlierMessages" else rows[:half]
+        sources[key] = rows[len(rows)-half:] if key in ("earlierMessages","earlierMedia") else rows[:half]
         partial = True
 
 

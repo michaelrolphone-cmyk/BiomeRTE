@@ -403,14 +403,8 @@ class Study:
                     service.dm_yield_profile=False
                     raise Interrupted()
         def prepare(item):
-            self.check_analysis()
-            captured=item.pop("_audioCapture",None)
-            if captured is not None:
-                import tiktok_study_audio as audio
-                from pathlib import Path
-                item["audio"]=audio.transcribe(captured,Path.home()/".local/share/biome-room/auxiliary-speech/v1.9.6",self.check_analysis)
-            notes.prepare_visual_ocr(item,self.check_analysis)
-            return item
+            from tiktok_study_prepared import prepare_media_item
+            return prepare_media_item(service,item,self.check_analysis)
         def cleanup_saved(item):
             # A native creator-enabled Save is private acquisition custody,
             # not semantic memory. Only invoke after durable cache or fact

@@ -49,7 +49,8 @@ def handle(service, data):
             row = memory.get(w.db, ident)
             if not row:
                 return {"error": "Conversation no longer listed."}
-            return dict(conversation=row, messages=memory.history(w.db, ident))
+            return dict(conversation=row, messages=memory.history(w.db, ident),
+                        sharedMedia=memory.media_context(w.db,ident))
         if action == "set":
             try:
                 row = memory.set_enabled(w.db, ident, data.get("enabled"))
@@ -152,16 +153,50 @@ class Sweep:
         with w.lock:
             self.check()
             context = memory.context(w.db, ident)
-            if not context:
-                return
-            context["package"] = (w.device.ui or {}).get("package")
+            if not context:return
+            pending=memory.pending_messages(w.db,ident)
             # Only stale resident thoughts yield. Owner jobs and receipts are
             # independent. Keep the interrupted resident objective in place.
             service.epoch += 1
-            for ticket in tuple(getattr(service, "dm_yieldable", ())):
-                ticket.cancel()
-        self.status("Qwen is replying", id=ident)
-        replies = tiktok_dm_qwen.replies(service, context, self.check)
+            for ticket in tuple(getattr(service, "dm_yieldable", ())):ticket.cancel()
+        turn=context["turn"]
+        # A video shared in this turn is an actual piece of context, not a
+        # text link for Quinn to hallucinate about. Capture it through the
+        # same native playback/OCR/ASR pipeline as profile analysis and retain
+        # the complete prepared item across model interruption.
+        import tiktok_study_notes as notes
+        from tiktok_study_prepared import prepare_media_item
+        for message in pending:
+            self.check()
+            with w.lock:
+                record=memory.media_record(w.db,ident,message["seq"])
+            if record and record["analysis"] is not None:continue
+            if record and record["prepared"] is not None:item=record["prepared"]
+            else:
+                import hashlib
+                key=hashlib.sha256(repr((row["account"],row["handle"],ident,message["seq"],message["text"])).encode()).hexdigest()
+                self.status("Checking incoming message for shared media",id=ident)
+                item=browser.shared_item(message,expected,key)
+                if item is None:continue
+                self.status("Preparing shared video audio and text",id=ident)
+                item=prepare_media_item(service,item,self.check)
+                with w.lock,w.db:
+                    self.check();memory.retain_media(w.db,ident,message["seq"],item)
+            self.status("Quinn is analysing shared video",id=ident)
+            analysis=notes.analyze(service,row["handle"],"posts",item,self.check,shared=True)
+            with w.lock,w.db:
+                self.check();memory.record_media_analysis(w.db,ident,message["seq"],analysis,w.vault)
+        # Re-read the verified thread before authorship. A new incoming turn
+        # while a shared clip was playing supersedes the removed draft context.
+        row,expected=self._observe(ident,browser.messages(previous=expected))
+        with w.lock:
+            self.check()
+            context=memory.context(w.db,ident)
+            if not context or context["turn"]!=turn:
+                service.dm_due=0;return
+            context["package"]=(w.device.ui or {}).get("package")
+        self.status("Qwen is replying",id=ident)
+        replies=tiktok_dm_qwen.replies(service,context,self.check)
         turn = context["turn"]
         for reply in replies:
             self.check()
@@ -291,7 +326,7 @@ def admit(service):
         # A captured-item Quinn consumer does not own the handset. The
         # producer yields only at its actual capture boundary; owner read
         # may use the phone while that independent committed analysis runs.
-        if not (owner_read and getattr(service,"tiktok_study_pipeline_active",False)
+        if not (getattr(service,"tiktok_study_pipeline_active",False)
                 and not getattr(service,"tiktok_study_phone_owned",True)):
             return False
     if owner_read and getattr(service,"dm_yield_profile",False):

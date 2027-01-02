@@ -79,7 +79,7 @@ class Bridge:
             if self.show_handle:
                 nodes.append(node(self.peer, 360, 124))
             for i, msg in enumerate(self.messages[:2] if older else self.messages[1:]):
-                nodes.append(node(msg["text"], 250 if msg["direction"] == "in" else 750, 230 + 75*i, 400))
+                nodes.append(node(msg["text"], 250 if msg["direction"] == "in" else 750, 230 + 75*i, 400,labelOrigin="text"))
             nodes.append(node(self.draft or "Message", 400, 900, 760, 80, editable=True,
                               focused=self.focus, editorId="1"*32, multiline=True, inputType=1,
                               hint="Message", showingHint=not self.draft,
@@ -177,6 +177,64 @@ class Messages(unittest.TestCase):
         row = dict(rows[1], account=own, enabled=True)
         self.assertEqual(self.browser.open_thread(row), "@lee")
         return row
+
+    def test_opaque_resource_id_is_not_a_native_text_message(self):
+        package=dm.study.PACKAGES[0]
+        xml=f'<hierarchy><node package="{package}" resource-id="{package}:id/vs0" class="android.widget.ImageView" clickable="true" bounds="[0,200][400,600]" /><node package="{package}" text="hey" class="android.widget.TextView" bounds="[0,700][150,750]" /></hierarchy>'
+        rows,private=handset.hierarchy(xml.encode(),720,1600)
+        self.assertFalse(private)
+        by_label={n["label"]:n for n in rows}
+        self.assertEqual(by_label["vs0"]["labelOrigin"],"resource")
+        self.assertEqual(by_label["vs0"]["nativeRole"],"ImageView")
+        self.assertEqual(by_label["hey"]["labelOrigin"],"text")
+
+    def test_native_card_target_does_not_treat_ordinary_video_word_as_link(self):
+        from unittest.mock import patch
+        self.select()
+        node_text=node("I like this video",250,455,400,labelOrigin="text")
+        card=node("Watch video",250,570,400,labelOrigin="description")
+        ui=dict(self.bridge.ui,nodes=self.bridge.ui["nodes"][:1]+[node_text,card,self.bridge.ui["nodes"][-1]])
+        observed=dm._turns(ui,"Lee","@lee",include_nodes=True)
+        self.assertEqual([x["text"] for x in observed],["I like this video","Watch video"])
+        self.assertIsNone(dm._card_target(ui,observed[0]))
+        self.assertEqual(dm._card_target(ui,observed[1]),card)
+
+    def test_shared_video_navigation_binds_card_and_restores_same_thread(self):
+        from unittest.mock import patch
+        self.select()
+        b=self.bridge
+        b.messages.append(incoming("Watch video"));b.paint()
+        original_wait=b.wait
+        movie_nodes=[node("Like video",950,550),node("@creator",120,800),node("Read or add comments",950,650)]
+        def paint_movie():
+            b.seq+=1
+            b.ui=android.observation(dict(package=dm.study.PACKAGES[0],device="play",physical=False,
+                view=dm.study._hash("movie",str(b.seq)),surface="a"*64,canReplace=True,frameSequence=b.seq,
+                bridgeInstance="native",capturedAt=time.time(),captureState="current",
+                focusWindow=dict(package=dm.study.PACKAGES[0],resumedPackage=dm.study.PACKAGES[0],kind="resumed-activity",windowId=7),
+                nodes=movie_nodes,hierarchyComplete=True))
+            b.screen_at=b.ui["capturedAt"];b.screen_view=b.ui["view"]
+            b.world.device.lineage["afterReceipt"]=b.receipt
+        def wait(seconds):
+            ticket=getattr(b.world,"dm_input",None)
+            if not ticket:return original_wait(seconds)
+            if b.page=="thread" and ticket["target"]=="tap" and ticket["input"].get("x")==250 or b.page=="movie" and ticket["target"]=="back":
+                command=dm.dispatch(b.world,time.time(),b.jpeg)
+                self.assertIsNotNone(command)
+                b.trace.append((b.page,command["target"],command["input"].get("x"),command["id"]))
+                b.receipt=command["id"];dm.acknowledge(b.world,b.receipt,True)
+                if b.page=="thread":b.page="movie";paint_movie()
+                else:b.page="thread";b.paint()
+                return
+            return original_wait(seconds)
+        b.wait=wait
+        expected=b.messages.copy()
+        with patch.object(self.browser,"_watch",side_effect=lambda pair,key:(pair[0],{"key":key,"frames":["observed"]})) as watch:
+            media=self.browser.shared_item(dict(direction="in",text="Watch video",index=len(expected)-1),expected,"clip")
+        self.assertEqual(media["key"],"clip")
+        self.assertEqual(b.page,"thread");watch.assert_called_once()
+        self.assertEqual([x[1] for x in b.trace[-2:]],["tap","back"])
+        self.assertFalse(self.reserved)
 
     def test_native_decorated_profile_handle_takes_precedence_over_ocr(self):
         from unittest.mock import patch

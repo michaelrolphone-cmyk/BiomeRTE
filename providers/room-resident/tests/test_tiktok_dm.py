@@ -38,6 +38,9 @@ class Phone:
     def messages(self, previous=()):
         return self.history[self.peer].copy()
 
+    def shared_item(self,message,expected,key):
+        return None
+
     def send(self, text, expected, reserve):
         if expected != self.history[self.peer]:
             raise android.Unavailable("changed")
@@ -266,3 +269,45 @@ class Flow(unittest.TestCase):
             self.assertTrue(dm.admit(self.s))
             self.s.dm_worker.join(3)
             self.assertEqual(self.phone.sent, [("@first", "yes")])
+
+    def test_shared_video_context_prepared_once_before_reply_and_reused_after_failure(self):
+        self.phone.history["@first"].append(incoming("Watch video"))
+        self.s.data=Path(self.db.execute("PRAGMA database_list").fetchone()[2]).parent
+        item=dict(frames=["data:image/jpeg;base64,YQ=="],audio=dict(status="speech",segments=[dict(text="Actual audio")]),
+                  ocrSamples=[dict(frame=0,text=["Actual text"])],wholeClipText=["Actual text","Later text"])
+        seen=[]
+        def capture(message,expected,key):
+            self.assertEqual(message["text"],"Watch video")
+            seen.append(message["seq"]);return dict(item,key=key)
+        def semantic(service,handle,section,source,check,shared=False):
+            self.assertTrue(shared);self.assertEqual(handle,"@first")
+            self.assertEqual(source["wholeClipText"],item["wholeClipText"])
+            self.assertEqual(source["audio"],item["audio"])
+            return dict(description="A pottery demonstration with actual text and speech.",topics="Ceramics",objects=[])
+        def reply(service,context,check):
+            self.assertEqual(context["new"],[incoming("Watch video")])
+            shared,=context["sharedMedia"]
+            self.assertEqual(shared["content"]["topics"],"Ceramics")
+            self.assertNotIn("frames",str(shared));return ["I like the pottery!"]
+        with patch.object(self.phone,"shared_item",side_effect=capture) as acquisition, \
+             patch("tiktok_study_notes.analyze",side_effect=[RuntimeError("interrupted"),dict(description="A pottery demonstration with actual text and speech.",topics="Ceramics",objects=[])]) as analyze:
+            self.run_scan()
+            self.assertEqual(self.phone.sent,[]);self.qwen.assert_not_called()
+            record=memory.media_record(self.db,self.first,seen[0])
+            self.assertIsNotNone(record["prepared"]);self.assertIsNone(record["analysis"])
+            analyze.side_effect=semantic;self.qwen.side_effect=reply
+            self.run_scan()
+            acquisition.assert_called_once()
+            self.assertEqual(self.phone.sent,[("@first","I like the pottery!")])
+            record=memory.media_record(self.db,self.first,seen[0])
+            self.assertIsNone(record["prepared"]);self.assertEqual(record["analysis"]["topics"],"Ceramics")
+            note=self.db.execute("SELECT body FROM vault_notes WHERE id=?",(memory.get(self.db,self.first)["note"],)).fetchone()[0]
+            self.assertIn("pottery demonstration",note)
+            self.assertNotIn("base64",note)
+
+    def test_owner_sleep_scan_never_opens_shared_video_or_replies(self):
+        self.phone.history["@first"].append(incoming("Watch video"))
+        with patch("resident_sleep.asleep",return_value=True),patch.object(self.phone,"shared_item") as media:
+            dm.Sweep(self.s,owner_read=True).run(self.phone)
+            media.assert_not_called();self.qwen.assert_not_called()
+            self.assertEqual(self.phone.sent,[])

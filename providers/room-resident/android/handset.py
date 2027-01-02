@@ -127,6 +127,7 @@ def hierarchy(xml, width, height, *, root=None):
         description = a.get("content-desc", "").strip()
         hint = a.get("hint", "").strip() or a.get("hint-text", "").strip()
         text = raw.strip() or description or hint
+        origin = "text" if raw.strip() else "description" if description else "hint" if hint else "resource" if ident else "generic"
         detail = ' '.join([ident.replace('_', ' '), description, a.get("hint", ""),
                            a.get("hint-text", ""), raw])
         edit = a.get("editable") == "true" or a.get("class", "").endswith("EditText")
@@ -151,6 +152,7 @@ def hierarchy(xml, width, height, *, root=None):
         if (a.get("package") in TIKTOK and clickable and not edit and description
                 and re.fullmatch(r"[\d,. ]+[KMB]?", raw.strip(), re.I)):
             text = description
+            origin = "description"
         label = text or ("Text field" if edit else ident or ("Button" if clickable else ""))
         bounds = re.fullmatch(r"\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]", a.get("bounds", ""))
         if not label or not bounds:
@@ -162,6 +164,13 @@ def hierarchy(xml, width, height, *, root=None):
         x, y = round(500 * (l+r) / width), round(500 * (t+b) / height)
         label = raw if edit and raw else label
         row = dict(label=label, x=x, y=y, editable=edit, focused=focused)
+        if a.get("package") in TIKTOK and not edit:
+            # Keep only the native label's kind, not the raw XML or hidden
+            # identifiers. An unlabeled media control can otherwise become
+            # a fictitious human message like its obfuscated resource name.
+            row["labelOrigin"]=origin
+            role=a.get("class","").split(".")[-1]
+            if role:row["nativeRole"]=role
         # Keep the actual clipped rectangle for safe app-neutral editor
         # hit-testing. Coordinates share the existing normalized display space.
         # TikTok exposes many chat bubbles as passive text nodes. Keep their

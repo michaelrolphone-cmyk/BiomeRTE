@@ -6,11 +6,12 @@ handing Send to Android. Only observations can add messages to the notebook.
 from collections import Counter, defaultdict
 import re
 import time
+import json
 
 import tiktok_study_notes as notes
 
 
-TABLES = ("tiktok_dm_sends", "tiktok_dm_messages", "tiktok_dm_threads")
+TABLES = ("tiktok_dm_drafts", "tiktok_dm_media", "tiktok_dm_sends", "tiktok_dm_messages", "tiktok_dm_threads")
 WRITER = "TikTok conversations · Android"
 MAX_REPLIES = 3
 
@@ -30,6 +31,11 @@ def initialize(db):
             UNIQUE(account,handle), UNIQUE(account,row_key))""",
         """CREATE TABLE IF NOT EXISTS tiktok_dm_messages(
             thread INTEGER, seq INTEGER, direction TEXT, text TEXT, remote_key TEXT,
+            PRIMARY KEY(thread,seq))""",
+        """CREATE TABLE IF NOT EXISTS tiktok_dm_drafts(
+            account TEXT, peer TEXT, digest TEXT NOT NULL, PRIMARY KEY(account,peer))""",
+        """CREATE TABLE IF NOT EXISTS tiktok_dm_media(
+            thread INTEGER, seq INTEGER, item TEXT NOT NULL, prepared TEXT, analysis TEXT,
             PRIMARY KEY(thread,seq))""",
         """CREATE TABLE IF NOT EXISTS tiktok_dm_sends(
             operation TEXT PRIMARY KEY, thread INTEGER, turn INTEGER, text TEXT, observed INTEGER,
@@ -168,6 +174,41 @@ def history(db, ident):
                                          WHERE thread=? ORDER BY seq""", (ident,))]
 
 
+def pending_messages(db,ident):
+    """Actual ordered inbound turn IDs and their positions in retained history."""
+    first=db.execute("SELECT first_new FROM tiktok_dm_threads WHERE id=?",(ident,)).fetchone()
+    if not first or not first[0]:return []
+    return [dict(seq=seq,index=i,text=text,direction=direction)
+            for i,(seq,direction,text) in enumerate(db.execute(
+                "SELECT seq,direction,text FROM tiktok_dm_messages WHERE thread=? ORDER BY seq",(ident,)))
+            if seq>=first[0] and direction=="in"]
+
+
+def media_record(db,ident,seq):
+    row=db.execute("SELECT item,prepared,analysis FROM tiktok_dm_media WHERE thread=? AND seq=?",(ident,seq)).fetchone()
+    return dict(item=row[0],prepared=json.loads(row[1]) if row[1] else None,
+                analysis=json.loads(row[2]) if row[2] else None) if row else None
+
+
+def retain_media(db,ident,seq,item):
+    if "_audioCapture" in item:raise ValueError("Raw audio cannot be retained in DM memory")
+    if not db.execute("SELECT 1 FROM tiktok_dm_messages WHERE thread=? AND seq=? AND direction='in'",(ident,seq)).fetchone():
+        raise ValueError("Shared media must belong to an observed incoming message.")
+    db.execute("INSERT OR IGNORE INTO tiktok_dm_media VALUES(?,?,?,?,NULL)",
+               (ident,seq,item["key"],json.dumps(item,ensure_ascii=False,allow_nan=False)))
+
+
+def record_media_analysis(db,ident,seq,analysis,vault=None):
+    changed=db.execute("UPDATE tiktok_dm_media SET analysis=?,prepared=NULL WHERE thread=? AND seq=? AND analysis IS NULL",
+                       (json.dumps(analysis,ensure_ascii=False,allow_nan=False),ident,seq)).rowcount
+    if changed:_project(db,get(db,ident),vault,True)
+
+
+def media_context(db,ident):
+    return [dict(messageSeq=seq,message=text,content=json.loads(analysis)) for seq,text,analysis in db.execute(
+        """SELECT m.seq,m.text,v.analysis FROM tiktok_dm_messages m JOIN tiktok_dm_media v
+           ON v.thread=m.thread AND v.seq=m.seq WHERE m.thread=? AND v.analysis IS NOT NULL ORDER BY m.seq""",(ident,))]
+
 def _profile(db, handle):
     if db.execute("""SELECT COUNT(*) FROM sqlite_master WHERE name IN
                      ('tiktok_study_profiles','vault_notes','vault_provenance')""").fetchone()[0] == 3:
@@ -218,9 +259,12 @@ def _project(db, row, vault, changed):
         if owner_note:
             links.append(owner_note[0])
     lines = [_intro(row)]
-    for message in history(db, row["id"]):
-        speaker = row["account"] if message["direction"] == "out" else row["handle"]
-        lines.append(f"> {speaker} · " + message["text"].replace("\n", "\n> "))
+    media_by_seq={m["messageSeq"]:m["content"] for m in media_context(db,row["id"])}
+    for seq,direction,text in db.execute("SELECT seq,direction,text FROM tiktok_dm_messages WHERE thread=? ORDER BY seq",(row["id"],)):
+        speaker=row["account"] if direction=="out" else row["handle"]
+        lines.append(f"> {speaker} · "+text.replace("\n","\n> "))
+        if seq in media_by_seq:
+            lines.append("Shared video\n"+notes._semantic_body(media_by_seq[seq],"Shared video"))
     ident = vault._write(f"TikTok {row['handle']} · messages with {row['account']}",
                          "\n\n".join(lines), "fact", time.time(), links=links, i=previous,
                          writer=WRITER, confidence="observed Android conversation")
@@ -331,7 +375,9 @@ def context(db, ident, *, turn=None):
     return dict(account=row["account"], handle=row["handle"], turn=row["turn"], version=row["version"],
                 remaining=MAX_REPLIES - row["replies"], thread=prior,
                 new=[m for m in batch if m["direction"] == "in"], memory=memory, note=row["note"],
-                profile=body, profileNote=profile)
+                profile=body, profileNote=profile,
+                sharedMedia=[m for m in media_context(db,ident) if m["messageSeq"]>=first],
+                earlierSharedMedia=[m for m in media_context(db,ident) if m["messageSeq"]<first])
 
 
 def reserve(db, ident, version, operation, text):

@@ -265,7 +265,7 @@ class ConversationTests(unittest.TestCase):
             self.db.execute("INSERT INTO tiktok_study_scans VALUES('@sam',?,'complete',1,1)", (section,))
         world = SimpleNamespace(db=self.db, lock=threading.RLock(), vault=book, s={},
                                 device=SimpleNamespace(session="one"), sleep_generation=1)
-        worker = study.Study(SimpleNamespace(world=world), {"id": "today"})
+        worker = study.Study(SimpleNamespace(world=world,data=Path(self.path).parent), {"id": "today"})
         with patch.object(worker, "check"), patch.object(notes, "summarize", return_value={}):
             worker.compact("@sam", 1)
         row = dm.get(self.db, self.ident)

@@ -288,7 +288,7 @@ def _thread_chrome(nodes, name, left, right):
     return ignore
 
 
-def _turns(ui, name, handle):
+def _turns(ui, name, handle, *, include_nodes=False):
     """Read only bubbles inside the verified one-to-one TikTok timeline.
 
     Accessibility can expose a single mirrored bubble with an author and body,
@@ -364,9 +364,53 @@ def _turns(ui, name, handle):
             # An app receipt on our side is not a second outgoing bubble.
             # The same words sent by the other person remain a real turn.
             continue
-        messages.append(dict(direction=direction, text=text))
+        message=dict(direction=direction,text=text)
+        if include_nodes:message["_node"]=n
+        messages.append(message)
     return messages
 
+
+def _video_reference(label):
+    """Native link/card action, not the occurrence of 'video' in chat text."""
+    from urllib.parse import urlsplit
+    text=label.strip()
+    try:
+        url=urlsplit(text)
+        if (url.scheme in ("http","https") and url.hostname in
+                ("www.tiktok.com","tiktok.com","m.tiktok.com","vm.tiktok.com","vt.tiktok.com")
+                and ("/video/" in url.path or url.path.startswith("/t/") or url.hostname in ("vm.tiktok.com","vt.tiktok.com"))):
+            return True
+    except ValueError:pass
+    return bool(re.fullmatch(r"(?:open|watch|play|view|shared|sent) (?:a |the |this )?(?:tiktok )?(?:video|post)(?:[,:].*)?",text,re.I))
+
+
+def _card_target(ui,message):
+    """Resolve native media action to the actual message's clickable surface."""
+    node=message["_node"];bounds=node.get("bounds")
+    if not bounds:return None
+    candidates=[]
+    for n in ui["nodes"]:
+        box=n.get("bounds")
+        if not box or n.get("editable") or not n.get("clickable"):continue
+        if n!=node and not (box[0]<=bounds[0] and box[1]<=bounds[1] and box[2]>=bounds[2] and box[3]>=bounds[3]):continue
+        children=[c for c in ui["nodes"] if c is not n and c.get("bounds") and _inside(bounds,c)]
+        explicit=_video_reference(n["label"]) or any(_video_reference(c["label"]) for c in children)
+        # A native video role is adequate evidence, unlike a plain message
+        # which happens to contain the word "video".
+        role=str(n.get("nativeRole",n.get("className",n.get("class","")))).casefold()
+        explicit=explicit or role.endswith("videoview")
+        if explicit:candidates.append(n)
+    if not candidates:return None
+    candidates.sort(key=lambda n:(n["bounds"][2]-n["bounds"][0])*(n["bounds"][3]-n["bounds"][1]))
+    return candidates[0]
+
+
+def _observed_turns(ui,name,peer):
+    return _turns(ui,name,peer,include_nodes=True)
+
+
+def _without_nodes(rows):
+    return [{k:v for k,v in row.items() if k!="_node"} for row in rows]
 
 def _key(item):
     if "direction" in item:
@@ -504,7 +548,32 @@ class Browser(study.Browser):
         return self.account, self.peer, self.session
 
     def _forget_draft(self):
-        self.service.dm_drafts.pop(self._draft_key(), None)
+        self.service.dm_drafts.pop(self._draft_key(),None)
+        w=self.service.world
+        if getattr(w,"db",None) is not None and self.account and self.peer:
+            with w.lock:
+                inside=w.db.in_transaction
+                w.db.execute("DELETE FROM tiktok_dm_drafts WHERE account=? AND peer=?",(self.account,self.peer))
+                if not inside:w.db.commit()
+
+    def _remember_draft(self,key,value):
+        self.service.dm_drafts[key]=value
+        w=self.service.world
+        if getattr(w,"db",None) is not None:
+            with w.lock:
+                inside=w.db.in_transaction
+                w.db.execute("INSERT OR REPLACE INTO tiktok_dm_drafts VALUES(?,?,?)",(key[0],key[1],value))
+                if not inside:w.db.commit()
+
+    def _owns_draft(self,text):
+        digest=self._draft_digest(text)
+        if self.service.dm_drafts.get(self._draft_key())==digest:return True
+        w=self.service.world
+        if getattr(w,"db",None) is not None:
+            with w.lock:
+                row=w.db.execute("SELECT digest FROM tiktok_dm_drafts WHERE account=? AND peer=?",(self.account,self.peer)).fetchone()
+            return bool(row and row[0]==digest)
+        return False
 
     def _draft_digest(self, text):
         # Match only the exact value our own acknowledged edit left behind.
@@ -584,7 +653,7 @@ class Browser(study.Browser):
                           forget_draft=self._forget_draft)
             if edit is not None:
                 key, value = self._draft_key(), self._draft_digest(edit)
-                ticket["edited"] = lambda: self.service.dm_drafts.__setitem__(key, value)
+                ticket["edited"] = lambda: self._remember_draft(key,value)
             w.dm_input = ticket
         try:
             with self._operation():
@@ -788,6 +857,137 @@ class Browser(study.Browser):
             rows.extend(visible[common:])
         return rows
 
+    def _study_operation(self,operation):
+        # The inherited full playback path reports through the DM worker,
+        # never overwriting the independent profiler's progress.
+        with self.service.world.lock:
+            self.service.dm_status=dict(getattr(self.service,"dm_status",{}),phase=operation)
+
+    def _try_native_saved_video(self,pair,key):
+        # Play the message's actual video in its native viewer. A private
+        # conversation link is not a request to save or share its media.
+        return pair,None
+
+    def _observed_playback_speed(self,pair):
+        # Do not change a private thread's player settings. Reuse its actual
+        # playhead measurement when it establishes a non-normal rate.
+        current,measured=self._measure_playhead(pair,study._movie(pair[0])[0])
+        speed=2 if measured and measured[2]=="seconds" and measured[0]<=2<=measured[1] and not measured[0]<=1<=measured[1] else 1
+        return current,speed
+
+    def _visual_media_card(self,ui,entry):
+        """Use one actual message image when native accessibility is ambiguous."""
+        node=entry["_node"]
+        if not node.get("bounds") or not self.last_pair or self.last_pair[:2]!=(ui.get("view"),ui.get("capturedAt")):
+            return "unknown"
+        import brain
+        import tiktok_study_notes as notes
+        # No model-provided coordinates: it only classifies the actual
+        # observed message region. Native controls still own any tap.
+        config=brain.read_config(self.service.data)
+        guide=notes.RULES+"""
+Look at the actual one-to-one chat screenshot. The measured message rectangle
+and its accessibility text identify one incoming message. Is this a genuine
+video/post share card or TikTok video link (rather than a plain text bubble)?
+A video card has visual thumbnail/play/post UI, not merely the word video.
+Return the observed kind as video, text, other or unknown. Do not guess."""
+        schema=notes._object(dict(kind=dict(type="string",enum=["video","text","other","unknown"])))
+        answer=notes._ask(self.service,self.check,config,guide,
+            dict(message=entry["text"],bounds=node["bounds"],coordinates="normalized 0–1000"),schema,
+            [study._url(self.last_pair[2])],lane="tiktok-dm-media",routine=True)
+        return answer.get("kind","unknown") if isinstance(answer,dict) else "unknown"
+
+    def shared_item(self,message,expected,key):
+        """Locate an exact incoming bubble, evaluate only its own media card,
+        then reuse the profiler's complete playback, audio and OCR collector.
+        The phone returns to the verified conversation before reply authorship.
+        """
+        if self.owner_read:raise Unavailable("Owner inbox checks do not open shared media")
+        if message["direction"]!="in" or message["index"]>=len(expected):
+            raise Unavailable("Incoming message identity changed")
+        latest=self._edge(self._read()[0],False,self._same)
+        previous=None;start=None;page=latest
+        target=None;player=None
+        try:
+            for page in self._pages(latest,True,self._same):
+                observed=_observed_turns(page,self.name,self.peer)
+                rows=_without_nodes(observed)
+                if previous is None:
+                    if not _tail(expected,rows):raise Unavailable("New message arrived before shared-media observation")
+                    start=len(expected)-len(rows)
+                else:
+                    common=_overlap(rows,previous)
+                    if not common:raise Unavailable("Shared-media message pages did not overlap")
+                    start-=len(rows)-common
+                previous=rows;index=message["index"]-start
+                if index<0:continue
+                if index>=len(rows):raise Unavailable("Shared-media message moved")
+                entry=observed[index]
+                if entry["direction"]!="in" or entry["text"]!=message["text"]:
+                    raise Unavailable("Shared-media message changed")
+                target=_card_target(page,entry)
+                visual=False
+                if target is None:
+                    # Existing Android text-only readings can omit the
+                    # media role entirely. Inspect the actual screenshot,
+                    # not a guessed interpretation of an opaque label.
+                    source=entry["_node"].get("labelOrigin")
+                    # Native visible text is actual message content. Native
+                    # resource/description labels and legacy physical bridge
+                    # readings are ambiguous and require the actual pixels.
+                    node=entry["_node"];bounds=node.get("bounds",[])
+                    media_role=any(str(n.get("nativeRole","")).casefold().endswith(("imageview","videoview"))
+                                   and n.get("bounds") and len(bounds)==4 and _inside(bounds,n)
+                                   for n in page["nodes"])
+                    if source=="text" and not media_role or source is None and not page.get("physical"):
+                        return None
+                    kind=self._visual_media_card(page,entry)
+                    visual=kind=="video"
+                    if not visual:
+                        if source in ("resource","generic") or kind=="unknown":
+                            raise Unavailable("Incoming card content is not yet identified")
+                        return None
+                    try:
+                        i=android.canonical_control_index(page,page["nodes"].index(entry["_node"]))
+                        target=page["nodes"][i]
+                    except ValueError:
+                        raise Unavailable("Observed video has no measured native card action")
+                    if not target.get("clickable") or target.get("editable"):
+                        raise Unavailable("Observed video has no measured native card action")
+                point=android.named_control_input(page,"tap",page["nodes"].index(target),{})
+                original_rows=rows
+                original_target=(target["label"],tuple(target["bounds"]))
+                def same_card(v):
+                    if not self._same(v):return False
+                    current=_observed_turns(v,self.name,self.peer)
+                    if _without_nodes(current)!=original_rows:return False
+                    if visual:
+                        try:n=v["nodes"][android.canonical_control_index(v,v["nodes"].index(current[index]["_node"]))]
+                        except ValueError:return False
+                    else:n=_card_target(v,current[index])
+                    return bool(n and (n["label"],tuple(n["bounds"]))==original_target)
+                pair=self._send(page,"tap",verify=same_card,**point)
+                player=self._wait(pair,study._movie)
+                video_identity=study._movie(player[0])[0]
+                result,item=self._watch(player,key)
+                if not study._movie(result) or study._movie(result)[0]!=video_identity:
+                    raise Unavailable("Shared video identity changed")
+                player=(result,None)
+                return item
+            raise Unavailable("Incoming message was not visible in its verified conversation")
+        finally:
+            self.check()
+            ui=self._read()[0]
+            if player is not None and study._movie(ui):
+                # Back from the exact opened player; verify actual thread
+                # before any subsequent editor interaction is possible.
+                identity=study._movie(player[0])[0]
+                if study._movie(ui)[0]==identity:
+                    ui=self._wait(self._send(ui,"back",verify=lambda v:bool(study._movie(v) and study._movie(v)[0]==identity)),self._same)[0]
+            if not self._same(ui):
+                raise Unavailable("Could not return to the verified conversation")
+            self._edge(ui,False,self._same)
+
     def send(self, text, expected, reserve):
         """Focus, bind, type, recheck then reserve the one-shot Send tap."""
         def fresh(v):
@@ -816,7 +1016,7 @@ class Browser(study.Browser):
         if not editor:
             raise Unavailable("Conversation has no bound editor")
         existing = editor["existingText"]
-        if existing and self.service.dm_drafts.get(self._draft_key()) != self._draft_digest(existing):
+        if existing and not self._owns_draft(existing):
             self._forget_draft()
             raise Unavailable("Conversation has a draft or no bound editor")
         if not existing:

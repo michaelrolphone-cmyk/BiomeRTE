@@ -527,6 +527,10 @@ def observation(data):
             if not isinstance(n, dict) or not isinstance(n.get('label'), str): continue
             node=dict(label=n['label'], x=coordinate(n.get('x')), y=coordinate(n.get('y')),
                       editable=bool(n.get('editable')), focused=bool(n.get('focused')))
+            if full_native and n.get("labelOrigin") in ("text","description","hint","resource","generic"):
+                node["labelOrigin"]=n["labelOrigin"]
+                if isinstance(n.get("nativeRole"),str) and re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*",n["nativeRole"]):
+                    node["nativeRole"]=n["nativeRole"]
             for flag in ('selected','checked','clickable'):
                 if type(n.get(flag)) is bool: node[flag]=n[flag]
             bounds=n.get('bounds')
