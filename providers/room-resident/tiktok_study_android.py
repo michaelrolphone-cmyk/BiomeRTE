@@ -2601,23 +2601,45 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
 
         def matching(v):
             tab = users(v)
-            if not tab or not _selected(tab):
-                return None
-            # Some app builds omit @ in results. A bare label like Follow
-            # could be the relationship control, regardless of its location.
+            # Native labels may expose a result but omit the selected Users
+            # state or split the username from its actionable row.
             actions = ('follow', 'following', 'friends', 'message', 'remove', 'requested',
                        'unfollow', 'share', 'repost', 'like', 'send', 'post', 'subscribe')
-            return _one(n for n in v['nodes'] if n['y'] > tab['y'] and n['x'] < 670
-                        and not n.get('editable') and _label(n) in (handle, handle[1:])
-                        and _label(n) not in actions)
+            if tab and _selected(tab):
+                node=_one(n for n in v['nodes'] if n['y'] > tab['y'] and n['x'] < 670
+                          and not n.get('editable') and _label(n) in (handle, handle[1:])
+                          and _label(n) not in actions)
+                if node:return dict(node=node)
+            if not self.last_pair or self.last_pair[:2]!=(v.get('view'),v.get('capturedAt')):return None
+            regions=[r for r in v.get('scrollRegions',()) if 'recyclerview' in str(r.get('label','')).casefold() and r.get('bounds')]
+            region=_one(regions)
+            if not region:return None
+            left,top,right,bottom=region['bounds']
+            rows=self._menu_ocr_rows((v,self.last_pair[2]))
+            # Exact query above the measured result list, actual Users
+            # control, and unique exact username inside its native bounds.
+            # No social control can become a result target.
+            query=any(r.get('bounds') and r['bounds'][3]<=top and _label(r).lstrip('< ').strip()==handle for r in rows)
+            visible_tab=tab or _one(r for r in rows if r.get('bounds') and r['bounds'][3]<=top and _label(r) in ('users','accounts'))
+            if not (query and visible_tab):return None
+            row=_one(r for r in rows if r.get('bounds') and left<=r['x']<=right and top<=r['y']<=bottom
+                     and _label(r) in (handle,handle[1:]) and _label(r) not in actions)
+            if not row:return None
+            x1,y1,x2,y2=row['bounds']
+            return dict(point=dict(x=row['x'],y=row['y']),box=dict(x1=x1/1000,y1=y1/1000,x2=x2/1000,y2=y2/1000))
 
         # Only tap an explicit Search action. A generic keyboard Enter could send text.
-        pair = self._wait(self._tap(ui, _search_button(ui), search=True), users, search=True)
+        pair = self._wait(self._tap(ui, _search_button(ui), search=True), lambda v:users(v) or matching(v), search=True)
         tab = users(pair[0])
-        if not _selected(tab):
+        if tab and not _selected(tab) and not matching(pair[0]):
             pair = self._tap(pair[0], tab, search=True)
         ui, _ = self._wait(pair, matching, search=True, error='No unique exact TikTok username in Users results')
-        pair = self._wait(self._tap(ui, matching(ui), search=True), _header, search=True,
+        chosen=matching(ui)
+        if chosen.get('node') is not None:
+            opened=self._tap(ui,chosen['node'],search=True)
+        else:
+            opened=self._send(ui,'tap',search=True,visual_navigation=True,visual_boxes=[chosen['box']],**chosen['point'])
+        pair = self._wait(opened, _header, search=True,
                           private_profile=handle if relationship else None)
         if _header(pair[0]) != handle:
             raise StudyUnavailable('Opened TikTok account does not match the requested username')
