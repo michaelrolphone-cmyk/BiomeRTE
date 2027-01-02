@@ -2467,14 +2467,20 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 return opened if _active(ui,'reposts') else None
             opened=self._read(newer=True)
 
-    def _following_profile_rows(self,pair):
+    def _following_profile_rows(self,pair,subject):
         """Actual measured two-line following rows, not relationship controls.
 
         Only the owner's selected subject's Following section uses this
         fallback. Automatic friend/mutual discovery remains native-only.
         """
         ui,frame=pair
-        native=_contacts(ui,False)
+        if not self._following_tab_for(ui,subject):
+            raise StudyUnavailable('Unverified account list')
+        # A positively measured explicit Following tab can lack a native
+        # selected flag. In that case native mutual/contact classification
+        # is not applicable; the existing paired visual row path supplies
+        # the actual profile labels and read-only targets below.
+        native=_contacts(ui,False) if _active(ui,'following') else []
         region=_study_list_region(ui)
         if not region or not region.get('bounds'):return native
         left,top,right,bottom=region['bounds']
@@ -2609,7 +2615,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             ui, frame = snapshot
             if section in ROWS:
                 if section=='following' and subject is not None and not mutual:
-                    return self._following_profile_rows(snapshot)
+                    return self._following_profile_rows(snapshot,subject)
                 return _contacts(ui, False)
             covers={}
             rows=_tiles(ui,frame,section,verified_top=self._section_top(ui,section,subject),covers=covers)
