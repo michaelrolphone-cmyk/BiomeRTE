@@ -265,6 +265,7 @@ class Study:
         # actual native receipt proves input never started. Recover through
         # the exact profile/section route, never replay a stale coordinate.
         stale_navigation=getattr(exc,"navigation_reobserve",False)
+        observed_route=getattr(exc,"route_reobserve",False)
         if stale_navigation and not getattr(exc,"before_dispatch",False):return False
         def observe():
             self.check_phone()
@@ -282,7 +283,7 @@ class Study:
             bound=(section in android.TABS and browser._section_top(ui,section,handle) is not None)
             grid=android._active(ui,section) or (section=="posts" and android._observed_selected_grid(ui,frame))
             pending=any(k[:2]==(handle,section) for k in getattr(self.service,"tiktok_study_pending_capture",{}))
-            if not (header==handle and grid or bound or pending and (grid or android._movie(ui) or browser._comments_panel(ui)) or stale_navigation):return None
+            if not (header==handle and (grid or observed_route) or bound or pending and (grid or android._movie(ui) or browser._comments_panel(ui)) or stale_navigation):return None
             region=android._study_list_region(ui) or {}
             focus=ui.get("focusWindow") or {}
             signature=(str(exc),ui.get("package"),ui.get("view"),ui.get("surface"),

@@ -49,6 +49,11 @@ class NavigationReobserve(StudyUnavailable):
     navigation_reobserve=True
 
 
+class ThumbnailRouteReobserve(StudyUnavailable):
+    """A delivered read-only tile tap remained on the actual profile grid."""
+    route_reobserve=True
+
+
 class Hidden(StudyUnavailable):
     """An explicit privacy notice, distinct from an empty or missing tab."""
 
@@ -2500,12 +2505,14 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             ui=pair[0]
         if relationship and not self.account:
             ui=self._self()
-        elif _header(ui)==handle:
+        elif _header(ui)==handle and getattr(self,'thumbnail_reopen',None)!=handle:
             return pair
+        force_profile=getattr(self,'thumbnail_reopen',None)==handle
+        if force_profile:self.thumbnail_reopen=None
         # The normal Android public App Link/VIEW intent avoids a layout-
         # specific search path. It cannot authorize a relationship: only a
         # newly observed exact TikTok profile and native control can do that.
-        if (ui['package'] in PACKAGES and (handle not in self.link_attempts or handle in self.verified_links)
+        if (ui['package'] in PACKAGES and (force_profile or handle not in self.link_attempts or handle in self.verified_links)
                 and ui.get('internet')):
             self.link_attempts.add(handle)
             try:
@@ -3733,12 +3740,42 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             out=io.BytesIO();image.crop((x1,y1,x2,y2)).convert('RGB').save(out,format='JPEG')
         return out.getvalue()
 
-    def _thumbnail_item(self,page,node,opened,key):
+    def _thumbnail_item(self,page,node,opened,key,handle,section):
         # One immediate native player observation supplies title/caption,
         # hashtags and displayed credit. No playback loop, download, audio
         # capture, comment traversal, or video-content reconstruction.
         self._study_operation('reading post thumbnail and caption')
-        profile,frame=self._wait(opened,_movie)
+        attempted=set()
+        while True:
+            self.check();profile,frame=opened;_guard(profile)
+            if _movie(profile):break
+            if _header(profile)==handle:
+                # A delivered tap may leave the same profile surface.
+                # Observe a genuinely newer frame before any new read-only
+                # navigation. Never assert the prior tap did not start.
+                fresh=self._read(newer=True);ui,image=fresh
+                if _movie(ui):opened=fresh;continue
+                if _header(ui)==handle:
+                    top=self._section_top(ui,section,handle)
+                    if top is not None:
+                        covers={};rows=_tiles(ui,image,section,verified_top=top,covers=covers)
+                        resolver=getattr(self,'cover_identities',None)
+                        if resolver:rows=resolver.resolve(ui,rows,covers)
+                        measured=_one(n for k,n,_ in rows if k==key)
+                        if measured:
+                            signature=(ui.get('view'),ui.get('surface'),key,tuple(measured.get('bounds') or ()))
+                            if signature not in attempted:
+                                attempted.add(signature);page,node=fresh,measured
+                                opened=self._tap_readonly_profile(fresh,handle,section,measured,key=key)
+                                continue
+                    # The profile is actual, but the native grid/target is
+                    # no longer measured or the same delivered tap yielded
+                    # no new destination. Reopen its exact app link, not
+                    # the stale coordinates or an unrelated video.
+                    self.thumbnail_reopen=handle
+                    raise ThumbnailRouteReobserve('Delivered thumbnail tap remained on the profile; reobserve exact grid')
+                opened=fresh;continue
+            opened=self._read(newer=True)
         identity,text=_movie(profile)
         thumbnail=self._thumbnail(page,node)
         observed=_keyframe_text_observations([(0,frame)],{},self.check,preserve_spelling=True)
@@ -3885,7 +3922,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         # differs. Producer deduplicates exact known keys.
                         item=self._followed_profile_item(profile,frame,_hash(actual),actual)
                 elif section in ('likes','reposts'):
-                    profile,item=self._thumbnail_item(page,node,opened,key)
+                    profile,item=self._thumbnail_item(page,node,opened,key,handle,section)
                 else:
                     pending=getattr(self.service,'tiktok_study_pending_capture',None)
                     if pending is None:
@@ -3903,6 +3940,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     if section=='posts':
                         profile,item['commentFrames']=self._public_creator_comments(profile,handle)
                         pending.pop(capture_key,None)
+            except ThumbnailRouteReobserve:
+                raise
             except StudyUnavailable as exc:
                 # A transient failure opening or observing an earlier
                 # visible item is not permission to silently jump to a later
