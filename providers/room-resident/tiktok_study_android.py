@@ -469,7 +469,7 @@ class _ThumbnailSlots:
         self.scope=list(scope)
         self.path=pathlib.Path(data)/'tiktok-study-thumbnail-slots'/(_hash(*map(str,scope))+'.json')
         self.rows=[];self.sources={};self.variation=float(variation);self.last=None
-        self.bound=False;self.current=[];self.last_ui=None;self.layout=None;self.gap=False
+        self.bound=False;self.current=[];self.last_ui=None;self.layout=None;self.gap=False;self.seeking=False
         if self.path.exists():
             prior=json.loads(self.path.read_text())
             if prior['scope']!=self.scope:raise ValueError('Thumbnail crawl scope mismatch')
@@ -545,6 +545,56 @@ class _ThumbnailSlots:
                     extrema=cell.getextrema();blanks.append(all(a==b for a,b in extrema))
             if blanks and all(blanks):result.append(g)
         return result
+    def visual_rows(self,ui,frame,rows,covers,known):
+        """Measure already anchored missing rows from actual paired pixels.
+
+        Native accessibility can omit a full visible row. Only a complete
+        measured layout and the unique ordered, previously observed row
+        anchor may supply these read-only tile bounds.
+        """
+        if not frame or not self.layout:return rows
+        region=_study_list_region(ui)
+        if not region or 'grid' not in str(region.get('label','')).casefold():return rows
+        columns=self.layout['columns'];height=min(self.layout['height']);top,bottom=region['bounds'][1],region['bounds'][3]
+        missing=[r for r in self.rows if len(r['keys'])==len(columns) and any(k not in known for k in r['keys'])]
+        if not missing:return rows
+        native=self._complete_groups(self._groups(rows,covers),frame,False)
+        missing=[r for r in missing if not any(len(r['covers'])==len(g) and all(_cover_distance(bytes.fromhex(a),bytes.fromhex(b[3]))<=self.variation for a,b in zip(r['covers'],g)) for g in native)]
+        if not missing:return rows
+        with Image.open(io.BytesIO(frame)) as image:
+            matches={i:[] for i in range(len(missing))}
+            # Search the measured tile height within the actual native grid,
+            # not a fixed screen location. The whole row must match.
+            for y in range(top,bottom-height+1):
+                boxes=[[l,y,r,y+height] for l,r in columns]
+                actual=[_cover_descriptor(image,b) for b in boxes]
+                for i,row in enumerate(missing):
+                    ds=[_cover_distance(a,bytes.fromhex(b)) for a,b in zip(actual,row['covers'])]
+                    if all(d<=self.variation for d in ds):matches[i].append((sum(ds)/len(ds),y,boxes,actual))
+            selected=[]
+            for i,found in matches.items():
+                if not found:continue
+                found.sort(key=lambda x:x[:2]);best=found[0]
+                # Nearby vertical samples are the same actual row. Another
+                # independently visible matching row would be ambiguous.
+                if any(abs(other[1]-best[1])>=height and other[0]<=best[0] for other in found[1:]):continue
+                if any(abs(other[1]-best[1])<height for other in selected):continue
+                selected.append(best)
+            for _,y,boxes,actual in selected:
+                # Replace incomplete accessibility fragments only within
+                # this independently measured full row.
+                rows=[(k,n,f) for k,n,f in rows if not (y<=n.get('y',-1)<y+height)]
+                binding=dict(boxes=boxes,covers=[a.hex() for a in actual],variation=self.variation)
+                for col,(box,cover) in enumerate(zip(boxes,actual)):
+                    x1,y1,x2,y2=box
+                    node=dict(bounds=box,x=(x1+x2)//2,y=(y1+y2)//2,editable=False,clickable=False,
+                              _visualGridRow=binding,_visualColumn=col)
+                    covers[id(node)]=cover
+                    rows.append((_hash('visual-thumbnail',cover.hex()),node,None))
+        return sorted(rows,key=lambda x:(x[1]['y'],x[1]['x']))
+    def earlier_missing(self,known):
+        if not self.current:return None
+        return next((pos for pos,row in enumerate(self.rows[:self.current[0]]) if any(k not in known for k in row['keys'])),None)
     def resolve(self,ui,rows,covers,*,top=False,extend=True,receipt=None,frame=None,terminal=False):
         groups=self._complete_groups(self._groups(rows,covers),frame,terminal)
         if not groups:return [(None,n,f) for _,n,f in rows]
@@ -949,6 +999,24 @@ def _readonly_profile_point(ui,frame,binding):
     if not isinstance(binding,dict) or not frame:return None
     section=binding.get('section');handle=binding.get('handle')
     if section not in TABS or not re.fullmatch(HANDLE,handle or ''):return None
+    if binding.get('kind')=='visual-grid-tile':
+        if section not in ('likes','reposts') or not _eligible(ui) or _header(ui) not in (None,handle):return None
+        top=_visual_reposts_top(ui,frame,handle,binding.get('visualReposts')) if section=='reposts' else None
+        if top is None and not _active(ui,section):return None
+        region=_study_list_region(ui);row=binding.get('row') or {};boxes=row.get('boxes');refs=row.get('covers')
+        col=binding.get('column')
+        if not region or 'grid' not in str(region.get('label','')).casefold() or not isinstance(boxes,list) or not isinstance(refs,list) or len(boxes)!=len(refs) or type(col) is not int or not 0<=col<len(boxes):return None
+        l,t,r,b=region['bounds']
+        if any(not (len(box)==4 and l<=box[0]<box[2]<=r and t<=box[1]<box[3]<=b) for box in boxes):return None
+        with Image.open(io.BytesIO(frame)) as image:
+            for box,ref in zip(boxes,refs):
+                if _cover_distance(_cover_descriptor(image,box),bytes.fromhex(ref))>row.get('variation',0.):return None
+        box=boxes[col];node=dict(x=(box[0]+box[2])//2,y=(box[1]+box[3])//2)
+        data=dict(x=node['x'],y=node['y'])
+        import phone_control as android
+        hit=android.control(ui,'tap',data)
+        if hit and _label(hit) in ('follow','follow back','unfollow','like','share','send','post','repost','message','remove','requested','friends','following'):return None
+        return data if android.resident_effect_safe(ui,'tap',data) else None
     if binding.get('kind')=='visual-tab':
         if section not in ('posts','reposts') or _header(ui)!=handle or not _eligible(ui):return None
         evidence=binding.get('visualPosts') if section=='posts' else binding.get('visualReposts')
@@ -2421,6 +2489,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 if slots_active and slots or edge=='top' and actions.intersection(('up','backward')) or edge=='bottom' and actions.intersection(('forward','down')):
                     covers.pop(ident,None)
             if slots_active and slots:
+                rows=slots.visual_rows(ui,frame,rows,covers,known)
                 return slots.resolve(ui,rows,covers,top=slots_top,receipt=getattr(self,'last_navigation_receipt',None),frame=frame,terminal=slots_terminal)
             resolver=getattr(self,'cover_identities',None)
             return resolver.resolve(ui,rows,covers) if resolver else rows
@@ -2453,7 +2522,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 bounds=region.get('bounds')
                 heights=[n['bounds'][3]-n['bounds'][1] for k,n,_ in rows if k and n.get('bounds') and bounds and bounds[1]<=n['bounds'][1]<n['bounds'][3]<=bounds[3]]
                 if heights:tile_floor=max(heights)
-            if slots and slots.gap and slots.layout:
+            if slots and (slots.gap or slots.seeking) and slots.layout:
                 # Shorten an overlapping gesture when actual native rows
                 # omitted a complete physical row; retain the last anchor.
                 measured_half=max(1,min(slots.layout['height'])//2)
@@ -2508,7 +2577,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         if slots and slots.rows:
             slots_active=True
             _,resume_rows=observed(pair)
-            resume=any(k for k,_,_ in resume_rows) and slots.can_resume(known)
+            resume=any(k for k,_,_ in resume_rows)
             slots_active=resume
         else:resume=False
         while not resume:
@@ -2556,6 +2625,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if any(re.fullmatch(EMPTY[actual], v) for v in names):
                 return
             keys = [row[0] for row in rows if row[0]]
+            if slots and keys and slots.earlier_missing(set(known)|seen) is not None:
+                # A genuine later checkpoint is useful: seek the earlier
+                # unresolved slot rather than restarting the entire grid.
+                slots.seeking=True
+                try:pair,_=advance(pair,rows,reverse=True,limit=max(1,min(slots.layout['height'])//2))
+                finally:slots.seeking=False
+                continue
             if not keys:
                 if slots:raise ThumbnailRouteReobserve('Ordered thumbnail viewport needs measured overlap')
                 raise StudyUnavailable('No identifiable list entries or explicit empty marker')
@@ -3979,6 +4055,12 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
 
     def _tap_readonly_profile(self,pair,handle,section,node,*,key=None):
         ui,frame=pair
+        if node.get('_visualGridRow'):
+            box=node['bounds'];l,t,r,b=box
+            binding=dict(kind='visual-grid-tile',handle=handle,section=section,row=node['_visualGridRow'],column=node['_visualColumn'],visualReposts=self.visual_reposts)
+            data=_readonly_profile_point(ui,frame,binding)
+            if not data:raise NavigationReobserve('Measured visual grid row changed; reobserve')
+            return self._send(ui,'tap',readonly_navigation=binding,visual_boxes=[dict(x1=l/1000,y1=t/1000,x2=r/1000,y2=b/1000)],**data)
         # Prefer the existing named-control route. A proven tab or keyed
         # visible tile may have no unambiguous native clickable center.
         # The visually verified default Posts tab has no native selected-tab
@@ -4132,6 +4214,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         if slots:
                             region=_study_list_region(ui)
                             for ident in _clipped_tiles(rows,region):covers.pop(ident,None)
+                            rows=slots.visual_rows(ui,image,rows,covers,slots.keys()-{key})
                             rows=slots.resolve(ui,rows,covers,extend=False,receipt=getattr(self,'last_navigation_receipt',None),frame=image,terminal=True)
                         elif resolver:rows=resolver.resolve(ui,rows,covers)
                         measured=_one(n for k,n,_ in rows if k==key)
