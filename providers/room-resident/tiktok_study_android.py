@@ -469,7 +469,7 @@ class _ThumbnailSlots:
         self.scope=list(scope)
         self.path=pathlib.Path(data)/'tiktok-study-thumbnail-slots'/(_hash(*map(str,scope))+'.json')
         self.rows=[];self.sources={};self.variation=float(variation);self.last=None
-        self.bound=False;self.current=[];self.last_ui=None;self.layout=None
+        self.bound=False;self.current=[];self.last_ui=None;self.layout=None;self.gap=False
         if self.path.exists():
             prior=json.loads(self.path.read_text())
             if prior['scope']!=self.scope:raise ValueError('Thumbnail crawl scope mismatch')
@@ -548,6 +548,33 @@ class _ThumbnailSlots:
     def resolve(self,ui,rows,covers,*,top=False,extend=True,receipt=None,frame=None,terminal=False):
         groups=self._complete_groups(self._groups(rows,covers),frame,terminal)
         if not groups:return [(None,n,f) for _,n,f in rows]
+        # A missing native row may still occupy real visible grid space.
+        # Never treat two separated measured rows as adjacent merely because
+        # the accessibility hierarchy omitted the tiles between them.
+        runs=[]
+        height=min(self.layout['height'])
+        for group in groups:
+            if not runs:runs.append([group]);continue
+            prev=runs[-1][-1]
+            gap=min(e[2]['bounds'][1] for e in group)-max(e[2]['bounds'][3] for e in prev)
+            if gap>=height:runs.append([group])
+            else:runs[-1].append(group)
+        self.gap=len(runs)>1
+        if top:groups=runs[0]
+        elif len(runs)>1:
+            # Only a run sharing an actual durable row can extend coverage.
+            # Prefer the strongest contiguous match, never splice two runs.
+            matches=[]
+            for run in runs:
+                for start in range(len(self.rows)):
+                    common=min(len(run),len(self.rows)-start)
+                    if not common:continue
+                    ds=[self._distance(self.rows[start+j]['covers'],run[j]) for j in range(common)]
+                    if all(d<=self.variation for d in ds):matches.append((common,sum(ds)/common,run))
+            if not matches:return [(None,n,f) for _,n,f in rows]
+            matches.sort(key=lambda x:(-x[0],x[1]))
+            if len(matches)>1 and matches[0][:2]==matches[1][:2] and matches[0][2] is not matches[1][2]:return [(None,n,f) for _,n,f in rows]
+            groups=matches[0][2]
         shape=tuple(tuple(tuple(e[2]['bounds']) for e in g) for g in groups)
         same=self.last and self.last[0]==shape and self.last[1]==(receipt,(ui.get('focusWindow') or {}).get('windowId'))
         if same and len(self.last[2])==len(groups):
@@ -2426,6 +2453,12 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 bounds=region.get('bounds')
                 heights=[n['bounds'][3]-n['bounds'][1] for k,n,_ in rows if k and n.get('bounds') and bounds and bounds[1]<=n['bounds'][1]<n['bounds'][3]<=bounds[3]]
                 if heights:tile_floor=max(heights)
+            if slots and slots.gap and slots.layout:
+                # Shorten an overlapping gesture when actual native rows
+                # omitted a complete physical row; retain the last anchor.
+                measured_half=max(1,min(slots.layout['height'])//2)
+                limit=measured_half if limit is None else min(limit,measured_half)
+                tile_floor=None
             x,y,step=_study_scroll_step(region,top,rows,limit,row_pitch=pitch,forward=not reverse,thumbnail_floor=tile_floor)
             half=step//2
             start,end=(y-half,y+step-half) if reverse else (y+step-half,y-half)
