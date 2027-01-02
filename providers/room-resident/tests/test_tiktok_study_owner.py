@@ -219,3 +219,42 @@ class OwnerProfiles(unittest.TestCase):
             self.w.db.execute("UPDATE vault_notes SET archived=1 WHERE id=?", (source["id"],))
         self.assertFalse(self.request("detail", "chosen", displayTicket=ticket)["answerCurrent"])
         self.assertIn("error", self.request("result", "chosen", ticket=ticket))
+
+    def test_discussions_isolate_context_across_switching_and_restart(self):
+        self.request("add","chosen")
+        self.night().sweep(Android())
+        a=self.request("thread-new","chosen")["thread"]["id"]
+        b=self.request("thread-new","chosen")["thread"]["id"]
+        first=threading.Event();release=threading.Event();seen=[]
+        def answer(service,name,question,check,history=()):
+            seen.append((question,list(history)))
+            if question=="First discussion":
+                first.set();release.wait(3)
+            return dict(answer="Answer to "+question,sources=[])
+        def done(thread):
+            deadline=time.monotonic()+3
+            while time.monotonic()<deadline:
+                turns=self.request("thread-detail","chosen",thread=thread)["thread"]["turns"]
+                if turns and all(t["status"]!="pending" for t in turns):return turns
+                time.sleep(.01)
+            self.fail("Discussion did not finish")
+        with patch("tiktok_study_questions.answer",answer):
+            t=self.request("ask","chosen",thread=a,question="First discussion")
+            try:
+                self.assertTrue(first.wait(2))
+                self.request("ask","chosen",thread=b,question="Second discussion")
+                self.request("ask","chosen",thread=a,question="Follow-up")
+                self.assertEqual(2,len(self.request("thread-list","chosen")["threads"]))
+                self.assertEqual(1,len(self.request("thread-detail","chosen",thread=b)["thread"]["turns"]))
+                self.assertIn("error",self.request("thread-detail","other",thread=a))
+                self.assertEqual(t,self.request("result","chosen",ticket=t["ticket"]))
+            finally:release.set()
+            self.assertEqual(["First discussion","Follow-up"],[x["question"] for x in done(a)])
+            self.assertEqual(["Second discussion"],[x["question"] for x in done(b)])
+        self.assertEqual(seen,[("First discussion",[]),("Second discussion",[]),
+            ("Follow-up",[dict(question="First discussion",answer="Answer to First discussion",sources=[])])])
+        self.request("thread-save","chosen",thread=a,title="My saved discussion")
+        self.http.shutdown();self.s.stop.set();self.w.db.close();self.start()
+        self.assertEqual(self.request("thread-detail","chosen",thread=a)["thread"]["title"],"My saved discussion")
+        self.assertEqual(len(self.request("thread-detail","chosen",thread=a)["thread"]["turns"]),2)
+        self.assertEqual(len(self.request("thread-detail","chosen",thread=b)["thread"]["turns"]),1)

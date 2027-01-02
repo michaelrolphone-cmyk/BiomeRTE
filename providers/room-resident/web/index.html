@@ -521,9 +521,19 @@
           <p id="profiles-summary"></p>
         </details>
       </div>
+      <div class="profiles-row">
+        <label for="profiles-thread">Discussion</label>
+        <select id="profiles-thread" aria-label="Saved profile discussions"></select>
+        <button id="profiles-thread-new" type="button">New discussion</button>
+      </div>
+      <div class="profiles-row">
+        <input id="profiles-thread-title" placeholder="Discussion title" aria-label="Discussion title">
+        <button id="profiles-thread-save" type="button">Save title</button>
+      </div>
+      <div id="profiles-history" aria-label="Discussion history"></div>
       <form id="profiles-ask">
         <label id="profiles-prompt" for="profiles-question">Ask Qwen</label>
-        <textarea id="profiles-question" rows="3" maxlength="2000" placeholder="What interests show up in their posts and reposts?" required></textarea>
+        <textarea id="profiles-question" rows="3" placeholder="What interests show up in their posts and reposts?" required></textarea>
         <div class="profiles-row">
           <small id="profiles-context"></small>
           <button id="profiles-send" type="submit" disabled>Ask Qwen</button>

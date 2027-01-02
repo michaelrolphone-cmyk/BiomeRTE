@@ -5,7 +5,7 @@ import tiktok_study_notes as notes
 
 
 GUIDE = notes.RULES + """
-Answer the owner's question about the selected account using the relevant saved observations. Include useful concrete details, and link the original notes that support the answer. Distinguish content by Posts, Likes, Reposts and Following. """
+Answer the owner's question about the selected account using the relevant saved observations. Continue the selected conversation: resolve follow-up references using its prior exchanges. Earlier answers are conversation context, not additional source observations. Include useful concrete details, and link the original notes that support the answer. Distinguish content by Posts, Likes, Reposts and Following. """
 FACTS = """SELECT i.note,i.section,i.item,n.body
            FROM tiktok_study_items i
            JOIN vault_notes n ON n.id=i.note
@@ -31,7 +31,7 @@ def _select(world,handle,question,check):
     return coverage,rows
 
 
-def answer(service, handle, question, check):
+def answer(service, handle, question, check, history=()):
     """Return one answer with the exact notebook excerpts Qwen could cite."""
     if not isinstance(question, str) or not question.strip():
         raise ValueError("Enter a question about this profile.")
@@ -48,6 +48,7 @@ def answer(service, handle, question, check):
         return notes._citation(dict(text=response["answer"],sources=response["sources"]),allowed)
     def visit(rows):
         data=dict(handle=handle,question=question.strip(),coverage=coverage,notes=rows)
+        if history:data["conversation"]=history
         allowed={i for r in rows for i in ([r["id"]] if "id" in r else r["sources"])}
         try:return ask(data,allowed)
         except (notes._TooLarge,brain.TruncatedResponse):
@@ -57,7 +58,7 @@ def answer(service, handle, question, check):
             # If the combined answers cannot fit, preserve both actual answers
             # rather than discard a subset of the owner's evidence.
             combined=[dict(answer=x["text"],sources=x["sources"]) for x in (left,right)]
-            try:return ask(dict(handle=handle,question=question.strip(),coverage=coverage,partialAnswers=combined),allowed)
+            try:return ask(dict(handle=handle,question=question.strip(),coverage=coverage,partialAnswers=combined,**({"conversation":history} if history else {})),allowed)
             except (notes._TooLarge,brain.TruncatedResponse):
                 return dict(text="\n\n".join(x["text"] for x in (left,right) if x["text"]),sources=list(dict.fromkeys(left["sources"]+right["sources"])))
     claim=visit(list(excerpts.values()))

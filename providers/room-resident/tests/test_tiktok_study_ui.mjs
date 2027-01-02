@@ -18,7 +18,7 @@ function detail(row){
 function harness(initial=[account('@first'),account('@second')]){
   const nodes=new Map(),calls=[],timers=new Map();
   const node=name=>({name,dataset:{},textContent:'',value:'',children:[],hidden:false,disabled:false,
-    replaceChildren(...children){this.children=children},append(...items){this.children.push(...items)}});
+    replaceChildren(...children){this.children=children},append(...items){this.children.push(...items)},after(){}});
   const $=id=>{
     if(!nodes.has(id)){
       const tag=html.match(new RegExp('<[^>]* id="'+id.slice(1)+'"[^>]*>'))?.[0];
@@ -27,7 +27,7 @@ function harness(initial=[account('@first'),account('@second')]){
     }
     return nodes.get(id);
   };
-  const fixture={accounts:initial,overrides:{}};
+  const fixture={accounts:initial,overrides:{},threads:new Map(),next:0};
   const api=async(path,opts)=>{
     assert.equal(path,'/api/memory');
     assert.equal(opts.method,'POST');
@@ -40,14 +40,22 @@ function harness(initial=[account('@first'),account('@second')]){
       if(action==='detail')return detail(fixture.accounts.find(row=>row.handle===handle));
       if(action==='add')fixture.accounts.push(account('@'+handle.replace(/^@/,'').toLowerCase(),true,0));
       if(action==='remove')fixture.accounts.find(a=>a.handle===handle).requested=false;
-      if(action==='ask')return {status:'pending',handle,ticket:handle+'-ticket'};
-      if(action==='result')return {status:'complete',handle,ticket,answer:'Notes for '+handle,
-        sources:[{section:'posts',id:45,text:'<img onerror=unsafe()> observed'}]};
+      if(action==='thread-list')return {handle,threads:[...fixture.threads.values()].filter(t=>t.handle===handle).map(t=>({...t,pending:t.turns.filter(x=>x.status==='pending').length}))};
+      if(action==='thread-new'){
+        const id='thread-'+(++fixture.next),thread={id,title:'New discussion',handle,turns:[]};fixture.threads.set(id,thread);return {handle,thread:structuredClone(thread)};
+      }
+      if(action==='thread-detail')return {handle,thread:structuredClone(fixture.threads.get(payload.thread))};
+      if(action==='thread-save'){const thread=fixture.threads.get(payload.thread);thread.title=payload.title;return {handle,thread:structuredClone(thread)}}
+      if(action==='ask'){
+        const thread=fixture.threads.get(payload.thread);
+        thread.turns.push({ticket,question:payload.question,status:'pending'});
+        return {status:'pending',handle,ticket,thread:payload.thread};
+      }
       return {accounts:fixture.accounts};
     };
     return {json};
   };
-  const panel=create($,{createElement:node},function Option(label,value){this.value=value;this.text=label},
+  const panel=create($,{createElement:node,createTextNode:text=>({textContent:text})},function Option(label,value){this.value=value;this.text=label},
     (fn,delay)=>{const id=Symbol();timers.set(id,{fn,delay});return id},id=>timers.delete(id))(api);
   const tick=async delay=>{
     const [id,job]=[...timers].find(([_,value])=>value.delay===delay)||[];
@@ -75,7 +83,7 @@ test('owner tab loads only on activation and empty queue can accept a username',
   assert.equal(calls[1].handle,'New_Name');
   assert.equal($('#profiles-account').value,'@new_name');
   assert.equal($('#profiles-remove').hidden,false);
-  assert.match($('#profiles-counts').children[1].children[1].textContent,/private/);
+  assert.match($('#profiles-counts').children.find(c=>c.children[0].textContent.startsWith('Likes')).children[1].textContent,/private/);
   h.draft('A question before indexing');
   await h.ask();
   assert.equal($('#profiles-send').disabled,true);
@@ -87,108 +95,64 @@ test('owner tab loads only on activation and empty queue can accept a username',
   assert.equal(h.timers.size,0);
 });
 
-test('status refresh keeps drafts, followed profiles and account answers isolated',async()=>{
+test('multiple discussions preserve draft, independent pending status, and complete history',async()=>{
   const h=harness(),{$,panel}=h;
   await panel.setActive(true);
-  h.draft('What is their hobby?');
-  $('#profiles-username').value='typing';
-  await h.tick(20000);
-  assert.equal($('#profiles-question').value,'What is their hobby?');
-  assert.equal($('#profiles-username').value,'typing');
-  await h.select('@second');
-  assert.equal($('#profiles-question').value,'');
-  h.draft('What did they make?');
-  await h.ask();
-  assert.equal(h.calls.at(-2).handle,'@second');
-  assert.equal(h.calls.at(-2).question,'What did they make?');
-  assert.deepEqual(h.calls.at(-1),{operation:'tiktok-study',action:'result',handle:'@second',ticket:'@second-ticket'});
-  assert.equal($('#profiles-answer').textContent,'Notes for @second');
-  const evidence=$('#profiles-sources').children[0];
-  assert.equal(evidence.children[0].textContent,'Posts · Note 45');
-  assert.equal(evidence.children[1].textContent,'<img onerror=unsafe()> observed');
-  assert.doesNotMatch(body,/innerHTML/);
-  await h.select('@first');
-  assert.equal($('#profiles-question').value,'What is their hobby?');
-  assert.equal($('#profiles-answer').textContent,'');
-  assert.equal($('#profiles-sources').children.length,0);
-  await h.select('@second');
-  assert.equal($('#profiles-answer').textContent,'Notes for @second');
-});
-
-test('a late Qwen reply or profile read cannot appear under the next handle',async()=>{
-  const h=harness(),{$}=h;
-  await h.panel.setActive(true);
-  let finish,respond;
-  h.overrides.result=({handle,ticket})=>new Promise(resolve=>{
-    respond=()=>resolve({handle,ticket,status:'complete',answer:'First account only'});
-  });
   h.draft('First question');
-  const asking=h.ask();
-  await next();
-  h.overrides.detail=({handle})=>handle==='@first'?
-    new Promise(resolve=>{finish=()=>resolve(detail(account(handle)))}):detail(account(handle));
-  const reading=$('#profiles-refresh').onclick();
-  await next();
+  await h.ask();
+  const first=$('#profiles-thread').value;
+  assert.ok(first);
+  assert.equal($('#profiles-history').children[0].children[0].textContent,'First question');
+  h.draft('Unsent first followup');
+  await $('#profiles-thread-new').onclick();
+  const second=$('#profiles-thread').value;
+  assert.notEqual(second,first);
+  h.draft('Second question');await h.ask();
+  assert.equal(h.threads.get(first).turns[0].status,'pending');
+  assert.equal(h.threads.get(second).turns[0].question,'Second question');
+  h.threads.get(first).turns[0]={...h.threads.get(first).turns[0],status:'complete',answer:'First answer',
+    sources:[{section:'posts',id:45,text:'<img onerror=unsafe()> observed'}]};
+  $('#profiles-thread').value=first;await $('#profiles-thread').onchange();
+  assert.equal($('#profiles-question').value,'Unsent first followup');
+  assert.equal($('#profiles-history').children[0].children[1].textContent,'First answer');
+  assert.equal($('#profiles-history').children[0].children[2].children[0].children[1].textContent,'<img onerror=unsafe()> observed');
+  assert.doesNotMatch(body,/innerHTML/);
+  await h.ask();
+  assert.equal(h.threads.get(first).turns.length,2);
+  $('#profiles-thread-title').value='Saved first';
+  $('#profiles-thread-title').oninput();await $('#profiles-thread-save').onclick();
+  assert.equal(h.threads.get(first).title,'Saved first');
   await h.select('@second');
-  finish();respond();
-  await Promise.all([asking,reading]);
-  assert.equal($('#profiles-account').value,'@second');
-  assert.equal($('#profiles-summary').textContent,'Summary of @second');
-  assert.equal($('#profiles-answer').textContent,'');
-  assert.equal($('#profiles-question').value,'');
+  assert.equal($('#profiles-history').children.length,0);
+  await h.select('@first');
+  assert.equal($('#profiles-thread').value,first);
+  assert.equal($('#profiles-history').children.length,2);
+  panel.setActive(false);assert.equal(h.timers.size,0);
 });
 
-test('pending requests resume by ticket and preserve a newly typed question',async()=>{
-  const h=harness(),{$}=h;
-  await h.panel.setActive(true);
-  h.overrides.result=({handle,ticket})=>({handle,ticket,status:'pending'});
-  h.draft('Question one');
-  await h.ask();
-  h.draft('Question two');
-  await h.ask();
-  await h.tick(1500);
-  h.panel.setActive(false);
-  assert.equal(h.timers.size,0);
-  h.overrides.result=()=>{throw Error('offline')};
-  await h.panel.setActive(true);
-  assert.match($('#profiles-reply-state').textContent,/reconnect/);
-  delete h.overrides.result;
-  await h.tick(5000);
-  assert.equal($('#profiles-question').value,'Question two');
-  assert.equal($('#profiles-send').disabled,false);
-  assert.equal(h.calls.filter(c=>c.action==='ask').length,1);
-  assert.equal($('#profiles-answer').textContent,'Notes for @first');
+test('late response after thread switch never appears in another discussion',async()=>{
+  const h=harness(),{$}=h;await h.panel.setActive(true);
+  await $('#profiles-thread-new').onclick();const first=$('#profiles-thread').value;
+  await $('#profiles-thread-new').onclick();const second=$('#profiles-thread').value;
+  let resolve;
+  h.overrides['thread-detail']=({handle,thread})=>thread===first?new Promise(r=>resolve=()=>r({handle,thread:{id:first,title:'First',turns:[{question:'Earlier',status:'complete',answer:'First only'}]}})):({handle,thread:structuredClone(h.threads.get(thread))});
+  $('#profiles-thread').value=first;const pending=$('#profiles-thread').onchange();await next();
+  $('#profiles-thread').value=second;await $('#profiles-thread').onchange();
+  resolve();await pending;
+  assert.equal($('#profiles-thread').value,second);
+  assert.equal($('#profiles-history').children.length,0);
 });
 
-test('server rejection retains the username or question and leaves controls usable',async()=>{
-  const h=harness(),{$}=h;
-  await h.panel.setActive(true);
+test('server rejection retains the owner draft',async()=>{
+  const h=harness(),{$}=h;await h.panel.setActive(true);
   h.overrides.add=()=>({error:'Invalid username'});
-  $('#profiles-username').value='Bad username';
-  await $('#profiles-add').onsubmit(submit);
+  $('#profiles-username').value='Bad username';await $('#profiles-add').onsubmit(submit);
   assert.equal($('#profiles-feedback').textContent,'Invalid username');
   assert.equal($('#profiles-username').value,'Bad username');
-  assert.equal($('#profiles-queue').disabled,false);
-  h.overrides.result=()=>({error:'No observations available.'});
-  h.draft('Can you describe the video?');
-  await h.ask();
+  await $('#profiles-thread-new').onclick();
+  h.overrides.ask=()=>({error:'No observations available.'});
+  h.draft('Can you describe the video?');await h.ask();
   assert.equal($('#profiles-reply-state').textContent,'No observations available.');
   assert.equal($('#profiles-question').value,'Can you describe the video?');
   assert.equal($('#profiles-send').disabled,false);
-});
-
-test('a refresh invalidates a displayed answer after evidence changes',async()=>{
-  const h=harness(),{$}=h;
-  await h.panel.setActive(true);
-  h.draft('What was shown?');
-  await h.ask();
-  h.overrides.detail=({handle,displayTicket})=>{
-    assert.equal(displayTicket,'@first-ticket');
-    return {...detail(account(handle)),answerCurrent:false};
-  };
-  await h.tick(20000);
-  assert.equal($('#profiles-reply').hidden,true);
-  assert.equal($('#profiles-sources').children.length,0);
-  assert.equal($('#profiles-question').value,'What was shown?');
-  assert.match($('#profiles-reply-state').textContent,/cited note changed/);
 });

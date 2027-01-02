@@ -584,6 +584,12 @@ class Resident(LiveView):
         self.rig='waiting'
         self.cycle=None
         resident_sleep.configure(self)
+        # Owner profile discussions are independent of resident sleep/goals.
+        # Restore pending owner requests when the service itself restarts.
+        import tiktok_study_owner
+        with self.world.lock:
+            self.tiktok_replies=tiktok_study_owner.Replies(self)
+
     def sense_ready(self):
         if not self.sensing:return
         w=self.world

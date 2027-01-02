@@ -1444,7 +1444,8 @@ function mountTikTokStudy(api){
     finally{bulkLocal.disabled=bulkEnable.disabled=false}
   }
   bulkLocal.onclick=()=>chooseBulk('burst-local');bulkEnable.onclick=()=>chooseBulk('burst-enable');
-  const chats=new Map();
+  const chats=new Map(),threadPicker=$('#profiles-thread'),threadTitle=$('#profiles-thread-title');
+  const newThread=$('#profiles-thread-new'),saveThread=$('#profiles-thread-save'),history=$('#profiles-history');
   let active=false,selected='',retained=0,revision=0,saving=false,refreshTimer,replyTimer;
 
   async function call(action,fields={}){
@@ -1454,80 +1455,137 @@ function mountTikTokStudy(api){
     if(data.error)throw Object.assign(new Error(data.error),{reported:true});
     return data;
   }
-  function chat(handle){
-    if(!chats.has(handle))chats.set(handle,{draft:''});
+  function accountChat(handle){
+    if(!chats.has(handle))chats.set(handle,{selected:'',threads:[],drafts:new Map(),titleDrafts:new Map(),turns:new Map(),reads:new Map(),error:''});
     return chats.get(handle);
   }
   function canAsk(){
-    send.disabled=!selected||!retained||!question.value.trim()||chat(selected).busy;
+    const q=accountChat(selected);
+    send.disabled=!selected||!retained||!question.value.trim()||q.submitting;
+    newThread.disabled=!selected||!!q.creating;
+    saveThread.disabled=!selected||!q.selected||!threadTitle.value.trim()||q.saving;
   }
-  function renderReply(){
-    const q=chat(selected),sources=$('#profiles-sources');
-    replyState.textContent=q.error||(q.busy?'Qwen is checking the saved notes for '+selected+'…':'');
-    $('#profiles-reply').hidden=!q.answer;
-    $('#profiles-asked').textContent=q.answer?q.asked:'';
-    $('#profiles-answer').textContent=q.answer||'';
-    sources.replaceChildren();
-    for(const note of q.sources||[]){
+  function draftFor(q,id=q.selected){return q.drafts.get(id)||''}
+  function renderSources(target,items){
+    target.replaceChildren();
+    for(const note of items||[]){
       const item=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('p');
       summary.textContent=(labels[note.section]||'Source')+' · Note '+note.id;
-      text.textContent=note.text;
-      item.append(summary,text);
-      sources.append(item);
+      text.textContent=note.text;item.append(summary,text);target.append(item);
     }
-    canAsk();
   }
-  // A result may arrive after a tab change. Keep it with the original handle
-  // and ticket, and only poll while that account is actually visible.
-  async function checkReply(handle){
-    const q=chats.get(handle);
-    if(!active||selected!==handle||!q?.ticket||q.polling)return;
-    const ticket=q.ticket;
-    q.polling=true;
-    try{
-      const result=await call('result',{handle,ticket});
-      if(result.handle!==handle||result.ticket!==ticket)throw Error('Mismatched response');
-      q.error='';
-      if(result.status==='complete'&&result.answer){
-        q.answer=result.answer;
-        q.sources=result.sources;
-        q.displayTicket=ticket;
-        q.ticket=null;q.busy=false;
-        if(q.draft.trim()===q.asked)q.draft='';
-      }else if(result.status!=='pending')throw Error('Invalid response');
-    }catch(e){
-      q.error=e.reported?e.message:'Waiting to reconnect for the answer…';
-      if(e.reported){q.ticket=null;q.busy=false}
-    }finally{
-      q.polling=false;
-      if(active&&selected===handle&&chats.get(handle)===q){
-        if(question.value!==q.draft)question.value=q.draft;
-        renderReply();
-        if(q.ticket)replyTimer=setTimeout(()=>checkReply(handle),q.error?5000:1500);
+  function renderReply(){
+    const q=accountChat(selected),thread=q.turns.get(q.selected),turns=thread?.turns||[];
+    const pending=turns.filter(t=>t.status==='pending').length;
+    replyState.textContent=q.error||(pending?pending+' question'+(pending===1?'':'s')+' queued or generating…':'');
+    const signature=JSON.stringify(turns);
+    if(history.dataset.signature!==signature){
+      history.replaceChildren();
+      for(const t of turns){
+        const article=document.createElement('article'),heading=document.createElement('h3'),text=document.createElement('p'),sources=document.createElement('div');
+        heading.textContent=t.question;
+        text.textContent=t.status==='pending'?'Waiting for Qwen…':t.error||t.answer||'';
+        article.append(heading,text,sources);renderSources(sources,t.sources);history.append(article);
       }
+      history.dataset.signature=signature;
+    }
+    // Keep the legacy answer element hidden: discussion history now contains
+    // every turn rather than overwriting the preceding answer.
+    $('#profiles-reply').hidden=true;
+    canAsk();
+  }
+  async function loadThread(handle,id){
+    const q=accountChat(handle);
+    if(!active||selected!==handle||q.selected!==id||!id)return;
+    clearTimeout(replyTimer);
+    const read=(q.reads.get(id)||0)+1;q.reads.set(id,read);
+    try{
+      const data=await call('thread-detail',{handle,thread:id});
+      if(data.handle!==handle||data.thread?.id!==id)throw Error('Mismatched discussion');
+      if(q.reads.get(id)!==read)return;
+      q.turns.set(id,data.thread);q.error='';
+      if(active&&selected===handle&&q.selected===id){
+        if(document.activeElement!==threadTitle)threadTitle.value=q.titleDrafts.get(id)??data.thread.title;
+        renderReply();
+        if(data.thread.turns.some(t=>t.status==='pending'))replyTimer=setTimeout(()=>loadThread(handle,id),1500);
+      }
+    }catch(e){
+      q.error=e.reported?e.message:'Waiting to reconnect to this discussion…';
+      if(active&&selected===handle&&q.selected===id){renderReply();replyTimer=setTimeout(()=>loadThread(handle,id),5000)}
     }
   }
-  question.oninput=()=>{
-    if(selected)chat(selected).draft=question.value;
-    canAsk();
-  };
-  $('#profiles-ask').onsubmit=async event=>{
-    event.preventDefault();
-    canAsk();
-    if(send.disabled)return;
-    const handle=selected,q=chat(handle);
-    Object.assign(q,{busy:true,asked:question.value.trim(),draft:question.value,error:'',answer:'',sources:[],displayTicket:null});
-    renderReply();
+  async function loadThreads(handle){
+    const q=accountChat(handle);
     try{
-      const response=await call('ask',{handle,question:q.asked});
-      if(response.handle!==handle||!response.ticket||response.status!=='pending')throw Error('Invalid receipt');
-      q.ticket=response.ticket;
-      await checkReply(handle);
+      const data=await call('thread-list',{handle});
+      if(!active||selected!==handle)return;
+      q.threads=data.threads||[];
+      const signature=JSON.stringify(q.threads.map(t=>[t.id,t.title,t.pending]));
+      if(threadPicker.dataset.signature!==signature){
+        threadPicker.replaceChildren(new Option('New discussion…',''),...q.threads.map(t=>new Option(t.title+(t.pending?' · pending':''),t.id)));
+        threadPicker.dataset.signature=signature;
+      }
+      if(!q.selected&&q.threads.length&&!q.creating)q.selected=q.threads[0].id;
+      threadPicker.value=q.selected;
+      const item=q.threads.find(t=>t.id===q.selected);
+      if(document.activeElement!==threadTitle)threadTitle.value=q.titleDrafts.get(q.selected)??item?.title??'';
+      question.value=draftFor(q);
+      renderReply();
+      await loadThread(handle,q.selected);
     }catch(e){
-      q.busy=false;
-      q.error=e.reported?e.message:'The request could not be confirmed. Your question is still here.';
-      if(selected===handle&&chats.get(handle)===q)renderReply();
+      if(active&&selected===handle){q.error=e.reported?e.message:'Could not load discussions.';renderReply()}
     }
+  }
+  threadPicker.onchange=()=>{
+    const q=accountChat(selected);q.drafts.set(q.selected,question.value);
+    q.selected=threadPicker.value;q.error='';
+    threadTitle.value=q.titleDrafts.get(q.selected)??q.threads.find(t=>t.id===q.selected)?.title??'';
+    question.value=draftFor(q);renderReply();return loadThread(selected,q.selected);
+  };
+  async function createDiscussion(handle){
+    const q=accountChat(handle);q.creating=true;canAsk();
+    try{
+      const data=await call('thread-new',{handle});
+      if(data.handle!==handle||!data.thread?.id)throw Error('Invalid discussion');
+      q.selected=data.thread.id;q.turns.set(q.selected,data.thread);
+      return q.selected;
+    }finally{q.creating=false}
+  }
+  newThread.onclick=async()=>{
+    const handle=selected,q=accountChat(handle);
+    if(!handle||q.creating)return;
+    q.drafts.set(q.selected,question.value);
+    try{await createDiscussion(handle);if(selected===handle)await loadThreads(handle)}
+    catch(e){q.error=e.reported?e.message:'Could not create discussion.';if(selected===handle)renderReply()}
+  };
+  threadTitle.oninput=()=>{const q=accountChat(selected);if(q.selected)q.titleDrafts.set(q.selected,threadTitle.value);canAsk()};
+  saveThread.onclick=async()=>{
+    const handle=selected,q=accountChat(handle),id=q.selected,title=threadTitle.value;
+    if(saveThread.disabled)return;
+    q.saving=true;canAsk();
+    try{const data=await call('thread-save',{handle,thread:id,title});q.turns.set(id,data.thread);q.titleDrafts.delete(id);if(selected===handle)await loadThreads(handle)}
+    catch(e){q.error=e.reported?e.message:'Could not save discussion title.'}
+    finally{q.saving=false;if(selected===handle)renderReply()}
+  };
+  question.oninput=()=>{if(selected)accountChat(selected).drafts.set(accountChat(selected).selected,question.value);canAsk()};
+  $('#profiles-ask').onsubmit=async event=>{
+    event.preventDefault();canAsk();if(send.disabled)return;
+    const handle=selected,q=accountChat(handle),asked=question.value.trim(),initial=q.selected;
+    q.submitting=true;q.error='';canAsk();
+    try{
+      const id=initial||await createDiscussion(handle);
+      // Retry a lost receipt with the same identifier and payload.
+      const key=id+'\n'+asked;
+      if(!q.requests)q.requests=new Map();
+      let ticket=q.requests.get(key);
+      if(!ticket){ticket=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');q.requests.set(key,ticket)}
+      const response=await call('ask',{handle,thread:id,question:asked,ticket});
+      if(response.handle!==handle||response.thread!==id||response.ticket!==ticket)throw Error('Invalid receipt');
+      q.requests.delete(key);
+      if(draftFor(q,initial).trim()===asked)q.drafts.set(initial,'');
+      if(active&&selected===handle&&q.selected===id){await loadThreads(handle)}
+    }catch(e){q.error=e.reported?e.message:'The request could not be confirmed. Your question is still here.'}
+    finally{q.submitting=false;if(active&&selected===handle)renderReply()}
   };
   function renderDetail(account){
     const counts=$('#profiles-counts');
@@ -1560,9 +1618,9 @@ function mountTikTokStudy(api){
       delete $('#profiles-counts').dataset.signature;
       $('#profiles-summary').textContent='';
       $('#profiles-overview').open=false;
-      question.value=handle?chat(handle).draft:'';
+      question.value=handle?draftFor(accountChat(handle)):'';
+      threadPicker.replaceChildren();threadTitle.value='';
       renderReply();
-      if(handle)void checkReply(handle);
     }
     $('#profiles-list').hidden=!handle;
     if(!handle)return;
@@ -1618,17 +1676,12 @@ function mountTikTokStudy(api){
         showList(data.accounts,action==='add'?added:selected);
       }
       if(!selected)return;
-      const q=chat(selected),displayTicket=q.displayTicket;
-      const account=await call('detail',{handle:selected,displayTicket});
+      const account=await call('detail',{handle:selected});
       if(version!==revision)return;
       if(account.handle!==selected)throw Error('Mismatched profile');
-      if(displayTicket&&displayTicket===q.displayTicket&&account.answerCurrent===false){
-        Object.assign(q,{displayTicket:null,answer:'',sources:[],error:'The answer expired or a cited note changed. Ask again for an updated answer.'});
-        if(!q.draft)question.value=q.draft=q.asked;
-        renderReply();
-      }
       select(account);
       renderDetail(account);
+      await loadThreads(account.handle);
       status.textContent='';
     }catch(e){
       if(version!==revision)return;
@@ -1668,7 +1721,7 @@ function mountTikTokStudy(api){
       clearTimeout(refreshTimer);clearTimeout(replyTimer);
       return;
     }
-    if(selected){question.value=chat(selected).draft;renderReply();void checkReply(selected)}
+    if(selected){question.value=draftFor(accountChat(selected));renderReply()}
     return load();
   }};
 }
