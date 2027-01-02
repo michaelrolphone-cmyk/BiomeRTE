@@ -3703,10 +3703,11 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             expected=expected_followed or _header(current)
             original_window=current.get('focusWindow') or {}
             unavailable=any(_label(n)=='account not found' for n in current['nodes'])
+            movie=_movie(current)
+            attempted={current.get('view')}
             while True:
                 try:return self._send(current,'back')
                 except NavigationReobserve:
-                    if section!='following':raise
                     fresh=self._read(newer=True)
                     ui,frame=fresh
                     if returned(ui) or _header(ui)==handle:
@@ -3714,6 +3715,14 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     window=ui.get('focusWindow') or {}
                     if ui['package'] not in PACKAGES or window!=original_window:
                         raise
+                    if section!='following':
+                        # A rejected Back never started. Rebind only a
+                        # genuinely new measured view of the same actual
+                        # opened player; do not discard the live grid
+                        # iterator or repeatedly submit identical proof.
+                        now_movie=_movie(ui)
+                        if not (movie and now_movie and now_movie[0]==movie[0]) or ui.get('view') in attempted:raise
+                        attempted.add(ui.get('view'));current=ui;continue
                     actual=_header(ui)
                     if not actual:actual,_=self._profile_header_measurement(ui['nodes'])
                     if not actual:actual,_=self._profile_header_measurement(self._menu_ocr_rows(fresh))

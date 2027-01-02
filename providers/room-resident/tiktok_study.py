@@ -729,7 +729,9 @@ class Study:
                                   (handle,)).fetchone()
         import quinn_study_burst as burst
         complete=all(coverage.get(s) in ("complete","private","unavailable") for s in SECTIONS)
-        if not rows or any(coverage.get(s) in (None, "pending") for s in SECTIONS):
+        # A provisional overview must not delay recovering an incomplete
+        # producer. Only compact the final, genuinely covered profile.
+        if not complete or not rows:
             if not rows and complete:
                 burst.producer_compaction(self.service.data,handle,self.night["id"],"complete")
             return
