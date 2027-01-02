@@ -846,6 +846,41 @@ def _measured_study_scroll(ui,region,point):
     return binding if scroll_regions.resolve(ui,binding) else None
 
 
+def _observed_following_tab(ui,frame,subject,rows):
+    """Exact visible subject, actual tab text and measured selected underline."""
+    if not frame or not subject:return None
+    region=_study_list_region(ui)
+    if not region or 'recycler' not in str(region.get('label','')).casefold():return None
+    panes=[r for r in ui.get('scrollRegions',()) if 'pager' in str(r.get('label','')).casefold()
+           and r.get('bounds') and r['bounds'][0]<=region['bounds'][0] and
+           r['bounds'][1]<=region['bounds'][1] and region['bounds'][2]<=r['bounds'][2]]
+    if not panes:return None
+    pane=min(panes,key=lambda r:region['bounds'][1]-r['bounds'][1])
+    tabs=[n for n in rows if n.get('bounds') and n['bounds'][3]<=pane['bounds'][1]
+          and _stat(n) in ('following','followers','suggested')]
+    following=_one(n for n in tabs if _stat(n)=='following')
+    followers=_one(n for n in tabs if _stat(n)=='followers')
+    if not following or not followers:return None
+    if not any(_label(n) in (subject,subject.lstrip('@')) and n.get('bounds') and n['bounds'][3]<following['bounds'][1] for n in rows):return None
+    # Measure the actual band between the labels and the content pane.
+    # A full-width divider is not a selected underline; an isolated line
+    # spans the real Following label while leaving the adjacent tab clear.
+    import numpy as np
+    with Image.open(io.BytesIO(frame)) as image:
+        w,h=image.size
+        top=round(max(n['bounds'][3] for n in tabs)*h/1000)
+        bottom=round(pane['bounds'][1]*h/1000)
+        if bottom<=top:return None
+        ar=np.asarray(image.convert('L'))[top:bottom]
+    x0,x1=(round(following['bounds'][i]*w/1000) for i in (0,2))
+    others=[round(n['x']*w/1000) for n in tabs if n is not following]
+    lo,hi=int(ar.min()),int(ar.max())
+    if hi<=lo or x1<=x0:return None
+    dark=ar<(lo+hi)/2
+    if not any(row[x0:x1].all() and all(not row[min(w-1,x)] for x in others) for row in dark):return None
+    return following
+
+
 def _following_row_pitch(rows):
     """Measure actual native list card spacing, not the username glyph height."""
     from statistics import median
@@ -2235,9 +2270,28 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 # intermediate focused keyboard before a second Back.
                 pair=self._send(ui,'back')
 
-    def _list(self, ui, *, mutual=False):
+    def _following_tab_for(self,ui,subject):
+        if _active(ui,'following'):return _tab(ui,'following')
+        if not subject or not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):return None
+        pair=(ui,self.last_pair[2])
+        window=(ui.get('focusWindow') or {}).get('windowId')
+        pane=next((r for r in ui.get('scrollRegions',()) if 'pager' in str(r.get('label','')).casefold() and r.get('bounds')),None)
+        if not pane:return None
+        with Image.open(io.BytesIO(pair[1])) as image:
+            w,h=image.size
+            header=image.crop((0,0,w,round(h*pane['bounds'][1]/1000))).tobytes()
+        identity=(subject,window,pane['id'],hashlib.sha256(header).digest())
+        cached=getattr(self,'_following_visual_selection',None)
+        if cached and cached[0]==identity:return cached[1]
+        actual=_observed_following_tab(ui,pair[1],subject,self._menu_ocr_rows(pair))
+        self._following_visual_selection=(identity,actual)
+        return actual
+
+    def _list(self, ui, *, mutual=False,subject=None):
+        if subject and self._following_tab_for(ui,subject):
+            return ui,self.last_pair[2]
         pair = self._wait(self._tap(ui, _following(ui)),
-                          lambda v:_active(v,'following') or mutual and _active(v,'friends'))
+                          lambda v:bool(self._following_tab_for(v,subject)) if subject else (_active(v,'following') or mutual and _active(v,'friends')))
         friends = _tab(pair[0], 'friends')
         if mutual and friends and not _active(pair[0], 'friends'):
             pair = self._wait(self._tap(pair[0], friends), lambda v:_active(v,'friends'))
@@ -2477,11 +2531,11 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             result.append((_hash(handle),row,handle))
         return sorted(result,key=lambda r:r[1]['y'])
 
-    def _tap_following_profile(self,pair,node):
+    def _tap_following_profile(self,pair,node,subject=None):
         if not node.get('_visualContact'):return self._tap(pair[0],node)
         import phone_control as android
         ui,frame=pair
-        if not _active(ui,'following') or not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):
+        if not self._following_tab_for(ui,subject) or not self.last_pair or self.last_pair[:2]!=(ui.get('view'),ui.get('capturedAt')):
             raise NavigationReobserve('Measured following row requires current paired list')
         point=dict(x=round(node['x']),y=round(node['y']))
         hit=android.control(ui,'tap',point)
@@ -2493,8 +2547,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
     def _following_population(self,pair,subject,known):
         """Exact displayed integer population on the nominated selected list."""
         ui,frame=pair
-        tab=_tab(ui,'following')
-        if not tab or not _active(ui,'following'):return None
+        tab=self._following_tab_for(ui,subject)
+        if not tab:return None
         region=_study_list_region(ui)
         if not region or 'recycler' not in str(region.get('label','')).casefold():return None
         rows=[*ui['nodes'],*self._menu_ocr_rows(pair)]
@@ -2545,7 +2599,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         def active(v):
             if section in TABS and _header(v) not in (None, subject):
                 raise StudyUnavailable('Returned to a different account')
-            return self._section_top(v,section,subject) is not None if section in TABS else (_active(v,section) or mutual and _active(v,'friends'))
+            return self._section_top(v,section,subject) is not None if section in TABS else (bool(self._following_tab_for(v,subject)) if section=='following' and subject is not None and not mutual else (_active(v,section) or mutual and _active(v,'friends')))
 
         slots=getattr(self,'thumbnail_slots',None) if section in ('likes','reposts') else None
         slots_active=False
@@ -2596,7 +2650,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
 
         def advance(snapshot, rows, *, reverse=False, limit=None):
             ui=snapshot[0]
-            top=self._section_top(ui,section,subject) if section in TABS else _tab(ui,'friends' if mutual and _active(ui,'friends') else section)['y']
+            top=self._section_top(ui,section,subject) if section in TABS else ((self._following_tab_for(ui,subject) if section=='following' and subject is not None and not mutual else _tab(ui,'friends' if mutual and _active(ui,'friends') else section)) or {}).get('y')
             if top is None:raise StudyUnavailable('Current selected profile tab evidence unavailable')
             pitch=_following_row_pitch(rows) if section=='following' and subject is not None and not mutual else None
             region=_study_list_region(ui);tile_floor=None
@@ -4222,7 +4276,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
 
     def _return_from_item(self,profile,section,handle,expected_followed=None):
         def returned(v):
-            return self._section_top(v,section,handle) is not None if section in TABS else _active(v,section)
+            return self._section_top(v,section,handle) is not None if section in TABS else (bool(self._following_tab_for(v,handle)) if section=='following' else _active(v,section))
 
         def back(current):
             # Preserve the live Following iterator when an actual Back
@@ -4274,7 +4328,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     selected=self._observe_default_posts(pair,handle)
                     if selected:return selected
                 elif section=='following':
-                    return self._list(ui)
+                    return self._list(ui,subject=handle)
                 else:
                     tab=_tab(ui,section)
                     if tab:return self._wait(self._tap_readonly_profile(pair,handle,section,tab),returned)
@@ -4458,7 +4512,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         pair=None
         if section=='following' and requested:
             candidate=self._read()
-            if self._following_population(candidate,handle,known):
+            if self._following_tab_for(candidate[0],handle):
                 # The actual selected nominated list already supplies the
                 # exact population; do not reopen a known complete list
                 # merely to corroborate its physical motion.
@@ -4467,7 +4521,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             pair = self._requested_profile(handle) if requested else self._profile(handle)
         ui = pair[0]
         if section == 'following':
-            if not _active(ui,'following'):pair = self._list(ui)
+            if not self._following_tab_for(ui,handle):pair = self._list(ui,subject=handle)
         elif not _active(ui,section):
             visual=self._observe_default_posts(pair,handle) if section=='posts' else None
             if visual:pair=visual
@@ -4497,7 +4551,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                            capturedAt=page[0]['capturedAt'],studyScope='profile-unavailable')
                 continue
             opened = (self._tap_readonly_profile(page,handle,section,node,key=key)
-                      if section in TABS else self._tap_following_profile(page,node))
+                      if section in TABS else self._tap_following_profile(page,node,handle))
             try:
                 if followed:
                     (profile,frame),actual=self._opened_followed_profile(opened)
