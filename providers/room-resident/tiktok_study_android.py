@@ -766,7 +766,7 @@ def _study_list_region(ui):
         # is no nested vertical grid/list; do not confuse the highlight
         # rail with the content below its tab strip.
         if 'pager' in label:
-            if _header(ui):
+            if ui.get('nodes') and _header(ui):
                 candidates.append((1,-(r-l)*(b-t),t,region))
             continue
         is_list=any(k in label for k in ('grid','list','recycler','scroll'))
@@ -3834,7 +3834,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
     @staticmethod
     def _reply_expander(node):
         return (not node.get('editable') and re.fullmatch(
-            r'(?:view|show|see|load)(?:\s+\d+)?(?:\s+more)?\s+repl(?:y|ies)(?:\s*\([\d,.]+\))?',_label(node)))
+            r'(?:(?:view|show|see|load)(?:\s+\d+)?(?:\s+more)?\s+repl(?:y|ies)(?:\s*\([\d,.]+\))?|(?:view|show|see|load)\s+[\d,.]+\s+more)',_label(node)))
 
     def _study_operation(self,operation):
         with self.service.world.lock:
@@ -4008,11 +4008,27 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if not collect(pair):
                 pair=self._send(v,'back');continue
             # Expansion is read-only; never press an actual reply composer.
-            choices=[n for n in v['nodes'] if self._reply_expander(n)]
+            bounds=(region(v) or {}).get('bounds')
+            choices=[n for n in bounded(v['nodes'],bounds) if self._reply_expander(n)]
             pending=[n for n in choices if (v['view'],n['label'],n['x'],n['y']) not in expanded]
             if pending:
                 node=pending[0];expanded.add((v['view'],node['label'],node['x'],node['y']))
                 pair=self._wait(self._tap_public_readonly(v,node,self._reply_expander),lambda x:self._comments_panel(x) or self._comments_unavailable(x))
+                continue
+            # A collapsed nested thread can expose “View N more” in
+            # the rendered drawer but omit its label from accessibility.
+            # Use the exact current text rectangle of that read-only
+            # expander inside the measured comment list, never the player.
+            # If the native label already exists, its canonical route wins.
+            visual=[n for n in bounded(ocr_for(pair),bounds) if self._reply_expander(n)
+                    and not any(_label(n)==_label(other) and
+                        max(n['bounds'][0],other['bounds'][0])<min(n['bounds'][2],other['bounds'][2]) and
+                        max(n['bounds'][1],other['bounds'][1])<min(n['bounds'][3],other['bounds'][3]) for other in choices)]
+            pending=[n for n in visual if (v['view'],n['label'],n['x'],n['y']) not in expanded]
+            if pending:
+                node=pending[0];expanded.add((v['view'],node['label'],node['x'],node['y']))
+                l,t,r,b=node['bounds'];box=dict(x1=l/1000,y1=t/1000,x2=r/1000,y2=b/1000)
+                pair=self._wait(self._send(v,'tap',visual_navigation=True,visual_boxes=[box],x=node['x'],y=node['y']),lambda x:self._comments_panel(x) or self._comments_unavailable(x))
                 continue
             sr=region(v);bounds=sr.get('bounds') if sr else None
             actions=set(sr.get('nativeActions',())) if sr else set()
