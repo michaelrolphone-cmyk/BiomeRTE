@@ -2458,6 +2458,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                         x=(left+right)//2
                         point=dict(x=x,y=bottom-1,x2=x,y2=top+1)
                         before_full=pair;before_full_rows=after
+                        dispatch_began=time.monotonic()
                         pair=self._send(pair[0],'swipe',measured_scroll=_measured_study_scroll(pair[0],region,point),**point)
                         pair=wait_grid(pair)
                         pair,after=observed(pair)
@@ -2473,16 +2474,38 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                 return ((v.get('focusWindow') or {}).get('windowId'),r.get('id'))
                             def viewport_signature(rows):
                                 return [(k,tuple(n.get('bounds') or ())) for k,n,_ in rows if k]
+                            def settle(snapshot,items,dispatch_duration):
+                                # A postreceipt frame can precede actual
+                                # kinetic motion (observed on this grid).
+                                # Observe real paired row movement until the
+                                # view remains stationary for the measured
+                                # gesture roundtrip, not an invented delay.
+                                identity=grid_identity(snapshot)
+                                signature=viewport_signature(items)
+                                since=snapshot[0]['capturedAt']
+                                while True:
+                                    self.check()
+                                    fresh=wait_grid(self._read(newer=True))
+                                    fresh,rows=observed(fresh)
+                                    current=viewport_signature(rows)
+                                    if grid_identity(fresh)!=identity:return fresh,rows
+                                    if current!=signature:
+                                        signature=current;since=fresh[0]['capturedAt']
+                                    snapshot,items=fresh,rows
+                                    if fresh[0]['capturedAt']-since>=dispatch_duration:return snapshot,items
                             def extent(snapshot, reverse=False):
                                 v=snapshot[0];r=_study_list_region(v);l,t,rgt,b=r['bounds'];x=(l+rgt)//2
                                 point=dict(x=x,y=t+1 if reverse else b-1,x2=x,y2=b-1 if reverse else t+1)
+                                began=time.monotonic()
                                 moved=wait_grid(self._send(v,'swipe',measured_scroll=_measured_study_scroll(v,r,point),**point))
                                 receipt=self.last_navigation_receipt
                                 moved,items=observed(moved)
+                                moved,items=settle(moved,items,time.monotonic()-began)
                                 return moved,items,receipt
                             first_id=grid_identity(before_full)
                             first_signature=viewport_signature(before_full_rows)
                             first_receipt=self.last_navigation_receipt
+                            pair,after=settle(pair,after,time.monotonic()-dispatch_began)
                             same_stationary=(first_signature and first_signature==viewport_signature(after)
                                 and first_id==grid_identity(pair))
                             if same_stationary:
@@ -2491,7 +2514,8 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                 if grid_identity(reverse)!=first_id or viewport_signature(reverse_rows)==first_signature:
                                     raise StudyUnavailable('Measured grid did not move in either direction; endpoint unverified')
                                 returned,returned_rows,return_receipt=extent(reverse)
-                                if grid_identity(returned)==first_id and anchor(returned_rows)==anchor(stationary_rows):
+                                if (grid_identity(returned)==first_id and anchor(returned_rows).intersection(anchor(stationary_rows))
+                                        and anchor(returned_rows)<=set(known)|seen):
                                     final,final_rows,final_receipt=extent(returned)
                                     if (grid_identity(final)==first_id and viewport_signature(final_rows)==viewport_signature(returned_rows)
                                             and anchor(final_rows)<=set(known)|seen):
