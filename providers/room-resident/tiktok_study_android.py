@@ -2407,6 +2407,35 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             actions = set(region.get('nativeActions', ()))
             forward = bool(actions.intersection(('forward','down')))
             if any(END.fullmatch(v) for v in names) or not forward and actions.intersection(('up','backward')):
+                if section in TABS:
+                    # A transient post-scroll accessibility affordance once
+                    # marked a populated Reposts grid complete although a
+                    # subsequent measured forward gesture genuinely moved it.
+                    # Reobserve the same selected native grid and its actual
+                    # visible anchors before concluding it is at the end.
+                    endpoint=pair
+                    endpoint_rows=current_rows
+                    fresh=self._wait(self._read(newer=True),active)
+                    fresh,fresh_rows=observed(fresh)
+                    fresh_ui=fresh[0];fresh_region=_study_list_region(fresh_ui)
+                    fresh_actions=set(fresh_region.get('nativeActions',()))
+                    fresh_names={_label(n) for n in fresh_ui['nodes']}
+                    explicit=any(END.fullmatch(v) for v in fresh_names)
+                    confirmed=bool(explicit or not fresh_actions.intersection(('forward','down')) and fresh_actions.intersection(('up','backward')))
+                    same_grid=(region.get('id')==fresh_region.get('id') and
+                               (ui.get('focusWindow') or {}).get('windowId')==(fresh_ui.get('focusWindow') or {}).get('windowId') and
+                               'grid' in str(fresh_region.get('label','')).casefold())
+                    same_anchors=anchor(endpoint_rows)==anchor(fresh_rows)
+                    if not (confirmed and same_grid and same_anchors and anchor(fresh_rows)<=set(known)|seen):
+                        pair=fresh
+                        previous=[(k,n['y']) for k,n,_ in endpoint_rows]
+                        continue
+                    self.section_coverage_evidence=dict(kind='observed-native-grid-endpoint',subject=subject,section=section,
+                        region=fresh_region['id'],window=(fresh_ui.get('focusWindow') or {}).get('windowId'),
+                        firstFrame=endpoint[0]['frameSequence'],frameSequence=fresh_ui['frameSequence'],
+                        firstNativeActions=sorted(actions),nativeActions=sorted(fresh_actions),
+                        explicitEnd=explicit,visibleKeysDigest=_hash(*sorted(anchor(fresh_rows))),
+                        verifiedDistinct=len(set(known)|seen))
                 if partial:
                     raise StudyUnavailable('Incomplete list evidence: '+'; '.join(sorted(partial)))
                 return
