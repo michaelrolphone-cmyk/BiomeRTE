@@ -84,6 +84,13 @@ def reconcile(data,path,mode,queued,analysis_active,*,producer_complete=False, s
             vast.arm_instance_cutoff(lease.settings,inst,row["deadline"])
             save_compute_state(lease,inst,"running");pending=None
         elif pending:
+            if (operation and operation.get("id")==pending["id"] and operation.get("outcome")=="rejected"
+                    and pending["desired"]=="running" and stopped):
+                # Provider positively confirms this rejected start never ran.
+                # Preserve the rejection receipt and remove only its intent.
+                save_compute_state(lease,inst,"stopped")
+                (path/"compute-control.json").unlink(missing_ok=True)
+                return "blocked"
             # A disabled burst or an empty queue no longer authorizes a
             # pending start. Reconcile a fresh STOP command on this same
             # contract, not another start or destructive release.

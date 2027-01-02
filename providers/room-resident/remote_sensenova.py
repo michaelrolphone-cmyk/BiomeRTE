@@ -386,8 +386,13 @@ def change_compute(lease,path,request,inst,check):
         try:
             result=lease.client.request("v0/instances/"+str(inst["id"])+"/","PUT",dict(state=desired))
             row["outcome"]="accepted" if result.get("success") is True else "rejected"
-        except vast.ProviderRejected:
+            if row["outcome"]=="rejected":
+                row["providerReason"]=vast.redacted_provider_error(json.dumps(result).encode()) or "provider success=false"
+        except vast.ProviderRejected as error:
             row["outcome"]="rejected"
+            row["providerStatus"]=error.status
+            # Client already redacts provider response to non-secret diagnostic.
+            row["providerReason"]=str(error)
         except vast.CloudUnavailable:
             pass # reconcile live state; no duplicate PUT
         atomic_json(file,row)

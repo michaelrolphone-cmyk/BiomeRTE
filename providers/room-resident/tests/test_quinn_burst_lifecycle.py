@@ -23,6 +23,22 @@ class Tests(unittest.TestCase):
   self.assertEqual(desired_for(m,20,False,"stopped",section_complete=True),"running")
   self.assertEqual(desired_for(m,0,False,"running",section_complete=True),"stopped")
   self.assertEqual(desired_for(m,30,False,"stopped"),"running")
+ def test_rejected_start_reconciles_actual_stopped_without_provider_mutation(self):
+  import tempfile,json
+  from pathlib import Path
+  from unittest.mock import patch,MagicMock
+  import quinn_burst_lifecycle as l
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d);path=p/'run';path.mkdir()
+   m={'enabled':True,'lease':12,'threshold':30}
+   req={'id':'x','desired':'running','instanceId':12};op={**req,'outcome':'rejected','providerStatus':409}
+   (path/'compute-control.json').write_text(json.dumps(req));(path/'compute-operation.json').write_text(json.dumps(op))
+   lease=MagicMock();row={'id':12,'retainDisk':True,'computeState':'starting'};inst={'id':12,'actual_status':'exited','intended_status':'stopped','cur_state':'stopped'}
+   with patch.object(l.vast,'Lease',return_value=lease),patch.object(l,'_check',return_value=row),patch.object(l,'_instance',return_value=inst),patch.object(l,'save_compute_state') as save,patch.object(l,'change_compute') as change:
+    self.assertEqual(l.reconcile(p,path,m,33,True),'blocked')
+    save.assert_called_once_with(lease,inst,'stopped');change.assert_not_called()
+   self.assertFalse((path/'compute-control.json').exists())
+   self.assertEqual(json.loads((path/'compute-operation.json').read_text()),op)
  def test_invalid(self):
   with self.assertRaises(ValueError):desired_for({},-1,False,"running")
 if __name__=="__main__":unittest.main()
