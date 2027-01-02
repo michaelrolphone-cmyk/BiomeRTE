@@ -766,7 +766,19 @@ def _study_list_region(ui):
         # is no nested vertical grid/list; do not confuse the highlight
         # rail with the content below its tab strip.
         if 'pager' in label:
-            if ui.get('nodes') and _header(ui):
+            nodes=ui.get('nodes') or []
+            # Header text can scroll out of the actual viewport while a
+            # short Posts grid remains visible in the same content pane.
+            # Positive native tile geometry (separate clickable siblings,
+            # aligned in a row inside the pane) identifies this content
+            # without treating a plain horizontal pager as a vertical list.
+            cells=[n['bounds'] for n in nodes if n.get('clickable') and not n.get('editable')
+                   and n.get('bounds') and len(n['bounds'])==4 and
+                   l<=n['bounds'][0]<n['bounds'][2]<=r and t<=n['bounds'][1]<n['bounds'][3]<=b
+                   and tuple(n['bounds'])!=(l,t,r,b)]
+            grid_row=any(a[1]==z[1] and a[3]==z[3] and (a[2]<=z[0] or z[2]<=a[0])
+                         for i,a in enumerate(cells) for z in cells[i+1:])
+            if nodes and (_header(ui) or grid_row):
                 candidates.append((1,-(r-l)*(b-t),t,region))
             continue
         is_list=any(k in label for k in ('grid','list','recycler','scroll'))
@@ -854,7 +866,7 @@ def _observed_selected_grid(ui, frame):
     image sizes, contrast, glyph aspect ratios, or saved screen coordinates."""
     region=_study_list_region(ui)
     surface=str(region.get('label','')).lower() if region else ''
-    if not region or not ('grid' in surface or 'pager' in surface and _header(ui)) or not frame:return None
+    if not region or not ('grid' in surface or 'pager' in surface) or not frame:return None
     import numpy as np
     with Image.open(io.BytesIO(frame)) as image:
         w,h=image.size
@@ -2784,7 +2796,15 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                             # actual forward motion is exhausted again.
                             def grid_identity(snapshot):
                                 v=snapshot[0];r=_study_list_region(v)
-                                return ((v.get('focusWindow') or {}).get('windowId'),r.get('id'))
+                                # A short native content pager changes bounds
+                                # as the profile header itself scrolls. Its
+                                # measured selected grid and actual same
+                                # window remain valid; row anchors below
+                                # still prove real reverse/return movement.
+                                identity=r.get('id')
+                                if 'pager' in str(r.get('label','')).lower() and (_active(v,section) or section=='posts' and _visual_posts_top(v,snapshot[1],subject,self.visual_posts) is not None):
+                                    identity=('selected-profile-pane',section)
+                                return ((v.get('focusWindow') or {}).get('windowId'),identity)
                             def viewport_signature(rows):
                                 return [(k,tuple(n.get('bounds') or ())) for k,n,_ in rows if k]
                             def settle(snapshot,items,dispatch_duration):
@@ -2840,7 +2860,7 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                                         if partial:
                                             raise StudyUnavailable('Incomplete list evidence: '+'; '.join(sorted(partial)))
                                         self.section_coverage_evidence=dict(kind='observed-grid-motion-endpoint',subject=subject,section=section,
-                                            region=first_id[1],window=first_id[0],
+                                            region=_study_list_region(final[0]).get('id'),firstRegion=_study_list_region(before_full[0]).get('id'),window=first_id[0],
                                             firstFrame=before_full[0]['frameSequence'],stationaryFrame=stationary[0]['frameSequence'],
                                             reverseFrame=reverse[0]['frameSequence'],returnFrame=returned[0]['frameSequence'],
                                             frameSequence=final[0]['frameSequence'],
