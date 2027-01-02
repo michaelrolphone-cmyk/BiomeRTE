@@ -3787,6 +3787,20 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
         attempted=set()
         while True:
             self.check();profile,frame=opened;_guard(profile)
+            # A measured tile may open the Reposts information drawer over
+            # its player. It is not the actual media observation, and no
+            # Repost or text-submission control belongs to this study.
+            if not _movie(profile) and _header(profile)!=handle:
+                labels={_label(n) for n in profile['nodes']}
+                visible={_label(n) for n in self._menu_ocr_rows(opened)}
+                all_labels=labels|visible
+                if ('reposts' in all_labels and 'repost' in all_labels
+                        and any(x.startswith('add to your repost') for x in all_labels)):
+                    try:
+                        opened=self._send(profile,'back')
+                    except NavigationReobserve:
+                        opened=self._read(newer=True)
+                    continue
             if _movie(profile):break
             if _header(profile)==handle:
                 # A delivered tap may leave the same profile surface.
