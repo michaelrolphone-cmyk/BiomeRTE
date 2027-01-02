@@ -1000,15 +1000,21 @@ def _unavailable_followed_profile(analysis):
 
 
 REPLY_COMPACT = RULES + """
-Describe the creator's actual response patterns using only the retained
-comment and creator-reply pairs. State the meaningful types of comments
-that received replies and the tone and content of the actual responses.
-Do not infer reactions to comments with no observed reply, dislike,
-absence of engagement, or frequency across all comments. Cite the source
-notes containing the actual pairs."""
+Synthesize the actual exchanges into useful, specific observations about
+what drew a creator response and how the creator responded. Show the reader
+the particulars: describe or quote the meaningful triggering comment and
+the creator's actual answer, clarification, reaction or acknowledgment.
+Compare concrete exchanges where that adds understanding; group genuinely
+repeated replies together without inventing what an opaque comment meant.
+General category labels, generic descriptions of response styles, and
+claims that the creator uses templates convey no useful knowledge unless
+the actual exchanges themselves demonstrate the point. Write natural
+prose that explains the specific content and tone of the replies.
+Use only the retained creator-replied pairs, not unreplied comments; cite
+the actual source notes for the exchanges described."""
 
 
-def summarize(service, handle, facts, coverage, check, cache=None):
+def summarize(service, handle, facts, coverage, check, cache=None, *, reuse_other=False, lane='tiktok-study'):
     """Reduce each stream separately. Cache only completed, validated nodes.
 
     An append invalidates the last partial group and its ancestors. Every
@@ -1039,7 +1045,7 @@ def summarize(service, handle, facts, coverage, check, cache=None):
         if not rows and not reply_rows:
             continue
 
-        def reduce_page(page, final, fields, guide, retained):
+        def reduce_page(page, final, fields, guide, retained, cache_only=False):
             check()
             allowed = {field: sorted({i for row in page for i in (
                 [row["note"]] if "note" in row else row[field]["sources"])}) for field in fields}
@@ -1058,14 +1064,20 @@ def summarize(service, handle, facts, coverage, check, cache=None):
             answer = cached
             if answer is None:
                 try:
-                    answer = _ask(service, check, config, guide, data, schema)
+                    # A scoped reply refresh reuses the existing durable
+                    # section tree; only the requested reply synthesis may
+                    # perform new inference. Reconstruct cached ancestors
+                    # using the same partition and deterministic fallback.
+                    if cache_only:raise _TooLarge('Reuse existing section reduction')
+                    answer = (_ask(service, check, config, guide, data, schema) if lane=='tiktok-study' else
+                              _ask(service, check, config, guide, data, schema, lane=lane))
                 except (_TooLarge,brain.TruncatedResponse):
                     if len(page)<2:raise
                     if "note" not in page[0]:
                         return {k:dict(text="; ".join(dict.fromkeys(r[k]["text"] for r in page if r[k]["text"])),sources=list(dict.fromkeys(i for r in page for i in r[k]["sources"]))) for k in fields}
                     mid = len(page) // 2
-                    return reduce_page([reduce_page(page[:mid], False, fields, guide, retained),
-                                        reduce_page(page[mid:], False, fields, guide, retained)], final, fields, guide, retained)
+                    return reduce_page([reduce_page(page[:mid], False, fields, guide, retained, cache_only),
+                                        reduce_page(page[mid:], False, fields, guide, retained, cache_only)], final, fields, guide, retained, cache_only)
             if not isinstance(answer, dict) or answer.keys() != schema["properties"].keys():
                 raise ValueError("Unexpected profile categories")
             validated = {k: _citation(answer[k], allowed[k]) for k in fields}
@@ -1074,7 +1086,7 @@ def summarize(service, handle, facts, coverage, check, cache=None):
                 cache[key] = validated
             return validated
 
-        result[section] = reduce_page(rows, True, fields, COMPACT, retained) if rows else {}
+        result[section] = reduce_page(rows, True, fields, COMPACT, retained, reuse_other) if rows else {}
         if reply_rows:
             result[section].update(reduce_page(reply_rows, True, ("responsePatterns",), REPLY_COMPACT, len(reply_rows)))
     return result

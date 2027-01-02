@@ -157,6 +157,18 @@ class Replies:
             self.worker.start()
         return receipt
 
+    def refresh(self, name):
+        if not self.service.world.db.execute('SELECT 1 FROM tiktok_study_profiles WHERE handle=?',(name,)).fetchone():
+            return dict(error='No completed profile overview.')
+        ticket=secrets.token_hex(16)
+        receipt=dict(ticket=ticket,handle=name,status='pending')
+        self.jobs[ticket]=(receipt,None)
+        self.pending.append((ticket,name,None))
+        if self.worker is None:
+            self.worker=threading.Thread(target=self.run,name='tiktok-question',daemon=True)
+            self.worker.start()
+        return receipt
+
     def run(self):
         while True:
             with self.service.world.lock:
@@ -165,7 +177,9 @@ class Replies:
                     return
                 ticket, name, question = self.pending.popleft()
             try:
-                answer = questions.answer(self.service, name, question, self.check)
+                if question is None:
+                    answer=study.refresh_creator_synthesis(self.service,name,self.check)
+                else:answer = questions.answer(self.service, name, question, self.check)
                 self.check()
                 result = dict(ticket=ticket, handle=name, status="complete", **answer)
             except InterruptedError:
@@ -197,7 +211,7 @@ def handle(service, data):
             return dict(profileBurst=burst.opt_in(service.data))
         except (OSError,ValueError) as exc:
             return dict(error=str(exc))
-    if action not in ("list", "detail", "add", "remove", "ask", "result"):
+    if action not in ("list", "detail", "add", "remove", "ask", "result", "refresh-synthesis"):
         return dict(error="Unknown profile action.")
     try:
         name = None if action == "list" else username(data.get("handle"))
@@ -208,12 +222,14 @@ def handle(service, data):
             study.initialize(service.world.db)
         if action in ("add", "remove"):
             _change(service, name, action == "add")
-        if action in ("ask", "result"):
+        if action in ("ask", "result", "refresh-synthesis"):
             if not hasattr(service, "tiktok_replies"):
                 service.tiktok_replies = Replies(service)
             replies = service.tiktok_replies
             if action == "ask":
                 return replies.ask(name, data.get("question"))
+            if action == "refresh-synthesis":
+                return replies.refresh(name)
             return replies.read(name, data.get("ticket"))
         result = _accounts(service, name if action == "detail" else None)
         if action != "detail":

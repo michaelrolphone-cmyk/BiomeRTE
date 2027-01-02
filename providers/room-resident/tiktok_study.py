@@ -879,6 +879,66 @@ class Study:
             self.failed(exc)
 
 
+def refresh_creator_synthesis(service, handle, check):
+    """An explicit owner refresh of existing reply synthesis, not a new study.
+
+    The normal cached reducer and overview writer own the result. Existing
+    section summaries and evidence are reused without model calls, and only
+    the requested creator-reply reduction is newly generated.
+    """
+    world=service.world
+    class Cache:
+        def get(self,digest):
+            check()
+            with world.lock:
+                row=world.db.execute("SELECT result FROM tiktok_study_cache WHERE digest=?",(digest,)).fetchone()
+            return json.loads(row[0]) if row else None
+        def __setitem__(self,digest,result):
+            check()
+            with world.lock,world.db:
+                world.db.execute("INSERT OR REPLACE INTO tiktok_study_cache VALUES(?,?)",(digest,json.dumps(result,allow_nan=False)))
+    def without_reply(body):
+        heading="\n\n"+notes.HEADINGS["responsePatterns"]+"\n"
+        sections=list(notes.SECTIONS)
+        next_heading="\n\n"+sections[sections.index("posts")+1].title()+" · "
+        # Match only the assembled response block, including any natural
+        # paragraph breaks in its new model prose.
+        prefix,sep,remainder=body.partition(heading)
+        if not sep:return body
+        _,sep,suffix=remainder.partition(next_heading)
+        if not sep:return body
+        return prefix+heading+next_heading+suffix
+    check()
+    with world.lock:
+        coverage,rows=Study.snapshot(world.db,handle)
+        prior=world.db.execute("SELECT overview,revision FROM tiktok_study_profiles WHERE handle=?",(handle,)).fetchone()
+        if not prior or not rows or any(coverage.get(s) not in ("complete","private","unavailable") for s in SECTIONS):
+            raise ValueError("A completed profile overview is required")
+        revision=profile_revision(coverage,(r[0] for r in rows))
+        if prior[1]!=revision:raise ValueError("Profile observations changed; the existing overview is not current")
+        before=world.db.execute("""SELECT n.body FROM vault_notes n JOIN vault_provenance p ON p.note_id=n.id
+                                  WHERE n.id=? AND n.archived=0 AND n.kind='person' AND p.writer=?""",(prior[0],notes.WRITER)).fetchone()
+        if not before:raise ValueError("The existing generated overview is unavailable")
+        links={x[0] for x in world.db.execute("SELECT dst FROM vault_links WHERE src=?",(prior[0],))}
+    facts=[dict(id=i,section=s,key=k,analysis=json.loads(a)) for i,s,k,a in rows]
+    if not any(f["section"]=="posts" and notes._reply_evidence(f["analysis"]) for f in facts):
+        raise ValueError("There are no retained creator replies to synthesize")
+    summary=notes.summarize(service,handle,facts,coverage,check,cache=Cache(),reuse_other=True,lane="tiktok-question")
+    check()
+    with world.lock,world.db:
+        if Study.snapshot(world.db,handle)!=(coverage,rows) or world.db.execute("SELECT overview,revision FROM tiktok_study_profiles WHERE handle=?",(handle,)).fetchone()!=prior:
+            raise ValueError("Profile changed while synthesis was running")
+        if world.db.execute("SELECT body FROM vault_notes WHERE id=?",(prior[0],)).fetchone()!=before:
+            raise ValueError("Overview edited while synthesis was running")
+        ident=notes.write_overview(world.vault,handle,summary,facts,coverage,time.time(),prior[0])
+        result=world.db.execute("SELECT body FROM vault_notes WHERE id=?",(ident,)).fetchone()[0]
+        after_links={x[0] for x in world.db.execute("SELECT dst FROM vault_links WHERE src=?",(ident,))}
+        if ident!=prior[0] or without_reply(result)!=without_reply(before[0]) or after_links!=links:
+            raise ValueError("Scoped synthesis would change an unrelated overview section or evidence links")
+        world.db.execute("INSERT OR REPLACE INTO tiktok_study_profiles VALUES(?,?,?)",(handle,ident,revision))
+    return dict(overview=ident,revision=revision,creatorReplySources=summary.get("posts",{}).get("responsePatterns",{}).get("sources",[]))
+
+
 def admit(service, night, now, busy):
     """Called by brain.loop under the world lock, after owner priority checks."""
     w = service.world
