@@ -288,7 +288,7 @@ def _thread_chrome(nodes, name, left, right):
     return ignore
 
 
-def _turns(ui, name, handle, *, include_nodes=False):
+def _turns(ui, name, handle, *, include_nodes=False, opaque_card=None):
     """Read only bubbles inside the verified one-to-one TikTok timeline.
 
     Accessibility can expose a single mirrored bubble with an author and body,
@@ -364,8 +364,20 @@ def _turns(ui, name, handle, *, include_nodes=False):
             # An app receipt on our side is not a second outgoing bubble.
             # The same words sent by the other person remain a real turn.
             continue
-        message=dict(direction=direction,text=text)
-        if include_nodes:message["_node"]=n
+        message=dict(direction=direction,text=text,_node=n)
+        origin=n.get("labelOrigin")
+        # A resource ID, generic control label or editor hint is not a
+        # person's message text. Preserve an actually measured video card,
+        # but require positive native/visual card evidence before it enters
+        # the durable conversation. A genuine short word typed by the peer
+        # remains ordinary text, regardless of its spelling.
+        if origin=="hint":
+            continue
+        if origin in ("resource","generic"):
+            if not (_card_target(ui,message) or opaque_card and opaque_card(ui,message)):
+                continue
+            message["text"]="Shared video"
+        if not include_nodes:message.pop("_node")
         messages.append(message)
     return messages
 
@@ -405,8 +417,13 @@ def _card_target(ui,message):
     return candidates[0]
 
 
-def _observed_turns(ui,name,peer):
-    return _turns(ui,name,peer,include_nodes=True)
+def _observed_turns(ui,name,peer,opaque_card=None):
+    return _turns(ui,name,peer,include_nodes=True,opaque_card=opaque_card)
+
+def _opaque_card_identity(entry):
+    n=entry["_node"]
+    return (entry["direction"],n.get("label"),n.get("labelOrigin"),
+            n.get("nativeRole"),tuple(n.get("bounds") or ()))
 
 
 def _without_nodes(rows):
@@ -833,7 +850,7 @@ class Browser(study.Browser):
     def _visible(self, ui):
         if not self._same(ui):
             raise Unavailable("TikTok conversation changed")
-        return _turns(ui, self.name, self.peer)
+        return _turns(ui, self.name, self.peer, opaque_card=self._verified_opaque_card)
 
     def messages(self, previous=()):
         """Read chronologically. Revisit older pages only until the known tail."""
@@ -875,6 +892,22 @@ class Browser(study.Browser):
         speed=2 if measured and measured[2]=="seconds" and measured[0]<=2<=measured[1] and not measured[0]<=1<=measured[1] else 1
         return current,speed
 
+    def _verified_opaque_card(self,ui,entry):
+        # Establish a measured actionable card candidate before asking vision;
+        # do not ask about passive unlabeled layout wrappers or treat their
+        # resource names as text. The actual visual check precedes storage.
+        n=entry["_node"]
+        if not n.get("bounds"):return False
+        try:target=ui["nodes"][android.canonical_control_index(ui,ui["nodes"].index(n))]
+        except (ValueError,IndexError):return False
+        if not target.get("clickable") or target.get("editable"):return False
+        key=(ui.get("view"),ui.get("capturedAt"),_opaque_card_identity(entry))
+        cached=getattr(self,"_opaque_card_observation",None)
+        if cached is None or cached[0]!=key:
+            cached=(key,self._visual_media_card(ui,entry)=="video")
+            self._opaque_card_observation=cached
+        return cached[1]
+
     def _visual_media_card(self,ui,entry):
         """Use one actual message image when native accessibility is ambiguous."""
         node=entry["_node"]
@@ -886,10 +919,11 @@ class Browser(study.Browser):
         # observed message region. Native controls still own any tap.
         config=brain.read_config(self.service.data)
         guide=notes.RULES+"""
-Look at the actual one-to-one chat screenshot. The measured message rectangle
-and its accessibility text identify one incoming message. Is this a genuine
-video/post share card or TikTok video link (rather than a plain text bubble)?
-A video card has visual thumbnail/play/post UI, not merely the word video.
+Look at the actual one-to-one chat screenshot and the measured rectangle.
+Is this a genuine video/post share card or TikTok video link, a plain text
+message, or ordinary app UI such as a suggestion, icon, or composer control?
+A genuine shared video belongs to an actual sent message and has visual
+thumbnail/play/post UI, not merely an accessibility resource name.
 Return the observed kind as video, text, other or unknown. Do not guess."""
         schema=notes._object(dict(kind=dict(type="string",enum=["video","text","other","unknown"])))
         answer=notes._ask(self.service,self.check,config,guide,
@@ -910,7 +944,7 @@ Return the observed kind as video, text, other or unknown. Do not guess."""
         target=None;player=None
         try:
             for page in self._pages(latest,True,self._same):
-                observed=_observed_turns(page,self.name,self.peer)
+                observed=_observed_turns(page,self.name,self.peer,self._verified_opaque_card)
                 rows=_without_nodes(observed)
                 if previous is None:
                     if not _tail(expected,rows):raise Unavailable("New message arrived before shared-media observation")
@@ -957,9 +991,15 @@ Return the observed kind as video, text, other or unknown. Do not guess."""
                 point=android.named_control_input(page,"tap",page["nodes"].index(target),{})
                 original_rows=rows
                 original_target=(target["label"],tuple(target["bounds"]))
+                # Rebind only the exact already observed opaque-card nodes
+                # during native dispatch validation; never run vision while
+                # the handset's native input lock is held.
+                proved={_opaque_card_identity(e) for e in observed
+                        if e["_node"].get("labelOrigin") in ("resource","generic")}
                 def same_card(v):
                     if not self._same(v):return False
-                    current=_observed_turns(v,self.name,self.peer)
+                    current=_observed_turns(v,self.name,self.peer,
+                        lambda _ui,e:_opaque_card_identity(e) in proved)
                     if _without_nodes(current)!=original_rows:return False
                     if visual:
                         try:n=v["nodes"][android.canonical_control_index(v,v["nodes"].index(current[index]["_node"]))]
