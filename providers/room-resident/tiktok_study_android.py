@@ -418,7 +418,15 @@ class _CoverIdentities:
         self.records={key:bytes(cover) for key,cover,variation in records if cover}
         self.variation=max((float(v) for _,cover,v in records if cover),default=0.)
         self.last=None
+        self.prior_resolved=None
+        self.motion=None
         self.reported=False
+    def measured_motion(self,before,after,receipt):
+        # A native accepted gesture, same focused window, and the actual
+        # observed before/after views permit a geometric correspondence
+        # test. No assumed screenshot similarity from an unrelated visit.
+        if receipt and (before.get('focusWindow') or {}).get('windowId')==(after.get('focusWindow') or {}).get('windowId'):
+            self.motion=(before.get('view'),after.get('view'),receipt)
     def resolve(self,ui,rows,covers):
         observed=[(i,k,covers[id(n)]) for i,(k,n,_) in enumerate(rows) if k and id(n) in covers]
         shape=(ui.get('view'),tuple((n.get('bounds'),n.get('label')) for _,n,_ in rows))
@@ -434,7 +442,40 @@ class _CoverIdentities:
                         self.variation=max(self.variation,d)
         self.last=(shape,[a for _,_,a in observed])
         previous=dict(self.records);mapped={}
+        motion,self.motion=self.motion,None
+        if motion and self.prior_resolved and self.prior_resolved[0]==motion[0] and ui.get('view')==motion[1]:
+            prior=self.prior_resolved[1]
+            # Match actual reciprocal-nearest cover content then corroborate
+            # the same physical displacement of multiple separate cells.
+            # Matching only after a proven native gesture prevents a
+            # screenshot alias being treated as a new item after the header
+            # scrolls. Distances are measured from these actual identities.
+            pairs=[]
+            for i,legacy,value in observed:
+                distances=sorted((_cover_distance(value,pcover),j) for j,(_,pcover,_,_) in enumerate(prior))
+                if not distances or len(distances)>1 and distances[0][0]>=distances[1][0]:continue
+                distance,j=distances[0]
+                key,pcover,pbounds,plabel=prior[j]
+                label=re.sub(r'\b[\d.,]+[kmb]?(?:\s+(?:views?|likes?|plays?|days? ago))?\b|\bpinned\b','',_label(rows[i][1])).strip(' ,.')
+                if label!=plabel:continue
+                if not key or any(other_i!=i and _cover_distance(other,pcover)<=distance for other_i,_,other in observed):continue
+                bounds=rows[i][1].get('bounds')
+                if not bounds or not pbounds:continue
+                dx0,dy0,dx1,dy1=[a-b for a,b in zip(bounds,pbounds)]
+                pairs.append((i,key,distance,(min(dx0,dx1),max(dx0,dx1),min(dy0,dy1),max(dy0,dy1))))
+            groups=[]
+            for _,_,_,a in pairs:
+                for _,_,_,b in pairs:
+                    x0=max(a[0],b[0]);x1=min(a[1],b[1]);y0=max(a[2],b[2]);y1=min(a[3],b[3])
+                    if x0>x1 or y0>y1 or x0<=0<=x1 and y0<=0<=y1:continue
+                    group=tuple((i,k,d) for i,k,d,c in pairs if c[0]<=x0<=c[1] and c[2]<=y0<=c[3])
+                    if len(group)>1 and group not in groups:groups.append(group)
+            groups.sort(key=len,reverse=True)
+            if groups and (len(groups)==1 or len(groups[0])>len(groups[1])):
+                for i,key,distance in groups[0]:
+                    mapped[i]=key;self.variation=max(self.variation,distance)
         for i,legacy,value in observed:
+            if i in mapped:continue
             if legacy in previous:mapped[i]=legacy;continue
             distances=sorted((_cover_distance(value,a),key) for key,a in previous.items())
             if not distances:continue
@@ -451,6 +492,7 @@ class _CoverIdentities:
         for i,legacy,value in observed:
             key=mapped.get(i,legacy)
             if key not in self.records:self.records[key]=value
+        self.prior_resolved=(ui.get('view'),[(mapped.get(i,k),value,rows[i][1].get('bounds'),re.sub(r'\b[\d.,]+[kmb]?(?:\s+(?:views?|likes?|plays?|days? ago))?\b|\bpinned\b','',_label(rows[i][1])).strip(' ,.')) for i,k,value in observed])
         return [(mapped.get(i,k),n,f) for i,(k,n,f) in enumerate(rows)]
     def record(self,key):
         value=self.records.get(key)
@@ -2573,7 +2615,11 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             start,end=(y-half,y+step-half) if reverse else (y+step-half,y-half)
             point=dict(x=x,y=start,x2=x,y2=end)
             moved=self._send(ui,'swipe',measured_scroll=_measured_study_scroll(ui,_study_list_region(ui),point),**point)
+            receipt=getattr(self,'last_navigation_receipt',None)
             moved=wait_grid(moved)
+            resolver=getattr(self,'cover_identities',None)
+            if resolver and section in TABS and not slots:
+                resolver.measured_motion(ui,moved[0],receipt)
             return moved,step
 
         def anchor(rows):
