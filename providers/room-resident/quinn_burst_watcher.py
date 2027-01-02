@@ -23,6 +23,10 @@ def queued_count(data):
 
 def final_tail_proof(data,mode,queued):
     if mode.get("finalBatch")!="resume" or not 0<queued<mode["threshold"]:return False
+    return terminal_producer_proof(data,mode,queued)
+
+def terminal_producer_proof(data,mode,queued):
+    """Validate exact durable producer custody independently of batch size."""
     receipt=burst._read(Path(data)/"quinn-config"/"study-producer-complete.json")
     if not isinstance(receipt,dict) or receipt.get("schema")!=1 or receipt.get("burst")!=mode.get("burst"):return False
     if not isinstance(receipt.get("handle"),str) or not receipt["handle"] or not isinstance(receipt.get("night"),str):return False
@@ -95,6 +99,21 @@ def activity(data):
     if not isinstance(pipeline,dict) or type(pipeline.get("analysisActive")) is not bool:
         # No active pipeline is a valid idle receipt only if the study says so.
         if study.get("phase") in ("idle","done","complete","completed"):return False
+        if pipeline is None and study.get("phase")=="compacting":
+            # The final overview runs locally, outside the producer/consumer
+            # pipeline. Match the durable terminal record and committed queue;
+            # do not treat an absent pipeline alone as proof of remote idle.
+            mode=burst._read(burst.mode_path(data))
+            receipt=burst._read(data/"quinn-config"/"study-producer-complete.json")
+            if (isinstance(mode,dict) and isinstance(receipt,dict)
+                    and receipt.get("compaction")=="active"
+                    and terminal_producer_proof(data,mode,0)):
+                ready=burst._read(burst.receipt_path(data))
+                if not burst._ready(mode,ready):return False
+                slots=_api("/slots")
+                if isinstance(slots,list) and slots and all(
+                        type(s.get("is_processing")) is bool and not s["is_processing"] for s in slots):
+                    return False
         raise ValueError("Study analysis activity unavailable")
     return pipeline["analysisActive"]
 

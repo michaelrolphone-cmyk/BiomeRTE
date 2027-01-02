@@ -119,6 +119,32 @@ class Watcher(unittest.TestCase):
    s.put('sample','likes',{'key':'new'},None)
    self.assertIsNone(w.section_batch_proof(p,m,1))
    self.assertTrue(w.retire_section_batch(p,m))
+ def test_compaction_without_pipeline_stops_only_after_exact_terminal_custody(self):
+  import io,sqlite3
+  from tiktok_study_prepared import PreparedStore
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d);cfg=p/'quinn-config';cfg.mkdir();store=PreparedStore(p)
+   (p/'owner.token').write_text('test')
+   mode={'enabled':True,'lease':123,'threshold':30,'burst':'a'*32,'model':'qwen3.5-9b','finalBatch':'resume'}
+   (cfg/'study-burst-mode.json').write_text(json.dumps(mode))
+   with sqlite3.connect(p/'room.sqlite') as db:
+    db.executescript("CREATE TABLE tiktok_study_items(handle,section,item);CREATE TABLE tiktok_study_requests(handle,added);CREATE TABLE tiktok_study_scans(handle,section,status,finished);")
+    db.execute("INSERT INTO tiktok_study_requests VALUES('sample',1)")
+    db.execute("INSERT INTO tiktok_study_items VALUES('sample','posts','one')")
+   sections={x:'complete' for x in ('posts','likes','reposts','following')}
+   for section in sections:store.set_coverage('sample',section,'complete',['one'] if section=='posts' else [])
+   receipt={'schema':1,'handle':'sample','night':'night','nominationAdded':1,'sections':sections,'completedAt':2,'burst':mode['burst'],'compaction':'active'}
+   cp=cfg/'study-producer-complete.json';cp.write_text(json.dumps(receipt))
+   def state(*a,**k):return io.BytesIO(json.dumps({'sleep':{'tiktokStudy':{'phase':'compacting'}}}).encode())
+   with patch.object(w.urllib.request,'urlopen',side_effect=state),patch.object(w.burst,'_ready',return_value=True),patch.object(w,'_api',return_value=[{'is_processing':False}]):
+    self.assertFalse(w.activity(p))
+    self.assertFalse(w.final_tail_proof(p,mode,0))
+    with patch.object(w,'_api',return_value=[{'is_processing':True}]):
+     with self.assertRaises(ValueError):w.activity(p)
+    cp.write_text(json.dumps({**receipt,'burst':'b'*32}))
+    with self.assertRaises(ValueError):w.activity(p)
+    cp.write_text(json.dumps(receipt));store.put('sample','posts',{'key':'new'},None)
+    with self.assertRaises(ValueError):w.activity(p)
  def test_disabled_is_dormant_until_terminal(self):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d); path=p/'run'; path.mkdir()
