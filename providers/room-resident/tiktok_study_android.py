@@ -760,9 +760,26 @@ def _study_list_region(ui):
         if actions.intersection(('left','right')):continue
         label=str(region.get('label','')).lower().replace(' ','')
         # GridView and its enclosing ViewPager can have identical bounds.
-        if 'pager' in label:continue
+        # A short profile grid can fit entirely in the selected ViewPager
+        # while its separate Story Highlights rail exposes a smaller
+        # RecyclerView. Prefer the actual profile content pane when there
+        # is no nested vertical grid/list; do not confuse the highlight
+        # rail with the content below its tab strip.
+        if 'pager' in label:
+            if _header(ui):
+                candidates.append((1,-(r-l)*(b-t),t,region))
+            continue
         is_list=any(k in label for k in ('grid','list','recycler','scroll'))
-        candidates.append((is_list,-(r-l)*(b-t),t,region))
+        # A nested actual content grid remains authoritative. Other lists
+        # within a profile pager retain preference over the enclosing pane.
+        priority=2 if 'grid' in label else (1 if is_list else 0)
+        candidates.append((priority,-(r-l)*(b-t),t,region))
+    pagers=[x for x in candidates if 'pager' in str(x[3].get('label','')).lower()]
+    if pagers:
+        def in_pager(x):
+            a,b,c,e=x[3]['bounds']
+            return any(p[3]['bounds'][0]<=a and p[3]['bounds'][1]<=b and c<=p[3]['bounds'][2] and e<=p[3]['bounds'][3] for p in pagers)
+        candidates=[x for x in candidates if in_pager(x)] or candidates
     return max(candidates,key=lambda x:x[:3],default=(False,0,0,{}))[3]
 
 
@@ -836,7 +853,8 @@ def _observed_selected_grid(ui, frame):
     """Positive structural measurement of the selected grid, with no fixed
     image sizes, contrast, glyph aspect ratios, or saved screen coordinates."""
     region=_study_list_region(ui)
-    if not region or 'grid' not in str(region.get('label','')).lower() or not frame:return None
+    surface=str(region.get('label','')).lower() if region else ''
+    if not region or not ('grid' in surface or 'pager' in surface and _header(ui)) or not frame:return None
     import numpy as np
     with Image.open(io.BytesIO(frame)) as image:
         w,h=image.size
