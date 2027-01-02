@@ -2535,6 +2535,14 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                 if _header(ui)==handle:
                     self.verified_links.add(handle)
                     return fresh
+                # A failed VIEW intent that never started does not prove
+                # the app's Search control is unavailable. On an actual
+                # player, recover the verified profile route from a new
+                # paired observation instead of terminating the producer
+                # or issuing a stale/unverified search gesture.
+                if getattr(exc,'before_dispatch',False) and _movie(ui):
+                    self.thumbnail_reopen=handle
+                    raise NavigationReobserve('Public profile route did not start; reobserve current player') from exc
         # Reuse the actual current search surface instead of walking Back
         # through the user's prior search or re-opening our own profile.
         if not _search_field(ui):
