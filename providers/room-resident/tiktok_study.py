@@ -266,15 +266,21 @@ class Study:
         # the exact profile/section route, never replay a stale coordinate.
         stale_navigation=getattr(exc,"navigation_reobserve",False)
         observed_route=getattr(exc,"route_reobserve",False)
+        # A transport interruption can follow actual dispatch. Never replay
+        # that operation; wait for a checked paired surface, then reopen the
+        # exact requested profile via the normal navigation route.
+        transport_route=str(exc)=="Android input transport interrupted"
         if stale_navigation and not getattr(exc,"before_dispatch",False):return False
         def observe():
             self.check_phone()
             try:ui,frame=browser._read(newer=True)
             except android.StudyUnavailable:return None
-            if ui.get("package") not in android.PACKAGES or not android._eligible(ui):
-                return None
+            if not android._eligible(ui):return None
+            launchable=(transport_route and ui.get("package") not in android.PACKAGES
+                        and len([p for p in ui.get("apps",()) if p in android.PACKAGES])==1)
+            if ui.get("package") not in android.PACKAGES and not launchable:return None
             header=android._header(ui)
-            if header not in (None,handle) and not stale_navigation:return None
+            if header not in (None,handle) and not (stale_navigation or transport_route):return None
             # A real returned mid-scroll grid does not display the full
             # account statistics that _header uses at the upper endpoint.
             # The retry only reopens the requested profile through its
@@ -283,13 +289,19 @@ class Study:
             bound=(section in android.TABS and browser._section_top(ui,section,handle) is not None)
             grid=android._active(ui,section) or (section=="posts" and android._observed_selected_grid(ui,frame))
             pending=any(k[:2]==(handle,section) for k in getattr(self.service,"tiktok_study_pending_capture",{}))
-            if not (header==handle and (grid or observed_route) or bound or pending and (grid or android._movie(ui) or browser._comments_panel(ui)) or stale_navigation):return None
+            if not (header==handle and (grid or observed_route) or bound or pending and (grid or android._movie(ui) or browser._comments_panel(ui)) or stale_navigation or transport_route):return None
             region=android._study_list_region(ui) or {}
             focus=ui.get("focusWindow") or {}
             signature=(str(exc),ui.get("package"),ui.get("view"),ui.get("surface"),
                        focus.get("windowId"),region.get("id"),section)
             return signature,ui.get("frameSequence"),ui.get("capturedAt"),ui.get("bridgeInstance")
         first=observe()
+        while first is None and transport_route and self.pipeline is not None and (self.pipeline.get("analysisActive") or self.pipeline.get("queued")):
+            self.check_phone()
+            ready=getattr(self.service,"phone_ready",None)
+            if ready is not None:ready.wait(.25)
+            else:return False
+            first=observe()
         if first is None:return False
         signature,sequence,stamp,bridge=first
         if signature not in seen:
