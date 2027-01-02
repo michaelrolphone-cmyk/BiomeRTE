@@ -592,9 +592,13 @@ class _ThumbnailSlots:
                     covers[id(node)]=cover
                     rows.append((_hash('visual-thumbnail',cover.hex()),node,None))
         return sorted(rows,key=lambda x:(x[1]['y'],x[1]['x']))
-    def earlier_missing(self,known):
+    def seek_direction(self,known):
         if not self.current:return None
-        return next((pos for pos,row in enumerate(self.rows[:self.current[0]]) if any(k not in known for k in row['keys'])),None)
+        missing=next((pos for pos,row in enumerate(self.rows) if any(k not in known for k in row['keys'])),None)
+        if missing is None or missing in self.current:return None
+        if missing<min(self.current):return 'backward'
+        if missing>max(self.current):return 'forward'
+        return None
     def resolve(self,ui,rows,covers,*,top=False,extend=True,receipt=None,frame=None,terminal=False):
         groups=self._complete_groups(self._groups(rows,covers),frame,terminal)
         if not groups:return [(None,n,f) for _,n,f in rows]
@@ -2490,7 +2494,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
                     covers.pop(ident,None)
             if slots_active and slots:
                 rows=slots.visual_rows(ui,frame,rows,covers,known)
-                return slots.resolve(ui,rows,covers,top=slots_top,receipt=getattr(self,'last_navigation_receipt',None),frame=frame,terminal=slots_terminal)
+                resolved=slots.resolve(ui,rows,covers,top=slots_top,receipt=getattr(self,'last_navigation_receipt',None),frame=frame,terminal=slots_terminal)
+                if not any(k for k,_,_ in resolved) and slots.rows:
+                    # A visible known row can restore actual navigation
+                    # custody even when all native tile labels are omitted.
+                    rows=slots.visual_rows(ui,frame,rows,covers,set())
+                    resolved=slots.resolve(ui,rows,covers,top=slots_top,receipt=getattr(self,'last_navigation_receipt',None),frame=frame,terminal=slots_terminal)
+                return resolved
             resolver=getattr(self,'cover_identities',None)
             return resolver.resolve(ui,rows,covers) if resolver else rows
 
@@ -2625,11 +2635,13 @@ print(String(data:try JSONSerialization.data(withJSONObject:labels),encoding:.ut
             if any(re.fullmatch(EMPTY[actual], v) for v in names):
                 return
             keys = [row[0] for row in rows if row[0]]
-            if slots and keys and slots.earlier_missing(set(known)|seen) is not None:
-                # A genuine later checkpoint is useful: seek the earlier
-                # unresolved slot rather than restarting the entire grid.
+            direction=slots.seek_direction(set(known)|seen) if slots and keys else None
+            if direction:
+                # Seek the first genuinely unresolved anchored row in either
+                # direction. Measured sub-row overlap avoids whole-grid
+                # rewind and the observed large-swipe overshoot.
                 slots.seeking=True
-                try:pair,_=advance(pair,rows,reverse=True,limit=max(1,min(slots.layout['height'])//2))
+                try:pair,_=advance(pair,rows,reverse=direction=='backward',limit=max(1,min(slots.layout['height'])//2))
                 finally:slots.seeking=False
                 continue
             if not keys:
